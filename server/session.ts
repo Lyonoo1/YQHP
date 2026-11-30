@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 export const SESSION_COOKIE_NAME = 'yqhp_session';
-export const SESSION_TTL_SECONDS = 2 * 60 * 60; // 2 hours
+export const SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 
 export interface VerifiedSessionPayload {

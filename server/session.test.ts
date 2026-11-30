@@ -12,7 +12,10 @@ import {
   verifySignedSessionToken,
 } from './session';
 
-test('signed session token remains valid within 2 hours and expires strictly at 2 hours', () => {
+test('signed session token remains valid within 24 hours and expires strictly at 24 hours', () => {
+  assert.equal(SESSION_TTL_SECONDS, 24 * 60 * 60);
+  assert.equal(SESSION_TTL_MS, 24 * 60 * 60 * 1000);
+
   const secret = 'test-secret-key-for-unit-tests-1234';
   const startMs = Date.parse('2026-11-27T10:00:00.000Z');
   const { token, payload } = createSignedSessionToken('player_yy01', startMs, secret);
@@ -29,7 +32,7 @@ test('signed session token remains valid within 2 hours and expires strictly at 
   const justBeforeExpiry = verifySignedSessionToken(token, startMs + SESSION_TTL_MS - 1000, secret);
   assert.equal(justBeforeExpiry?.uid, 'player_yy01');
 
-  // Expired at exactly 2 hours
+  // Expired at exactly 24 hours
   const atExpiry = verifySignedSessionToken(token, startMs + SESSION_TTL_MS, secret);
   assert.equal(atExpiry, null);
 
@@ -42,7 +45,7 @@ test('signed session token remains valid within 2 hours and expires strictly at 
   assert.equal(verifySignedSessionToken(v3.token, startMs, secret)?.tv, 3);
 });
 
-test('cookie parser and HTTPS/HTTP cookie builders handle 2-hour persistence cleanly', () => {
+test('cookie parser and HTTPS/HTTP cookie builders handle 24-hour persistence cleanly', () => {
   const header = 'foo=1; yqhp_session=abc.def; bar=2';
   assert.equal(parseCookieValue(header), 'abc.def');
   assert.equal(parseCookieValue('other=value'), undefined);
