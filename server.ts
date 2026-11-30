@@ -10,8 +10,14 @@ import {
   parseCookieValue,
 } from './server/session';
 import { store } from './server/store';
-import { normalizeAccount } from './src/shared/scoring';
-import type { PublicPlayer, RoomMode, RoomStatus, RoomTeamSlot } from './src/shared/types';
+import { isAdminRole, normalizeAccount } from './src/shared/scoring';
+import type {
+  PublicPlayer,
+  RoomMode,
+  RoomStatus,
+  RoomTeamSlot,
+  UserRole,
+} from './src/shared/types';
 
 interface AuthedRequest extends Request {
   user?: PublicPlayer | null;
@@ -88,6 +94,14 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
       res.status(403).json({ error: '请求来源校验失败，请刷新页面后重试' });
       return;
     }
+  }
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.user || !isAdminRole(req.user.role)) {
+    res.status(403).json({ error: '仅管理员可执行此操作' });
+    return;
   }
   next();
 }
@@ -216,6 +230,119 @@ async function startServer() {
       return;
     }
     res.json(payload);
+  });
+
+  // Admin account management routes (Auth + Admin RBAC required)
+  router.get('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+    const result = store.listUsersForAdmin(req.user!);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ users: result.users });
+  });
+
+  router.get(
+    '/api/admin/users/:userId/activity',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.getUserActivityForAdmin(req.user!, String(req.params.userId));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result.activity);
+    },
+  );
+
+  router.post('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+    const { nickname, account, password, jerseyNumber, avatarBg, role } = req.body ?? {};
+    const result = store.adminCreateUser(req.user!, {
+      nickname: String(nickname ?? ''),
+      account: String(account ?? ''),
+      password: String(password ?? ''),
+      jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
+      avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+      role: typeof role === 'string' ? (role as UserRole) : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    const listResult = store.listUsersForAdmin(req.user!);
+    res.status(201).json({
+      user: result.user,
+      users: listResult.ok ? listResult.users : [],
+      bootstrap: store.getBootstrap(req.user!),
+    });
+  });
+
+  router.patch(
+    '/api/admin/users/:userId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { nickname, account, password, jerseyNumber, avatarBg, role } = req.body ?? {};
+      const result = store.adminUpdateUser(req.user!, String(req.params.userId), {
+        nickname: typeof nickname === 'string' ? nickname : undefined,
+        account: typeof account === 'string' ? account : undefined,
+        password: typeof password === 'string' ? password : undefined,
+        jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
+        avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+        role: typeof role === 'string' ? (role as UserRole) : undefined,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      const nextActor = result.user.id === req.user!.id ? result.user : req.user!;
+      const listResult = store.listUsersForAdmin(nextActor);
+      if (result.token) {
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
+        );
+      }
+      res.json({
+        user: result.user,
+        passwordReset: result.passwordReset,
+        token: result.token,
+        users: listResult.ok ? listResult.users : [],
+        bootstrap: store.getBootstrap(nextActor),
+      });
+    },
+  );
+
+  router.delete(
+    '/api/admin/users/:userId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.adminDeleteUser(req.user!, String(req.params.userId));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      const listResult = store.listUsersForAdmin(req.user!);
+      res.json({
+        ok: true,
+        deletedUserId: result.deletedUserId,
+        deletedNickname: result.deletedNickname,
+        users: listResult.ok ? listResult.users : [],
+        bootstrap: store.getBootstrap(req.user!),
+      });
+    },
+  );
+
+  // Public player personal activity record (redacts login account, role, online status, and anonymous authored comments/replies)
+  router.get('/api/players/:playerId/activity', (req: AuthedRequest, res: Response) => {
+    const result = store.getPublicPlayerActivity(String(req.params.playerId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.activity);
   });
 
   // Rating & comments routes (Auth required)

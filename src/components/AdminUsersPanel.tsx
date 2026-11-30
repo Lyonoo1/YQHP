@@ -1,0 +1,860 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Pencil,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import {
+  AVATAR_BG_PALETTE,
+  DEFAULT_INITIAL_PASSWORD,
+  canManageTargetAccount,
+  formatJerseyNumber,
+} from '../shared/scoring';
+import type {
+  AdminUserAccount,
+  BootstrapResponse,
+  PublicPlayer,
+  UserRole,
+} from '../shared/types';
+import { UserActivityModal } from './UserActivityModal';
+import { AVATAR_BG_CLASS_MAP, getDefaultAvatarBgHex, PlayerAvatar } from './PlayerAvatar';
+
+interface AdminUsersPanelProps {
+  currentUser: PublicPlayer;
+  onDataUpdate: (next: BootstrapResponse) => void;
+  onToast: (msg: string) => void;
+  onSelectRoom?: (roomId: string) => void;
+  onClose?: () => void;
+}
+
+type FilterKey = 'all' | 'admins' | 'players';
+
+function formatShortDate(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '--';
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(ts));
+}
+
+function getRoleMeta(role: UserRole): { label: string; className: string } {
+  if (role === 'super_admin') {
+    return {
+      label: '系统超管',
+      className: 'bg-[#141518] text-white',
+    };
+  }
+  if (role === 'admin') {
+    return {
+      label: '管理员',
+      className: 'bg-[#FEF2F2] text-[#C60100] border border-[#FECACA]',
+    };
+  }
+  return {
+    label: '球手',
+    className: 'bg-[#F3F4F6] text-[#4B5563]',
+  };
+}
+
+export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
+  currentUser,
+  onDataUpdate,
+  onToast,
+  onSelectRoom,
+  onClose,
+}) => {
+  const [users, setUsers] = useState<AdminUserAccount[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<FilterKey>('all');
+
+  // Create / Edit modal state
+  const [formMode, setFormMode] = useState<'create' | 'edit' | null>(null);
+  const [editingUser, setEditingUser] = useState<AdminUserAccount | null>(null);
+  const [nickname, setNickname] = useState('');
+  const [account, setAccount] = useState('');
+  const [jerseyNumber, setJerseyNumber] = useState('');
+  const [avatarBg, setAvatarBg] = useState(AVATAR_BG_PALETTE[0].hex);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [role, setRole] = useState<UserRole>('player');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Delete confirmation modal state
+  const [deleteTarget, setDeleteTarget] = useState<AdminUserAccount | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Activity record modal state
+  const [activityTarget, setActivityTarget] = useState<AdminUserAccount | null>(null);
+
+  const isSuperAdmin = currentUser.role === 'super_admin';
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await api.adminListUsers();
+      setUsers(res.users);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : '加载账号列表失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  const stats = useMemo(() => {
+    const total = users.length;
+    const admins = users.filter((u) => u.role === 'super_admin' || u.role === 'admin').length;
+    const players = users.filter((u) => u.role === 'player').length;
+    const online = users.filter((u) => u.isOnline).length;
+    return { total, admins, players, online };
+  }, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const keyword = search.trim().toLowerCase();
+    return users.filter((u) => {
+      if (filter === 'admins' && u.role === 'player') return false;
+      if (filter === 'players' && u.role !== 'player') return false;
+      if (!keyword) return true;
+      return (
+        u.nickname.toLowerCase().includes(keyword) ||
+        u.account.toLowerCase().includes(keyword) ||
+        u.jerseyNumber.includes(keyword)
+      );
+    });
+  }, [users, search, filter]);
+
+  const openCreateModal = () => {
+    setFormMode('create');
+    setEditingUser(null);
+    setNickname('');
+    setAccount('');
+    setJerseyNumber('');
+    setAvatarBg(AVATAR_BG_PALETTE[0].hex);
+    setPassword('');
+    setShowPassword(false);
+    setRole('player');
+    setFormError(null);
+  };
+
+  const openEditModal = (target: AdminUserAccount) => {
+    setFormMode('edit');
+    setEditingUser(target);
+    setNickname(target.nickname);
+    setAccount(target.account);
+    setJerseyNumber(target.jerseyNumber);
+    setAvatarBg(target.avatarBg ?? getDefaultAvatarBgHex(target.nickname, target.jerseyNumber));
+    setPassword('');
+    setShowPassword(false);
+    setRole(target.role);
+    setFormError(null);
+  };
+
+  const closeFormModal = () => {
+    setFormMode(null);
+    setEditingUser(null);
+    setFormError(null);
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (formMode === 'create') {
+      if (!password || password.length < 4 || password.length > 32) {
+        setFormError('初始密码长度需为 4-32 位');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await api.adminCreateUser({
+          nickname: nickname.trim(),
+          account: account.trim(),
+          password,
+          jerseyNumber: jerseyNumber.trim() || undefined,
+          avatarBg,
+          role: isSuperAdmin ? role : 'player',
+        });
+        setUsers(res.users);
+        onDataUpdate(res.bootstrap);
+        closeFormModal();
+        onToast(`已新增账号：${res.user.nickname}（${res.user.account}）`);
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : '创建账号失败');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (formMode === 'edit' && editingUser) {
+      if (password.length > 0 && (password.length < 4 || password.length > 32)) {
+        setFormError('新密码长度需为 4-32 位');
+        return;
+      }
+      const canChangeRole = canManageTargetAccount(currentUser, editingUser, 'change_role').allowed;
+      setSubmitting(true);
+      try {
+        const res = await api.adminUpdateUser(editingUser.id, {
+          nickname: nickname.trim(),
+          account: account.trim(),
+          jerseyNumber: editingUser.hiddenFromRoster ? undefined : formatJerseyNumber(jerseyNumber),
+          avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
+          password: password.length > 0 ? password : undefined,
+          role: canChangeRole ? role : undefined,
+        });
+        setUsers(res.users);
+        onDataUpdate(res.bootstrap);
+        closeFormModal();
+        onToast(
+          res.passwordReset
+            ? `已更新 ${res.user.nickname} 并重置密码，对方旧登录已立即失效`
+            : `已更新账号：${res.user.nickname}`,
+        );
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : '保存修改失败');
+      } finally {
+        setSubmitting(false);
+      }
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await api.adminDeleteUser(deleteTarget.id);
+      setUsers(res.users);
+      onDataUpdate(res.bootstrap);
+      setDeleteTarget(null);
+      onToast(`已删除账号「${res.deletedNickname}」并完成数据脱敏清理`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除账号失败');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const canChangeRoleInForm =
+    formMode === 'create'
+      ? isSuperAdmin
+      : Boolean(
+          editingUser && canManageTargetAccount(currentUser, editingUser, 'change_role').allowed,
+        );
+
+  const previewNickname = nickname.trim() || editingUser?.nickname || '新球手';
+  const previewJersey = jerseyNumber.trim() || editingUser?.jerseyNumber || '00';
+
+  const content = (
+    <div className="space-y-3">
+      {/* Overview Stats + Primary Action */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+            <h2 className="text-sm font-bold text-[#141518] truncate">全量账号管理</h2>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadUsers()}
+              aria-label="刷新账号列表"
+              className="min-h-[36px] min-w-[36px] rounded-xl border border-[#E6E8EC] text-[#6B7280] hover:text-[#141518] flex items-center justify-center"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="min-h-[36px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+            >
+              <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>新增账号</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0F2F5] text-center">
+          <div>
+            <p className="font-score text-2xl font-extrabold text-[#141518] leading-none">
+              {stats.total}
+            </p>
+            <p className="text-[11px] text-[#6B7280] mt-1">全部账号</p>
+          </div>
+          <div>
+            <p className="font-score text-2xl font-extrabold text-[#C60100] leading-none">
+              {stats.admins}
+            </p>
+            <p className="text-[11px] text-[#6B7280] mt-1">管理员数</p>
+          </div>
+          <div>
+            <p className="font-score text-2xl font-extrabold text-[#15803D] leading-none">
+              {stats.online}
+            </p>
+            <p className="text-[11px] text-[#6B7280] mt-1">当前在线</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Search & Role Filter */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-3 space-y-2.5">
+        <div className="relative">
+          <Search
+            className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="搜索账号"
+            placeholder="搜索昵称、登录账号或球号（如 科比 / YY08）"
+            className="w-full h-10 pl-9 pr-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-xs text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F2F4F7]" role="tablist" aria-label="账号筛选">
+          {(
+            [
+              { key: 'all', label: `全部 ${stats.total}` },
+              { key: 'admins', label: `管理 ${stats.admins}` },
+              { key: 'players', label: `球手 ${stats.players}` },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={filter === item.key}
+              onClick={() => setFilter(item.key)}
+              className={`min-h-[34px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                filter === item.key
+                  ? 'bg-white text-[#C60100] shadow-xs'
+                  : 'text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Account List */}
+      {loading && users.length === 0 ? (
+        <div className="space-y-2.5">
+          <div className="h-24 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+          <div className="h-24 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+        </div>
+      ) : loadError ? (
+        <div className="bg-white rounded-2xl border border-[#E6E8EC] p-5 text-center">
+          <p className="text-xs text-[#B91C1C] font-medium">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void loadUsers()}
+            className="mt-3 min-h-[38px] px-4 rounded-xl bg-[#C60100] text-white text-xs font-semibold"
+          >
+            重试加载
+          </button>
+        </div>
+      ) : filteredUsers.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-[#E6E8EC] p-8 text-center">
+          <p className="text-xs text-[#6B7280]">未找到符合条件的账号</p>
+        </div>
+      ) : (
+        <div className="space-y-2.5" data-testid="admin-users-list">
+          {filteredUsers.map((u) => {
+            const roleMeta = getRoleMeta(u.role);
+            const canEdit = canManageTargetAccount(currentUser, u, 'edit').allowed;
+            const canDelete = canManageTargetAccount(currentUser, u, 'delete').allowed;
+            const isSelf = u.id === currentUser.id;
+
+            return (
+              <article
+                key={u.id}
+                className="bg-white rounded-2xl border border-[#E6E8EC] p-3.5 space-y-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActivityTarget(u)}
+                  aria-label={`查看 ${u.nickname} 的个人活动记录`}
+                  className="w-full text-left flex items-center justify-between gap-2.5 rounded-xl -m-1 p-1 hover:bg-[#F9FAFB] active:bg-[#F3F4F6] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {u.hiddenFromRoster ? (
+                      <div className="w-11 h-11 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
+                        <Shield className="w-5 h-5 text-[#F87171]" aria-hidden="true" />
+                      </div>
+                    ) : (
+                      <PlayerAvatar
+                        nickname={u.nickname}
+                        jerseyNumber={u.jerseyNumber}
+                        avatarBg={u.avatarBg}
+                        size="md"
+                      />
+                    )}
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-sm font-bold text-[#141518] truncate max-w-[130px]">
+                          {u.nickname}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none ${roleMeta.className}`}
+                        >
+                          {roleMeta.label}
+                        </span>
+                        {isSelf && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none bg-[#EEF2FF] text-[#3730A3]">
+                            当前
+                          </span>
+                        )}
+                        {u.isOnline && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#15803D]"
+                            aria-label="当前在线"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                            在线
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums truncate">
+                        账号 {u.account}
+                        {!u.hiddenFromRoster && ` · #${u.jerseyNumber}`}
+                        {` · ${formatShortDate(u.createdAt)}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#6B7280] shrink-0">
+                    <span>活动</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF]" aria-hidden="true" />
+                  </span>
+                </button>
+
+                {/* Activity summary + actions */}
+                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#F3F4F6]">
+                  {u.hiddenFromRoster ? (
+                    <span className="text-[11px] text-[#6B7280]">
+                      不参与评分榜、热度榜与约球
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-[#6B7280] tabular-nums">
+                      本周收评 {u.receivedRatingsCount} · 发评 {u.authoredCommentsCount} · 房间{' '}
+                      {u.joinedRoomsCount}
+                    </span>
+                  )}
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(u)}
+                        aria-label={`编辑 ${u.nickname}`}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#DCE0E6] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#141518] flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Pencil className="w-3 h-3 text-[#4B5563]" aria-hidden="true" />
+                        <span>{isSelf ? '改密/资料' : '编辑/改密'}</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-[#9CA3AF] px-1">受保护</span>
+                    )}
+
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(u)}
+                        aria-label={`删除 ${u.nickname}`}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/70 hover:bg-[#FEF2F2] text-xs font-semibold text-[#B91C1C] flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>删除</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Create / Edit Account Modal */}
+      {formMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={formMode === 'create' ? '新增账号' : `编辑账号 ${editingUser?.nickname ?? ''}`}
+        >
+          <div className="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl flex flex-col">
+            <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
+
+            <div className="flex items-center justify-between mb-3.5 shrink-0">
+              <h3 className="text-lg font-bold text-[#141518]">
+                {formMode === 'create' ? '新增球手账号' : '编辑账号 / 重置密码'}
+              </h3>
+              <button
+                type="button"
+                onClick={closeFormModal}
+                aria-label="关闭账号编辑弹窗"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleFormSubmit} className="flex flex-col min-h-0 flex-1">
+              <div className="space-y-3.5 overflow-y-auto pr-0.5 flex-1 pb-2">
+              {!editingUser?.hiddenFromRoster && (
+                <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3 flex items-center gap-3">
+                  <PlayerAvatar
+                    nickname={previewNickname}
+                    jerseyNumber={previewJersey}
+                    avatarBg={avatarBg}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#141518] truncate">{previewNickname}</p>
+                    <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums">
+                      账号 {account.trim().toUpperCase() || '--'} · #{formatJerseyNumber(previewJersey)}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-[#FEF2F2] text-[#B91C1C] text-xs"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="admin-form-nickname"
+                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                >
+                  昵称（1-16 字，不可重复）
+                </label>
+                <input
+                  id="admin-form-nickname"
+                  type="text"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  maxLength={16}
+                  required
+                  placeholder="例如：园区库里"
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-form-account"
+                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                >
+                  登录账号（2-20 位字母、数字或下划线）
+                </label>
+                <input
+                  id="admin-form-account"
+                  type="text"
+                  value={account}
+                  onChange={(e) => setAccount(e.target.value)}
+                  maxLength={20}
+                  required
+                  autoCapitalize="characters"
+                  placeholder="例如：YY19"
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                />
+              </div>
+
+              {!editingUser?.hiddenFromRoster && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="admin-form-jersey"
+                      className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                    >
+                      球衣号码（00-99，新增留空则自动分配）
+                    </label>
+                    <input
+                      id="admin-form-jersey"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={2}
+                      required={formMode === 'edit'}
+                      value={jerseyNumber}
+                      onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                      placeholder="如：08、23、99"
+                      className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-semibold text-[#4B5563] mb-2">
+                      头像背景色
+                    </span>
+                    <div className="grid grid-cols-6 gap-2" role="radiogroup" aria-label="选择头像背景色">
+                      {AVATAR_BG_PALETTE.map((option) => {
+                        const selected = avatarBg.toUpperCase() === option.hex.toUpperCase();
+                        const bgClass = AVATAR_BG_CLASS_MAP[option.hex] ?? 'bg-[#1D2432] text-white';
+                        return (
+                          <button
+                            key={option.hex}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            aria-label={option.label}
+                            title={option.label}
+                            onClick={() => setAvatarBg(option.hex)}
+                            className={`h-9 rounded-xl ${bgClass} flex items-center justify-center transition-transform active:scale-95 ${
+                              selected
+                                ? 'ring-2 ring-offset-2 ring-[#C60100]'
+                                : 'opacity-90 hover:opacity-100'
+                            }`}
+                          >
+                            {selected && <Check className="w-4 h-4 text-white stroke-[2.5]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Role selector (super_admin only, non-super_admin targets) */}
+              {canChangeRoleInForm && (
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                    账号权限角色
+                  </span>
+                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="账号权限角色">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={role === 'player'}
+                      onClick={() => setRole('player')}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                        role === 'player'
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#4B5563]'
+                      }`}
+                    >
+                      普通球手
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={role === 'admin'}
+                      onClick={() => setRole('admin')}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                        role === 'admin'
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#4B5563]'
+                      }`}
+                    >
+                      球手管理员
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#6B7280] mt-1">
+                    球手管理员保留球手身份参与打分和约球，并可管理普通球手账号。
+                  </p>
+                </div>
+              )}
+
+              {/* Password / Passwordless Reset */}
+              <div className="rounded-2xl border border-[#E6E8EC] bg-[#FAFBFD] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="admin-form-password"
+                    className="text-xs font-bold text-[#141518]"
+                  >
+                    {formMode === 'create' ? '初始登录密码（必填）' : '免原密码重置（选填）'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPassword(DEFAULT_INITIAL_PASSWORD);
+                      setShowPassword(true);
+                    }}
+                    className="text-[11px] font-semibold text-[#C60100] hover:underline"
+                  >
+                    {formMode === 'create' ? '填入 123456' : '设为 123456'}
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <input
+                    id="admin-form-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    maxLength={32}
+                    required={formMode === 'create'}
+                    autoComplete="new-password"
+                    placeholder={
+                      formMode === 'create'
+                        ? '输入 4-32 位初始密码'
+                        : '留空则不修改密码；输入 4-32 位直接重置'
+                    }
+                    className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-[#DCE0E6] bg-white text-sm text-[#141518] focus:outline-none focus:border-[#C60100]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                    className="absolute right-0 top-0 h-11 w-11 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-[#6B7280] leading-relaxed">
+                  {formMode === 'create'
+                    ? '密码采用单向加盐哈希存储，后台不保留明文。'
+                    : '重置后对方所有旧设备的登录凭证会立刻失效并强制下线。'}
+                </p>
+              </div>
+              </div>
+
+              <div className="pt-3 mt-2 border-t border-[#F0F2F5] shrink-0">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {submitting
+                    ? '提交中...'
+                    : formMode === 'create'
+                      ? '确认新增账号'
+                      : '保存账号修改'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Account Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`确认删除账号 ${deleteTarget.nickname}`}
+        >
+          <div className="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#C60100] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#141518]">
+                  确认永久删除「{deleteTarget.nickname}」？
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
+                  账号 {deleteTarget.account} · #{deleteTarget.jerseyNumber}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] p-3 text-xs text-[#4B5563] space-y-1.5 leading-relaxed">
+              <p>• 对方所有设备登录状态立即失效，无法再次登录。</p>
+              <p>• 自动移出所有约球房并清理相关邀请（房主顺延，空房解散）。</p>
+              <p>• 清理其个人主页收到的评分与评论。</p>
+              <p>• 保留其在他人主页留下的历史评论与回复，作者脱敏为「已注销球手」。</p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white text-sm font-semibold text-[#141518]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {deleting ? '删除中...' : '确认永久删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Player Personal Activity Record Modal */}
+      <UserActivityModal
+        userId={activityTarget?.id ?? null}
+        mode="admin"
+        fallbackUser={activityTarget}
+        onClose={() => setActivityTarget(null)}
+        onSelectRoom={onSelectRoom}
+      />
+    </div>
+  );
+
+  if (onClose) {
+    return (
+      <div
+        className="fixed inset-0 z-40 bg-[#F4F5F7] flex justify-center"
+        role="dialog"
+        aria-modal="true"
+        aria-label="账号管理后台"
+      >
+        <div className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col shadow-xl">
+          <header className="shrink-0 bg-[#C60100] text-white pt-safe">
+            <div className="h-[52px] px-3 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="返回我的页面"
+                className="min-h-[44px] px-2 -ml-1 flex items-center gap-1 text-sm font-semibold"
+              >
+                <ChevronLeft className="w-5 h-5" />
+                <span>返回</span>
+              </button>
+              <span className="text-[15px] font-bold">账号管理后台</span>
+              <span className="w-14" aria-hidden="true" />
+            </div>
+          </header>
+          <div className="flex-1 min-h-0 overflow-y-auto app-scroll px-3 pt-3 pb-8">
+            {content}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return content;
+};

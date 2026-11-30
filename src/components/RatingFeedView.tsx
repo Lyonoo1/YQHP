@@ -12,6 +12,7 @@ interface RatingFeedViewProps {
   currentDate: string;
   countdownText: string;
   onSelectPlayer: (playerId: string) => void;
+  onViewActivity: (playerId: string) => void;
 }
 
 export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
@@ -19,6 +20,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   currentDate,
   countdownText,
   onSelectPlayer,
+  onViewActivity,
 }) => {
   const [query, setQuery] = useState('');
   const [bannerFailed, setBannerFailed] = useState(false);
@@ -128,77 +130,91 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           </div>
         ) : (
           filteredPlayers.map((player) => (
-            <button
+            <article
               key={player.id}
-              type="button"
-              onClick={() => onSelectPlayer(player.id)}
-              aria-label={`查看并评价 ${player.nickname}，当前评分 ${
-                player.averageScore !== null ? `${player.averageScore.toFixed(1)}分` : '暂无评分'
-              }`}
-              className="w-full text-left bg-white rounded-2xl border border-[#E6E8EC] px-3.5 py-3 active:scale-[0.99] transition-transform hover:border-[#D1D5DB] focus-visible:outline-2 focus-visible:outline-[#C60100]"
+              className="w-full bg-white rounded-2xl border border-[#E6E8EC] px-3.5 py-3 hover:border-[#D1D5DB] transition-colors"
             >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onViewActivity(player.id)}
+                  aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                  className="shrink-0 rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all focus-visible:outline-2 focus-visible:outline-[#C60100]"
+                >
                   <PlayerAvatar
                     nickname={player.nickname}
                     jerseyNumber={player.jerseyNumber}
                     avatarBg={player.avatarBg}
                     size="md"
                   />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectPlayer(player.id)}
+                  aria-label={`查看并评价 ${player.nickname}，当前评分 ${
+                    player.averageScore !== null ? `${player.averageScore.toFixed(1)}分` : '暂无评分'
+                  }`}
+                  className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left active:opacity-80 focus-visible:outline-2 focus-visible:outline-[#C60100] rounded-lg"
+                >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[15px] font-bold text-[#141518] truncate">
                         {player.nickname}
                       </span>
                     </div>
-                    <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
-                      {player.ratingCount}人评分 · {player.commentCount}条热评 · 热度 {player.heatScore}
+                    <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums whitespace-nowrap truncate">
+                      {player.ratingCount}人评 · {player.commentCount}热评 · 热度 {player.heatScore}
                     </p>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="text-right">
-                    <div className="flex items-baseline justify-end gap-0.5">
-                      <span
-                        className={`font-score text-2xl font-extrabold leading-none ${
-                          player.averageScore !== null
-                            ? player.averageScore >= 8
-                              ? 'text-[#C60100]'
-                              : player.averageScore >= 6
-                                ? 'text-[#E8940C]'
-                                : 'text-[#4B5563]'
-                            : 'text-[#9CA3AF]'
-                        }`}
-                      >
-                        {player.averageScore !== null
-                          ? player.averageScore.toFixed(1)
-                          : '--'}
-                      </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right">
+                      <div className="flex items-baseline justify-end gap-0.5">
+                        <span
+                          className={`font-score text-2xl font-extrabold leading-none ${
+                            player.averageScore !== null
+                              ? player.averageScore >= 8
+                                ? 'text-[#C60100]'
+                                : player.averageScore >= 6
+                                  ? 'text-[#E8940C]'
+                                  : 'text-[#4B5563]'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        >
+                          {player.averageScore !== null
+                            ? player.averageScore.toFixed(1)
+                            : '--'}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex justify-end">
+                        <StarDisplay score={player.averageScore} size="xs" />
+                      </div>
+                      <p className="text-[11px] mt-0.5 font-medium text-[#C60100]">
+                        {player.myStars !== null
+                          ? `我打${starsToHupuScore(player.myStars)}分`
+                          : '去打分'}
+                      </p>
                     </div>
-                    <div className="mt-1 flex justify-end">
-                      <StarDisplay score={player.averageScore} size="xs" />
-                    </div>
-                    <p className="text-[11px] mt-0.5 font-medium text-[#C60100]">
-                      {player.myStars !== null
-                        ? `我打${starsToHupuScore(player.myStars)}分`
-                        : '去打分'}
-                    </p>
+                    <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
                   </div>
-                  <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
-                </div>
+                </button>
               </div>
 
               {player.topComment && (
-                <div className="mt-2.5 px-3 py-2 rounded-xl bg-[#F7F8FA] text-xs text-[#374151] leading-snug line-clamp-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectPlayer(player.id)}
+                  className="w-full text-left mt-2.5 px-3 py-2 rounded-xl bg-[#F7F8FA] hover:bg-[#F0F2F5] text-xs text-[#374151] leading-snug line-clamp-2 transition-colors"
+                >
                   <span className="font-semibold text-[#C60100] mr-1.5">神评</span>
                   <span className="text-[#6B7280] mr-1">
                     {player.topComment.authorNickname}：
                   </span>
                   {player.topComment.content}
-                </div>
+                </button>
               )}
-            </button>
+            </article>
           ))
         )}
       </section>

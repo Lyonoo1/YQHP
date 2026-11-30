@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -46,9 +46,12 @@ interface RoomsViewProps {
   rooms: MatchRoom[];
   players: PublicPlayer[];
   currentUser: PublicPlayer | null;
+  focusRoomRequest?: { roomId: string; seq: number } | null;
+  onFocusRoomHandled?: () => void;
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
+  onViewActivity: (playerId: string) => void;
 }
 
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
@@ -78,9 +81,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   rooms,
   players,
   currentUser,
+  focusRoomRequest,
+  onFocusRoomHandled,
   onRequireAuth,
   onDataUpdate,
   onToast,
+  onViewActivity,
 }) => {
   const [createOpen, setCreateOpen] = useState(false);
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
@@ -172,16 +178,45 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleFocusRoom = (roomId: string) => {
+  const highlightTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleFocusRoom = useCallback((roomId: string) => {
     setHighlightedRoomId(roomId);
     const el = document.getElementById(`room-card-${roomId}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-    window.setTimeout(() => {
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
       setHighlightedRoomId((prev) => (prev === roomId ? null : prev));
-    }, 2200);
-  };
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    if (!focusRoomRequest) return;
+    const { roomId } = focusRoomRequest;
+    const exists = rooms.some((r) => r.id === roomId);
+    if (!exists) {
+      onToast('该约球房间已结束或解散');
+      onFocusRoomHandled?.();
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      handleFocusRoom(roomId);
+      onFocusRoomHandled?.();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [focusRoomRequest, rooms, handleFocusRoom, onFocusRoomHandled, onToast]);
 
   const inviteTargetRoom = useMemo(() => {
     if (!inviteModalState) return null;
@@ -624,12 +659,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 isMe ? 'border-[#C60100]' : 'border-[#E6E8EC]'
                               }`}
                             >
-                              <PlayerAvatar
-                                nickname={member.nickname}
-                                jerseyNumber={member.jerseyNumber}
-                                avatarBg={member.avatarBg}
-                                size="sm"
-                              />
+                              <button
+                                type="button"
+                                onClick={() => onViewActivity(member.userId)}
+                                aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                              >
+                                <PlayerAvatar
+                                  nickname={member.nickname}
+                                  jerseyNumber={member.jerseyNumber}
+                                  avatarBg={member.avatarBg}
+                                  size="sm"
+                                />
+                              </button>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1 min-w-0">
                                   <p className="text-xs font-semibold text-[#141518] truncate">
@@ -695,12 +737,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 isMe ? 'border-[#1D4ED8]' : 'border-[#E6E8EC]'
                               }`}
                             >
-                              <PlayerAvatar
-                                nickname={member.nickname}
-                                jerseyNumber={member.jerseyNumber}
-                                avatarBg={member.avatarBg}
-                                size="sm"
-                              />
+                              <button
+                                type="button"
+                                onClick={() => onViewActivity(member.userId)}
+                                aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
+                              >
+                                <PlayerAvatar
+                                  nickname={member.nickname}
+                                  jerseyNumber={member.jerseyNumber}
+                                  avatarBg={member.avatarBg}
+                                  size="sm"
+                                />
+                              </button>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1 min-w-0">
                                   <p className="text-xs font-semibold text-[#141518] truncate">
@@ -782,12 +831,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 key={sub.userId}
                                 className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
                               >
-                                <PlayerAvatar
-                                  nickname={sub.nickname}
-                                  jerseyNumber={sub.jerseyNumber}
-                                  avatarBg={sub.avatarBg}
-                                  size="sm"
-                                />
+                                <button
+                                  type="button"
+                                  onClick={() => onViewActivity(sub.userId)}
+                                  aria-label={`查看 ${sub.nickname} 的个人活动记录`}
+                                  className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                >
+                                  <PlayerAvatar
+                                    nickname={sub.nickname}
+                                    jerseyNumber={sub.jerseyNumber}
+                                    avatarBg={sub.avatarBg}
+                                    size="sm"
+                                  />
+                                </button>
                                 <div className="flex items-center gap-1 min-w-0 flex-1">
                                   <span className="text-xs font-medium text-[#141518] truncate">
                                     {sub.nickname}

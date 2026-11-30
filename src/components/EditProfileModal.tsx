@@ -60,6 +60,8 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const isChangingPassword =
     currentPassword.length > 0 || password.length > 0 || confirmPassword.length > 0;
 
+  const isHiddenAdmin = Boolean(currentUser.hiddenFromRoster);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -90,15 +92,17 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         account,
         currentPassword: isChangingPassword ? currentPassword : undefined,
         password: isChangingPassword ? password : undefined,
-        jerseyNumber: formatJerseyNumber(jerseyNumber),
-        avatarBg,
+        jerseyNumber: isHiddenAdmin ? undefined : formatJerseyNumber(jerseyNumber),
+        avatarBg: isHiddenAdmin ? undefined : avatarBg,
       });
       onDataUpdate(next);
       onClose();
       onToast(
         isChangingPassword
           ? '密码已修改，其他设备的旧登录状态已自动失效'
-          : '个人信息与球衣头像已更新',
+          : isHiddenAdmin
+            ? '超级管理员信息已更新'
+            : '个人信息与球衣头像已更新',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试');
@@ -114,13 +118,15 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="修改个人信息"
+      aria-label={isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
     >
       <div className="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl flex flex-col">
         <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
 
         <div className="flex items-center justify-between mb-4 shrink-0">
-          <h2 className="text-lg font-bold text-[#141518]">修改个人信息</h2>
+          <h2 className="text-lg font-bold text-[#141518]">
+            {isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -132,23 +138,25 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto pr-0.5 flex-1">
-          {/* Live Jersey Avatar Preview */}
-          <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3.5">
-            <PlayerAvatar
-              nickname={previewNickname}
-              jerseyNumber={jerseyNumber.trim() || currentUser.jerseyNumber}
-              avatarBg={avatarBg}
-              size="lg"
-            />
-            <div className="min-w-0">
-              <p className="text-base font-bold text-[#141518] truncate">
-                {previewNickname}
-              </p>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                头像数字即球衣号码，支持修改昵称与球衣配色
-              </p>
+          {/* Live Jersey Avatar Preview (Players only) */}
+          {!isHiddenAdmin && (
+            <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3.5">
+              <PlayerAvatar
+                nickname={previewNickname}
+                jerseyNumber={jerseyNumber.trim() || currentUser.jerseyNumber}
+                avatarBg={avatarBg}
+                size="lg"
+              />
+              <div className="min-w-0">
+                <p className="text-base font-bold text-[#141518] truncate">
+                  {previewNickname}
+                </p>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  头像数字即球衣号码，支持修改昵称与球衣配色
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {error && (
             <div
@@ -166,7 +174,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               htmlFor="edit-nickname"
               className="block text-xs font-semibold text-[#4B5563] mb-1.5"
             >
-              球场昵称（1-16 字，不可与他人重复）
+              {isHiddenAdmin ? '管理员显示名称（1-16 字）' : '球场昵称（1-16 字，不可与他人重复）'}
             </label>
             <input
               id="edit-nickname"
@@ -175,63 +183,67 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               onChange={(e) => setNickname(e.target.value)}
               maxLength={16}
               required
-              placeholder="输入你的球场外号"
+              placeholder={isHiddenAdmin ? '如：超级管理员' : '输入你的球场外号'}
               className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
             />
           </div>
 
-          {/* Jersey Number */}
-          <div>
-            <label
-              htmlFor="edit-jersey-number"
-              className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-            >
-              球衣号码（00 - 99，个位数自动补 0）
-            </label>
-            <input
-              id="edit-jersey-number"
-              type="text"
-              inputMode="numeric"
-              pattern="\d{1,2}"
-              maxLength={2}
-              required
-              value={jerseyNumber}
-              onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
-              placeholder="如：00、01、08、23"
-              className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-            />
-          </div>
+          {!isHiddenAdmin && (
+            <>
+              {/* Jersey Number */}
+              <div>
+                <label
+                  htmlFor="edit-jersey-number"
+                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                >
+                  球衣号码（00 - 99，个位数自动补 0）
+                </label>
+                <input
+                  id="edit-jersey-number"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{1,2}"
+                  maxLength={2}
+                  required
+                  value={jerseyNumber}
+                  onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                  placeholder="如：00、01、08、23"
+                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                />
+              </div>
 
-          {/* Avatar Background Color Swatches */}
-          <div>
-            <span className="block text-xs font-semibold text-[#4B5563] mb-2">
-              头像背景色
-            </span>
-            <div className="grid grid-cols-6 gap-2.5" role="radiogroup" aria-label="选择头像背景色">
-              {AVATAR_BG_PALETTE.map((option) => {
-                const selected = avatarBg.toUpperCase() === option.hex.toUpperCase();
-                const bgClass = AVATAR_BG_CLASS_MAP[option.hex] ?? 'bg-[#1D2432] text-white';
-                return (
-                  <button
-                    key={option.hex}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={option.label}
-                    title={option.label}
-                    onClick={() => setAvatarBg(option.hex)}
-                    className={`h-10 rounded-xl ${bgClass} flex items-center justify-center transition-transform active:scale-95 ${
-                      selected
-                        ? 'ring-2 ring-offset-2 ring-[#C60100] scale-[1.03]'
-                        : 'opacity-90 hover:opacity-100'
-                    }`}
-                  >
-                    {selected && <Check className="w-4 h-4 text-white stroke-[2.5]" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+              {/* Avatar Background Color Swatches */}
+              <div>
+                <span className="block text-xs font-semibold text-[#4B5563] mb-2">
+                  头像背景色
+                </span>
+                <div className="grid grid-cols-6 gap-2.5" role="radiogroup" aria-label="选择头像背景色">
+                  {AVATAR_BG_PALETTE.map((option) => {
+                    const selected = avatarBg.toUpperCase() === option.hex.toUpperCase();
+                    const bgClass = AVATAR_BG_CLASS_MAP[option.hex] ?? 'bg-[#1D2432] text-white';
+                    return (
+                      <button
+                        key={option.hex}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={option.label}
+                        title={option.label}
+                        onClick={() => setAvatarBg(option.hex)}
+                        className={`h-10 rounded-xl ${bgClass} flex items-center justify-center transition-transform active:scale-95 ${
+                          selected
+                            ? 'ring-2 ring-offset-2 ring-[#C60100] scale-[1.03]'
+                            : 'opacity-90 hover:opacity-100'
+                        }`}
+                      >
+                        {selected && <Check className="w-4 h-4 text-white stroke-[2.5]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Account */}
           <div>

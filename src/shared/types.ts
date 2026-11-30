@@ -4,6 +4,7 @@ export type RoomTeamSlot = 'red' | 'blue' | 'bench';
 export type RoomStatus = 'recruiting' | 'playing';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing';
 export type LeaderboardSort = 'heat' | 'highest' | 'lowest';
+export type UserRole = 'super_admin' | 'admin' | 'player';
 
 export interface PublicPlayer {
   id: string;
@@ -11,7 +12,85 @@ export interface PublicPlayer {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  role?: UserRole;
+  hiddenFromRoster?: boolean;
   createdAt: string;
+}
+
+export interface AdminUserAccount extends PublicPlayer {
+  role: UserRole;
+  hiddenFromRoster: boolean;
+  isDefaultPassword: boolean;
+  isOnline: boolean;
+  receivedRatingsCount: number;
+  authoredCommentsCount: number;
+  joinedRoomsCount: number;
+}
+
+export interface AdminUsersResponse {
+  users: AdminUserAccount[];
+}
+
+export interface AdminActivityRatingItem {
+  id: string;
+  direction: 'given' | 'received';
+  counterpartyId: string;
+  counterpartyNickname: string;
+  counterpartyJerseyNumber: string;
+  stars: number;
+  updatedAt: string;
+}
+
+export interface AdminActivityCommentItem {
+  id: string;
+  kind: 'comment' | 'reply';
+  direction: 'authored' | 'received';
+  targetPlayerId: string;
+  targetPlayerNickname: string;
+  authorNickname: string;
+  anonymous: boolean;
+  replyToNickname?: string;
+  content: string;
+  likeCount: number;
+  createdAt: string;
+}
+
+export interface AdminActivityRoomItem {
+  roomId: string;
+  title: string;
+  courtNote: string;
+  mode: RoomMode;
+  status: RoomStatus;
+  scheduledAt: string;
+  roleLabel: string;
+  isHost: boolean;
+}
+
+export interface AdminUserActivityResponse {
+  user: AdminUserAccount;
+  currentDate: string;
+  givenRatings: AdminActivityRatingItem[];
+  receivedRatings: AdminActivityRatingItem[];
+  authoredComments: AdminActivityCommentItem[];
+  receivedComments: AdminActivityCommentItem[];
+  joinedRooms: AdminActivityRoomItem[];
+}
+
+export interface PublicActivityUser {
+  id: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+}
+
+export interface PublicUserActivityResponse {
+  user: PublicActivityUser;
+  currentDate: string;
+  givenRatings: AdminActivityRatingItem[];
+  receivedRatings: AdminActivityRatingItem[];
+  authoredComments: AdminActivityCommentItem[];
+  receivedComments: AdminActivityCommentItem[];
+  joinedRooms: AdminActivityRoomItem[];
 }
 
 export interface PlayerRatingRecord {

@@ -31,6 +31,7 @@ interface PlayerDetailSheetProps {
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
+  onViewActivity: (playerId: string) => void;
 }
 
 function formatHupuTime(iso: string): string {
@@ -52,6 +53,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
   onRequireAuth,
   onDataUpdate,
   onToast,
+  onViewActivity,
 }) => {
   const [sortBy, setSortBy] = useState<CommentSortMode>('bright');
   const [submittingRate, setSubmittingRate] = useState(false);
@@ -209,7 +211,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       );
     }
     const authorPlayer = playersById.get(authorId);
-    return (
+    const avatarNode = (
       <PlayerAvatar
         nickname={authorPlayer?.nickname ?? authorNickname}
         jerseyNumber={authorPlayer?.jerseyNumber ?? '00'}
@@ -217,6 +219,19 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
         size={size}
         shape="circle"
       />
+    );
+    if (!authorPlayer) {
+      return avatarNode;
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => onViewActivity(authorPlayer.id)}
+        aria-label={`查看 ${authorPlayer.nickname} 的个人活动记录`}
+        className="shrink-0 rounded-full hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+      >
+        {avatarNode}
+      </button>
     );
   };
 
@@ -245,7 +260,12 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
             <ChevronLeft className="w-6 h-6" />
           </button>
 
-          <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => onViewActivity(player.id)}
+            aria-label={`查看 ${player.nickname} 的个人活动记录`}
+            className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-[#F4F5F7] active:scale-95 transition-all"
+          >
             <PlayerAvatar
               nickname={player.nickname}
               jerseyNumber={player.jerseyNumber}
@@ -259,7 +279,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
             <span className="text-xs text-[#6B7280] font-score shrink-0">
               #{player.jerseyNumber}
             </span>
-          </div>
+          </button>
 
           <div className="min-w-[56px] pr-2 text-right text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
             热度 {player.heatScore}

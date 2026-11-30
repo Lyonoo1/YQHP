@@ -923,5 +923,95 @@ test('updateRoomModeAndBench supports expanding, sparse-slot shrinking, capacity
   assert.equal(updateRoomModeAndBench(autoStartedRoom, { mode: 'half_4v4' }, now).ok, false);
 });
 
+test('admin RBAC helpers enforce two-tier permission matrix accurately', async () => {
+  const { isAdminRole, canManageTargetAccount } = await import('./scoring');
 
+  assert.equal(isAdminRole('super_admin'), true);
+  assert.equal(isAdminRole('admin'), true);
+  assert.equal(isAdminRole('player'), false);
+  assert.equal(isAdminRole(undefined), false);
 
+  const superAdmin = { id: 'sa', role: 'super_admin' as const, hiddenFromRoster: true };
+  const adminA = { id: 'a1', role: 'admin' as const, hiddenFromRoster: false };
+  const adminB = { id: 'a2', role: 'admin' as const, hiddenFromRoster: false };
+  const player1 = { id: 'p1', role: 'player' as const, hiddenFromRoster: false };
+
+  // super_admin can edit/delete/change_role on both player and admin, but cannot delete or demote self
+  assert.equal(canManageTargetAccount(superAdmin, player1, 'edit').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, player1, 'delete').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, player1, 'change_role').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, adminA, 'edit').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, adminA, 'delete').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, adminA, 'change_role').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, superAdmin, 'edit').allowed, true);
+  assert.equal(canManageTargetAccount(superAdmin, superAdmin, 'delete').allowed, false);
+  assert.equal(canManageTargetAccount(superAdmin, superAdmin, 'change_role').allowed, false);
+
+  // admin can edit/delete player, but cannot change_role or manage other admins / super_admin / delete self
+  assert.equal(canManageTargetAccount(adminA, player1, 'edit').allowed, true);
+  assert.equal(canManageTargetAccount(adminA, player1, 'delete').allowed, true);
+  assert.equal(canManageTargetAccount(adminA, player1, 'change_role').allowed, false);
+  assert.equal(canManageTargetAccount(adminA, adminB, 'edit').allowed, false);
+  assert.equal(canManageTargetAccount(adminA, adminB, 'delete').allowed, false);
+  assert.equal(canManageTargetAccount(adminA, superAdmin, 'edit').allowed, false);
+  assert.equal(canManageTargetAccount(adminA, superAdmin, 'delete').allowed, false);
+  assert.equal(canManageTargetAccount(adminA, adminA, 'delete').allowed, false);
+
+  // player cannot manage anyone
+  assert.equal(canManageTargetAccount(player1, player1, 'edit').allowed, false);
+  assert.equal(canManageTargetAccount(player1, player1, 'delete').allowed, false);
+});
+
+test('validateAdminCreateUserInput checks nickname, account, password, jersey number, and avatar color', async () => {
+  const { validateAdminCreateUserInput } = await import('./scoring');
+  const existing = [{ account: 'YY01', nickname: '假多夫' }];
+
+  assert.equal(
+    validateAdminCreateUserInput(
+      {
+        nickname: '园区新秀',
+        account: 'YY99',
+        password: 'password99',
+        jerseyNumber: '88',
+        avatarBg: '#C60100',
+      },
+      existing,
+    ).valid,
+    true,
+  );
+  assert.equal(
+    validateAdminCreateUserInput(
+      {
+        nickname: '假多夫',
+        account: 'YY99',
+        password: 'password99',
+      },
+      existing,
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateAdminCreateUserInput(
+      {
+        nickname: '园区新秀',
+        account: 'YY99',
+        password: 'password99',
+        jerseyNumber: '999',
+      },
+      existing,
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateAdminCreateUserInput(
+      {
+        nickname: '园区新秀',
+        account: 'YY99',
+        password: 'password99',
+        avatarBg: '#FFFFFF',
+      },
+      existing,
+    ).valid,
+    false,
+  );
+});

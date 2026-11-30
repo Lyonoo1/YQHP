@@ -1,9 +1,14 @@
 import type {
+  AdminUserAccount,
+  AdminUserActivityResponse,
+  AdminUsersResponse,
   BootstrapResponse,
   PublicPlayer,
+  PublicUserActivityResponse,
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  UserRole,
 } from '../shared/types';
 
 // Keep auth token and tab clientId strictly in JS/React memory (never localStorage/sessionStorage)
@@ -111,6 +116,12 @@ export const api = {
       setAuthToken(res.token);
     }
     return res;
+  },
+
+  getPlayerActivity(playerId: string): Promise<PublicUserActivityResponse> {
+    return request<PublicUserActivityResponse>(
+      `/api/players/${encodeURIComponent(playerId)}/activity`,
+    );
   },
 
   ratePlayer(
@@ -248,5 +259,78 @@ export const api = {
         method: 'DELETE',
       },
     );
+  },
+
+  adminListUsers(): Promise<AdminUsersResponse> {
+    return request<AdminUsersResponse>('/api/admin/users');
+  },
+
+  adminGetUserActivity(userId: string): Promise<AdminUserActivityResponse> {
+    return request<AdminUserActivityResponse>(
+      `/api/admin/users/${encodeURIComponent(userId)}/activity`,
+    );
+  },
+
+  adminCreateUser(payload: {
+    nickname: string;
+    account: string;
+    password: string;
+    jerseyNumber?: string;
+    avatarBg?: string;
+    role?: UserRole;
+  }): Promise<{
+    user: PublicPlayer;
+    users: AdminUserAccount[];
+    bootstrap: BootstrapResponse;
+  }> {
+    return request('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async adminUpdateUser(
+    userId: string,
+    payload: {
+      nickname?: string;
+      account?: string;
+      password?: string;
+      jerseyNumber?: string;
+      avatarBg?: string;
+      role?: UserRole;
+    },
+  ): Promise<{
+    user: PublicPlayer;
+    passwordReset: boolean;
+    token?: string;
+    users: AdminUserAccount[];
+    bootstrap: BootstrapResponse;
+  }> {
+    const res = await request<{
+      user: PublicPlayer;
+      passwordReset: boolean;
+      token?: string;
+      users: AdminUserAccount[];
+      bootstrap: BootstrapResponse;
+    }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
+  },
+
+  adminDeleteUser(userId: string): Promise<{
+    ok: boolean;
+    deletedUserId: string;
+    deletedNickname: string;
+    users: AdminUserAccount[];
+    bootstrap: BootstrapResponse;
+  }> {
+    return request(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
   },
 };

@@ -9,6 +9,7 @@ interface LeaderboardViewProps {
   players: PlayerSummary[];
   currentDate: string;
   onSelectPlayer: (playerId: string) => void;
+  onViewActivity: (playerId: string) => void;
 }
 
 const SORT_TABS: { key: LeaderboardSort; label: string }[] = [
@@ -21,6 +22,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
   currentDate,
   onSelectPlayer,
+  onViewActivity,
 }) => {
   const [sortMode, setSortMode] = useState<LeaderboardSort>('heat');
 
@@ -95,36 +97,47 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           className="grid grid-cols-3 gap-2 items-end pt-1"
         >
           {podiumOrder.map(({ rank, player, tone, ring }) => (
-            <button
+            <article
               key={player.id}
-              type="button"
-              onClick={() => onSelectPlayer(player.id)}
-              aria-label={`第${rank}名 ${player.nickname}，评分 ${
-                player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
-              }`}
-              className={`bg-white rounded-2xl border ${ring} px-2.5 flex flex-col items-center text-center active:scale-[0.98] transition-transform ${
+              className={`bg-white rounded-2xl border ${ring} px-2.5 flex flex-col items-center text-center ${
                 rank === 1 ? 'py-4 shadow-sm' : 'py-3'
               }`}
             >
               <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
                 NO.{rank}
               </span>
-              <PlayerAvatar
-                nickname={player.nickname}
-                jerseyNumber={player.jerseyNumber}
-                avatarBg={player.avatarBg}
-                size={rank === 1 ? 'lg' : 'md'}
-              />
-              <span className="text-xs font-bold text-[#141518] mt-2 truncate w-full">
-                {player.nickname}
-              </span>
-              <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
-                {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-              </span>
-              <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
-                热度 {player.heatScore}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onViewActivity(player.id)}
+                aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                className="rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+              >
+                <PlayerAvatar
+                  nickname={player.nickname}
+                  jerseyNumber={player.jerseyNumber}
+                  avatarBg={player.avatarBg}
+                  size={rank === 1 ? 'lg' : 'md'}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectPlayer(player.id)}
+                aria-label={`第${rank}名 ${player.nickname}，评分 ${
+                  player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
+                }`}
+                className="w-full flex flex-col items-center mt-2 active:opacity-80"
+              >
+                <span className="text-xs font-bold text-[#141518] truncate w-full">
+                  {player.nickname}
+                </span>
+                <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
+                  {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                </span>
+                <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                  热度 {player.heatScore}
+                </span>
+              </button>
+            </article>
           ))}
         </section>
       )}
@@ -137,23 +150,35 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         {rest.map((player, idx) => {
           const rank = idx + 4;
           return (
-            <button
+            <div
               key={player.id}
-              type="button"
-              onClick={() => onSelectPlayer(player.id)}
-              aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
-              className="w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAFBFD] active:bg-[#F4F5F7] transition-colors"
+              className="w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFBFD] transition-colors"
             >
-              <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex items-center gap-3 shrink-0">
                 <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
                   {rank}
                 </span>
-                <PlayerAvatar
-                  nickname={player.nickname}
-                  jerseyNumber={player.jerseyNumber}
-                  avatarBg={player.avatarBg}
-                  size="sm"
-                />
+                <button
+                  type="button"
+                  onClick={() => onViewActivity(player.id)}
+                  aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                  className="rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all shrink-0"
+                >
+                  <PlayerAvatar
+                    nickname={player.nickname}
+                    jerseyNumber={player.jerseyNumber}
+                    avatarBg={player.avatarBg}
+                    size="sm"
+                  />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onSelectPlayer(player.id)}
+                aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
+                className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left active:opacity-80"
+              >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-bold text-[#141518] truncate">
@@ -164,24 +189,24 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     热度 {player.heatScore} · {player.ratingCount}人评分 · {player.commentCount}互动
                   </p>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="text-right">
-                  <span
-                    className={`font-score text-xl font-extrabold leading-none ${
-                      player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
-                    }`}
-                  >
-                    {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                  </span>
-                  <div className="mt-0.5 flex justify-end">
-                    <StarDisplay score={player.averageScore} size="xs" />
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <span
+                      className={`font-score text-xl font-extrabold leading-none ${
+                        player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                      }`}
+                    >
+                      {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                    </span>
+                    <div className="mt-0.5 flex justify-end">
+                      <StarDisplay score={player.averageScore} size="xs" />
+                    </div>
                   </div>
+                  <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
                 </div>
-                <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
-              </div>
-            </button>
+              </button>
+            </div>
           );
         })}
       </section>

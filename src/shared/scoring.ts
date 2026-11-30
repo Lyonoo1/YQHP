@@ -12,9 +12,12 @@ import type {
   RoomSlotMember,
   RoomTeamSlot,
   StarBreakdown,
+  UserRole,
 } from './types';
 
 export const ANONYMOUS_DISPLAY_NAME = '匿名球友';
+export const DELETED_PLAYER_DISPLAY_NAME = '已注销球手';
+export const DEFAULT_INITIAL_PASSWORD = '123456';
 
 export interface AvatarBgOption {
   hex: string;
@@ -233,6 +236,103 @@ export function validateRegistrationInput(
   }
   if (existingUsers.some((u) => normalizeAccount(u.account) === normalizedAcc)) {
     return { valid: false, error: '该账号已被注册，请更换账号' };
+  }
+
+  return { valid: true };
+}
+
+export function isAdminRole(role?: UserRole): boolean {
+  return role === 'super_admin' || role === 'admin';
+}
+
+export type AdminAccountAction = 'edit' | 'delete' | 'change_role';
+
+export function canManageTargetAccount(
+  actor: Pick<PublicPlayer, 'id' | 'role'>,
+  target: Pick<PublicPlayer, 'id' | 'role' | 'hiddenFromRoster'>,
+  action: AdminAccountAction,
+): { allowed: boolean; reason?: string } {
+  const actorRole: UserRole = actor.role ?? 'player';
+  const targetRole: UserRole = target.role ?? 'player';
+
+  if (!isAdminRole(actorRole)) {
+    return { allowed: false, reason: '仅管理员可执行该操作' };
+  }
+
+  if (action === 'delete') {
+    if (target.id === actor.id) {
+      return { allowed: false, reason: '不能删除当前登录的账号' };
+    }
+    if (targetRole === 'super_admin' || target.hiddenFromRoster) {
+      return { allowed: false, reason: '系统超级管理员账号受保护，不可删除' };
+    }
+    if (actorRole === 'admin' && targetRole !== 'player') {
+      return { allowed: false, reason: '仅系统超级管理员可删除其他管理员账号' };
+    }
+    return { allowed: true };
+  }
+
+  if (action === 'change_role') {
+    if (actorRole !== 'super_admin') {
+      return { allowed: false, reason: '仅系统超级管理员可授予或撤销管理员身份' };
+    }
+    if (target.id === actor.id || targetRole === 'super_admin' || target.hiddenFromRoster) {
+      return { allowed: false, reason: '系统超级管理员身份受保护，不可降权或变更' };
+    }
+    return { allowed: true };
+  }
+
+  // action === 'edit'
+  if (targetRole === 'super_admin' || target.hiddenFromRoster) {
+    if (actorRole === 'super_admin' && target.id === actor.id) {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: '系统超级管理员账号受保护，不可由他人修改' };
+  }
+
+  if (actorRole === 'admin') {
+    if (targetRole !== 'player' && target.id !== actor.id) {
+      return { allowed: false, reason: '仅系统超级管理员可修改或重置其他管理员账号' };
+    }
+    return { allowed: true };
+  }
+
+  return { allowed: true };
+}
+
+export function validateAdminCreateUserInput(
+  input: {
+    nickname: string;
+    account: string;
+    password: string;
+    jerseyNumber?: string;
+    avatarBg?: string;
+  },
+  existingUsers: Pick<PublicPlayer, 'account' | 'nickname'>[],
+): RegistrationValidationResult {
+  const baseCheck = validateRegistrationInput(
+    {
+      nickname: input.nickname,
+      account: input.account,
+      password: input.password,
+    },
+    existingUsers,
+  );
+  if (!baseCheck.valid) {
+    return baseCheck;
+  }
+
+  if (input.jerseyNumber !== undefined && input.jerseyNumber.trim() !== '') {
+    const cleanNum = input.jerseyNumber.trim();
+    if (!/^\d{1,2}$/.test(cleanNum)) {
+      return { valid: false, error: '球衣号码需为 0-99 的 1-2 位数字' };
+    }
+  }
+
+  if (input.avatarBg !== undefined && input.avatarBg.trim() !== '') {
+    if (!isValidAvatarBg(input.avatarBg)) {
+      return { valid: false, error: '请选择有效的头像背景色' };
+    }
   }
 
   return { valid: true };

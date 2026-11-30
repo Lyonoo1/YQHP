@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Star, Swords, User } from 'lucide-react';
+import { Flame, ShieldCheck, Star, Swords, User } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
-import { parseRoomInviteSearch, type ParsedRoomInviteLink } from './shared/scoring';
+import { isAdminRole, parseRoomInviteSearch, type ParsedRoomInviteLink } from './shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from './shared/types';
 import { AuthModal } from './components/AuthModal';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
@@ -10,6 +10,7 @@ import { PlayerDetailSheet } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
+import { UserActivityModal } from './components/UserActivityModal';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
@@ -38,6 +39,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [activityPlayerId, setActivityPlayerId] = useState<string | null>(null);
+  const [focusRoomRequest, setFocusRoomRequest] = useState<{ roomId: string; seq: number } | null>(
+    null,
+  );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [toast, setToast] = useState<string | null>(null);
@@ -45,10 +50,23 @@ export default function App() {
   const [emblemFailed, setEmblemFailed] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const skipNextScrollTopRef = useRef(false);
 
   useEffect(() => {
+    if (skipNextScrollTopRef.current) {
+      skipNextScrollTopRef.current = false;
+      return;
+    }
     mainRef.current?.scrollTo({ top: 0 });
   }, [activeTab]);
+
+  const handleJumpToRoom = useCallback((roomId: string) => {
+    setActivityPlayerId(null);
+    setSelectedPlayerId(null);
+    skipNextScrollTopRef.current = true;
+    setActiveTab('rooms');
+    setFocusRoomRequest((prev) => ({ roomId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   const dismissInviteLink = useCallback(() => {
     setPendingLinkInvite(null);
@@ -144,6 +162,24 @@ export default function App() {
     return data.players.find((p) => p.id === selectedPlayerId) ?? null;
   }, [selectedPlayerId, data]);
 
+  const activityFallbackUser = useMemo(() => {
+    if (!activityPlayerId || !data) return null;
+    const found = data.players.find((p) => p.id === activityPlayerId);
+    if (!found) return null;
+    return {
+      id: found.id,
+      nickname: found.nickname,
+      jerseyNumber: found.jerseyNumber,
+      avatarBg: found.avatarBg,
+    };
+  }, [activityPlayerId, data]);
+
+  useEffect(() => {
+    if (selectedPlayerId && data && !data.players.some((p) => p.id === selectedPlayerId)) {
+      setSelectedPlayerId(null);
+    }
+  }, [selectedPlayerId, data]);
+
   const incomingInviteCount = useMemo(() => {
     if (!data?.currentUser) return 0;
     const myId = data.currentUser.id;
@@ -207,14 +243,19 @@ export default function App() {
             )}
             {data?.currentUser ? (
               <button
+                key="header-user-btn"
                 type="button"
                 onClick={() => setActiveTab('profile')}
-                className="h-8 px-3 max-w-[108px] truncate rounded-lg bg-white/15 hover:bg-white/25 text-xs font-semibold whitespace-nowrap transition-colors"
+                className="h-8 px-2.5 max-w-[120px] rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1"
               >
-                {data.currentUser.nickname}
+                {isAdminRole(data.currentUser.role) && (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#FDE68A]" aria-hidden="true" />
+                )}
+                <span className="truncate">{data.currentUser.nickname}</span>
               </button>
             ) : (
               <button
+                key="header-auth-btn"
                 type="button"
                 onClick={() => openAuth('login')}
                 className="h-8 px-3 rounded-lg bg-white text-[#C60100] text-xs font-bold whitespace-nowrap active:scale-95 transition-transform"
@@ -263,6 +304,7 @@ export default function App() {
                   currentDate={data.currentDate}
                   countdownText={countdownText}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onViewActivity={(id) => setActivityPlayerId(id)}
                 />
               )}
 
@@ -271,6 +313,7 @@ export default function App() {
                   players={data.players}
                   currentDate={data.currentDate}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onViewActivity={(id) => setActivityPlayerId(id)}
                 />
               )}
 
@@ -279,9 +322,12 @@ export default function App() {
                   rooms={data.rooms}
                   players={data.players}
                   currentUser={data.currentUser}
+                  focusRoomRequest={focusRoomRequest}
+                  onFocusRoomHandled={() => setFocusRoomRequest(null)}
                   onRequireAuth={() => openAuth('login')}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
+                  onViewActivity={(id) => setActivityPlayerId(id)}
                 />
               )}
 
@@ -294,6 +340,8 @@ export default function App() {
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onSelectRoom={handleJumpToRoom}
+                  onViewActivity={(id) => setActivityPlayerId(id)}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
                 />
@@ -385,8 +433,19 @@ export default function App() {
             onRequireAuth={() => openAuth('login')}
             onDataUpdate={handleDataUpdate}
             onToast={showToast}
+            onViewActivity={(id) => setActivityPlayerId(id)}
           />
         )}
+
+        {/* Public Player Personal Activity Record Modal (Redacted Privacy View) */}
+        <UserActivityModal
+          userId={activityPlayerId}
+          mode="public"
+          fallbackUser={activityFallbackUser}
+          onClose={() => setActivityPlayerId(null)}
+          onSelectPlayer={(id) => setSelectedPlayerId(id)}
+          onSelectRoom={handleJumpToRoom}
+        />
 
         {/* Auth Modal */}
         <AuthModal
