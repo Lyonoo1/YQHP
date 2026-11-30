@@ -24,8 +24,10 @@ import {
   getDefaultRoomScheduledAt,
   getRoomDisplayState,
   getRoomMinutesUntilExpiry,
+  getRoomModeChangeBlockReason,
   getRoomStartTimestampMs,
   ROOM_MODE_CONFIGS,
+  ROOM_MODES,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -90,6 +92,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     getDefaultScheduleInput(),
   );
   const [editingRoom, setEditingRoom] = useState<MatchRoom | null>(null);
+  const [editMode, setEditMode] = useState<RoomMode>('half_3v3');
   const [editTitle, setEditTitle] = useState('');
   const [editCourtNote, setEditCourtNote] = useState('');
   const [editScheduledAt, setEditScheduledAt] = useState('');
@@ -104,8 +107,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     team: RoomTeamSlot;
   } | null>(null);
 
+  const liveEditingRoom = useMemo(() => {
+    if (!editingRoom) return null;
+    return rooms.find((r) => r.id === editingRoom.id) ?? editingRoom;
+  }, [rooms, editingRoom]);
+
   const openEditModal = (room: MatchRoom) => {
     setEditingRoom(room);
+    setEditMode(room.mode);
     setEditTitle(room.title);
     setEditCourtNote(room.courtNote);
     const parsedMs = room.scheduledAt ? Date.parse(room.scheduledAt) : Number.NaN;
@@ -117,9 +126,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     setEditBenchLimit(room.benchLimit);
   };
 
+  const handleEditModeSelect = (nextMode: RoomMode) => {
+    if (!liveEditingRoom) return;
+    const wasAllowBench = ROOM_MODE_CONFIGS[editMode].allowBench;
+    const nextAllowBench = ROOM_MODE_CONFIGS[nextMode].allowBench;
+    setEditMode(nextMode);
+    if (nextAllowBench && !wasAllowBench) {
+      setEditBenchLimit(liveEditingRoom.mode === 'full_5v5' ? liveEditingRoom.benchLimit : 4);
+    }
+  };
+
   const handleUpdateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingRoom || !currentUser) return;
+    if (!liveEditingRoom || !currentUser) return;
     setSavingEdit(true);
     try {
       const parsedDate = editScheduledAt ? new Date(editScheduledAt) : null;
@@ -127,11 +146,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         parsedDate && Number.isFinite(parsedDate.getTime())
           ? parsedDate.toISOString()
           : undefined;
-      const next = await api.updateRoom(editingRoom.id, {
+      const isPlaying = getRoomDisplayState(liveEditingRoom, now) === 'playing';
+      const effectiveMode = isPlaying ? liveEditingRoom.mode : editMode;
+      const next = await api.updateRoom(liveEditingRoom.id, {
         title: editTitle.trim(),
         courtNote: editCourtNote.trim(),
         scheduledAt,
-        benchLimit: ROOM_MODE_CONFIGS[editingRoom.mode].allowBench ? editBenchLimit : undefined,
+        mode: isPlaying ? undefined : editMode,
+        benchLimit: ROOM_MODE_CONFIGS[effectiveMode].allowBench ? editBenchLimit : undefined,
       });
       onDataUpdate(next);
       setEditingRoom(null);
@@ -379,8 +401,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     const ok = await copyTextToClipboard(shareText);
     onToast(
       ok
-        ? `已复制给 ${inv.inviteeNickname} 的邀请文案与链接`
-        : '邀请文案已生成，请手动复制',
+        ? `已复制给 ${inv.inviteeNickname} 的邀请链接`
+        : '邀请链接已生成，请手动复制',
     );
   };
 
@@ -1127,127 +1149,192 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       )}
 
       {/* Edit Room Bottom Sheet (Host Only) */}
-      {editingRoom && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="编辑房间信息"
-        >
-          <div className="w-full max-w-[460px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl">
-            <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden" />
+      {liveEditingRoom && (() => {
+        const isPlaying = getRoomDisplayState(liveEditingRoom, now) === 'playing';
+        const effectiveMode = isPlaying ? liveEditingRoom.mode : editMode;
+        const effectiveCfg = ROOM_MODE_CONFIGS[effectiveMode];
+        const redCount = liveEditingRoom.redTeam.filter(Boolean).length;
+        const blueCount = liveEditingRoom.blueTeam.filter(Boolean).length;
+        const benchCount = liveEditingRoom.bench.length;
+        const hasCapacityBlockedMode =
+          !isPlaying &&
+          ROOM_MODES.some(
+            (m) => m !== liveEditingRoom.mode && getRoomModeChangeBlockReason(liveEditingRoom, m, now) !== null,
+          );
+        const modeLimitHint = isPlaying
+          ? '房间已开打，赛制已锁定不可更改'
+          : benchCount > 0
+            ? `替补席已有 ${benchCount} 人，暂不可切回半场`
+            : hasCapacityBlockedMode
+              ? redCount === blueCount
+                ? `红蓝队均已有 ${redCount} 人，不可缩至更小赛制`
+                : redCount > blueCount
+                  ? `红队已有 ${redCount} 人，不可缩至更小赛制`
+                  : `蓝队已有 ${blueCount} 人，不可缩至更小赛制`
+              : null;
+        const pendingBenchInvites = (liveEditingRoom.invites ?? []).filter(
+          (inv) => inv.targetTeam === 'bench',
+        ).length;
+        const willClearBenchInvites =
+          pendingBenchInvites > 0 && (!effectiveCfg.allowBench || editBenchLimit === 0);
 
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-lg font-bold text-[#141518]">编辑房间信息</h2>
-                <p className="text-xs text-[#6B7280] mt-0.5">
-                  {ROOM_MODE_CONFIGS[editingRoom.mode].label}（赛制不可更改）
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingRoom(null)}
-                aria-label="关闭编辑房间弹窗"
-                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="编辑房间信息"
+          >
+            <div className="w-full max-w-[460px] max-h-[88dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl">
+              <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden" />
 
-            <form onSubmit={handleUpdateRoom} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="edit-room-title-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h2 className="text-lg font-bold text-[#141518]">编辑房间信息</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingRoom(null)}
+                  aria-label="关闭编辑房间弹窗"
+                  className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
                 >
-                  房间标题
-                </label>
-                <input
-                  id="edit-room-title-input"
-                  type="text"
-                  required
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="输入房间标题（1-28 字）"
-                  maxLength={28}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div>
-                <label
-                  htmlFor="edit-room-schedule-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  预计开打时间
-                </label>
-                <input
-                  id="edit-room-schedule-input"
-                  type="datetime-local"
-                  required
-                  value={editScheduledAt}
-                  onChange={(e) => setEditScheduledAt(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="edit-room-court-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  场地备注
-                </label>
-                <input
-                  id="edit-room-court-input"
-                  type="text"
-                  value={editCourtNote}
-                  onChange={(e) => setEditCourtNote(e.target.value)}
-                  placeholder="如：东区1号场 / 灯光全开"
-                  maxLength={32}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
-              </div>
-
-              {ROOM_MODE_CONFIGS[editingRoom.mode].allowBench && (
+              <form onSubmit={handleUpdateRoom} className="space-y-4">
                 <div>
                   <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                    全场 5v5 替补席人数上限
+                    比赛赛制
                   </span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {BENCH_OPTIONS.map((num) => {
-                      const tooSmall = num < editingRoom.bench.length;
+                  <div className="grid grid-cols-2 gap-2">
+                    {ROOM_MODES.map((m) => {
+                      const blockReason = getRoomModeChangeBlockReason(liveEditingRoom, m, now);
+                      const disabled = isPlaying ? m !== liveEditingRoom.mode : blockReason !== null;
+                      const selected = effectiveMode === m;
                       return (
                         <button
-                          key={num}
+                          key={m}
                           type="button"
-                          disabled={tooSmall}
-                          onClick={() => setEditBenchLimit(num)}
-                          className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
-                            editBenchLimit === num
-                              ? 'border-[#141518] bg-[#141518] text-white'
+                          disabled={disabled || isPlaying}
+                          title={blockReason ?? undefined}
+                          onClick={() => handleEditModeSelect(m)}
+                          className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors disabled:opacity-45 ${
+                            selected
+                              ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                               : 'border-[#DCE0E6] bg-white text-[#374151]'
                           }`}
                         >
-                          {num === 0 ? '无替补' : `${num}替补`}
+                          {ROOM_MODE_CONFIGS[m].label}
                         </button>
                       );
                     })}
                   </div>
+                  {modeLimitHint && (
+                    <p className="text-[11px] text-[#6B7280] mt-1.5">{modeLimitHint}</p>
+                  )}
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
-              >
-                {savingEdit ? '保存中...' : '保存房间修改'}
-              </button>
-            </form>
+                {effectiveCfg.allowBench && (
+                  <div>
+                    <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                      全场 5v5 替补席人数上限
+                    </span>
+                    <div className="grid grid-cols-4 gap-2">
+                      {BENCH_OPTIONS.map((num) => {
+                        const tooSmall = num < liveEditingRoom.bench.length;
+                        return (
+                          <button
+                            key={num}
+                            type="button"
+                            disabled={tooSmall}
+                            onClick={() => setEditBenchLimit(num)}
+                            className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
+                              editBenchLimit === num
+                                ? 'border-[#141518] bg-[#141518] text-white'
+                                : 'border-[#DCE0E6] bg-white text-[#374151]'
+                            }`}
+                          >
+                            {num === 0 ? '无替补' : `${num}替补`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {willClearBenchInvites && (
+                  <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2">
+                    保存后将自动撤回 {pendingBenchInvites} 条替补席待确认邀请
+                  </p>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="edit-room-title-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    房间标题
+                  </label>
+                  <input
+                    id="edit-room-title-input"
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="输入房间标题（1-28 字）"
+                    maxLength={28}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-room-schedule-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    预计开打时间
+                  </label>
+                  <input
+                    id="edit-room-schedule-input"
+                    type="datetime-local"
+                    required
+                    value={editScheduledAt}
+                    onChange={(e) => setEditScheduledAt(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-room-court-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    场地备注
+                  </label>
+                  <input
+                    id="edit-room-court-input"
+                    type="text"
+                    value={editCourtNote}
+                    onChange={(e) => setEditCourtNote(e.target.value)}
+                    placeholder="如：东区1号场 / 灯光全开"
+                    maxLength={32}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingEdit ? '保存中...' : '保存房间修改'}
+                </button>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Room Invite Bottom Sheet */}
       <RoomInviteModal

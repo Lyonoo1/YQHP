@@ -125,8 +125,8 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     markCopied('team');
     onToast(
       ok
-        ? `已复制${TEAM_LABELS[targetTeam]}邀请文案与链接，发到微信群即可一键入队`
-        : '邀请文案已生成，请手动复制分享给好友',
+        ? `已复制${TEAM_LABELS[targetTeam]}邀请链接`
+        : '邀请链接已生成，请手动复制',
     );
   };
 
@@ -165,7 +165,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       markCopied(targetPlayer.id);
       onToast(
         ok
-          ? `已复制给 ${targetPlayer.nickname} 的邀请文案与链接，发给TA点击即可加入${TEAM_LABELS[targetTeam]}`
+          ? `已复制给 ${targetPlayer.nickname} 的邀请链接`
           : `已发送邀请给 ${targetPlayer.nickname}`,
       );
     } catch (err) {
@@ -244,12 +244,12 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
           {copiedKey === 'team' ? (
             <>
               <Check className="w-4 h-4 shrink-0" />
-              <span>已复制邀请文案与链接，直接去微信粘贴吧</span>
+              <span>已复制邀请链接</span>
             </>
           ) : (
             <>
               <Link2 className="w-4 h-4 shrink-0" />
-              <span>复制{TEAM_LABELS[targetTeam]}邀请文案（含球局、时间与链接）</span>
+              <span>复制{TEAM_LABELS[targetTeam]}邀请链接</span>
             </>
           )}
         </button>
@@ -268,7 +268,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索球手昵称或账号（如 科比 / YY08）"
+            placeholder="搜索球手昵称或球号"
             className="w-full h-10 pl-9 pr-3 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
           />
         </div>
@@ -361,10 +361,6 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             })
           )}
         </div>
-
-        <p className="text-[11px] text-[#6B7280] mt-3 text-center shrink-0">
-          对方需在消息中确认或打开邀请链接后才会入队，不支持直接拉人
-        </p>
       </div>
     </div>
   );

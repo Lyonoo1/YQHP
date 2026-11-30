@@ -763,5 +763,165 @@ test('weekly Monday 00:00 Shanghai reset preserves same-week data and resets at 
   assert.equal(getMsUntilShanghaiMondayMidnight(mondayAtMidnight), 7 * 24 * 60 * 60 * 1000);
 });
 
+test('updateRoomModeAndBench supports expanding, sparse-slot shrinking, capacity blocking, playing lock, and bench invite cleanup', async () => {
+  const { getRoomModeChangeBlockReason, resizeTeamSlots, updateRoomModeAndBench } = await import(
+    './scoring'
+  );
+  const now = new Date('2026-11-30T14:00:00+08:00');
+  const futureSchedule = '2026-11-30T17:30:00+08:00';
+  const makeMember = (id: string, nickname: string) => ({
+    userId: id,
+    nickname,
+    jerseyNumber: '08',
+    joinedAt: '2026-11-30T13:00:00+08:00',
+  });
+
+  // 1. Expand half_3v3 -> full_5v5 preserves positions and defaults benchLimit to 4
+  const base3v3Slots = createEmptyRoomSlots('half_3v3');
+  base3v3Slots.redTeam[0] = makeMember('u1', '科比');
+  base3v3Slots.blueTeam[2] = makeMember('u2', '老詹');
+  const room3v3: MatchRoom = {
+    id: 'room_mode_1',
+    title: '园区局',
+    courtNote: '东场',
+    courtType: 'half',
+    mode: 'half_3v3',
+    teamSize: 3,
+    benchLimit: 0,
+    status: 'recruiting',
+    creatorId: 'u1',
+    creatorNickname: '科比',
+    redTeam: base3v3Slots.redTeam,
+    blueTeam: base3v3Slots.blueTeam,
+    bench: [],
+    invites: [],
+    scheduledAt: futureSchedule,
+    createdAt: '2026-11-30T13:00:00+08:00',
+  };
+
+  const expanded = updateRoomModeAndBench(room3v3, { mode: 'full_5v5' }, now);
+  assert.equal(expanded.ok, true);
+  if (!expanded.ok) return;
+  assert.equal(expanded.room.mode, 'full_5v5');
+  assert.equal(expanded.room.courtType, 'full');
+  assert.equal(expanded.room.teamSize, 5);
+  assert.equal(expanded.room.benchLimit, 4);
+  assert.equal(expanded.room.redTeam.length, 5);
+  assert.equal(expanded.room.redTeam[0]?.userId, 'u1');
+  assert.equal(expanded.room.blueTeam[2]?.userId, 'u2');
+
+  // 2. Sparse-slot shrink preserves in-range slots and packs overflow members into earliest empty slots
+  const sparse = resizeTeamSlots(
+    [makeMember('r0', '甲'), null, null, null, makeMember('r4', '乙')],
+    3,
+  );
+  assert.deepEqual(
+    sparse.map((m) => m?.userId ?? null),
+    ['r0', 'r4', null],
+  );
+  const keepInRange = resizeTeamSlots(
+    [null, makeMember('b1', '丙'), makeMember('b2', '丁'), null, null],
+    3,
+  );
+  assert.deepEqual(
+    keepInRange.map((m) => m?.userId ?? null),
+    [null, 'b1', 'b2'],
+  );
+
+  // 3. Shrink full_5v5 -> half_3v3 clears bench invites while preserving red/blue invites
+  const room5v5WithInvites: MatchRoom = {
+    ...expanded.room,
+    redTeam: [makeMember('u1', '科比'), null, null, null, makeMember('u3', '库里')],
+    blueTeam: [null, makeMember('u2', '老詹'), makeMember('u4', '杜兰特'), null, null],
+    invites: [
+      {
+        id: 'inv_bench',
+        inviterId: 'u1',
+        inviterNickname: '科比',
+        inviteeId: 'u8',
+        inviteeNickname: '强哥',
+        inviteeJerseyNumber: '91',
+        targetTeam: 'bench',
+        createdAt: '2026-11-30T13:10:00+08:00',
+      },
+      {
+        id: 'inv_blue',
+        inviterId: 'u1',
+        inviterNickname: '科比',
+        inviteeId: 'u9',
+        inviteeNickname: '刀郎',
+        inviteeJerseyNumber: '30',
+        targetTeam: 'blue',
+        createdAt: '2026-11-30T13:12:00+08:00',
+      },
+    ],
+  };
+  const shrunk = updateRoomModeAndBench(room5v5WithInvites, { mode: 'half_3v3' }, now);
+  assert.equal(shrunk.ok, true);
+  if (!shrunk.ok) return;
+  assert.equal(shrunk.room.mode, 'half_3v3');
+  assert.equal(shrunk.room.courtType, 'half');
+  assert.equal(shrunk.room.benchLimit, 0);
+  assert.deepEqual(
+    shrunk.room.redTeam.map((m) => m?.userId ?? null),
+    ['u1', 'u3', null],
+  );
+  assert.deepEqual(
+    shrunk.room.blueTeam.map((m) => m?.userId ?? null),
+    [null, 'u2', 'u4'],
+  );
+  assert.deepEqual(
+    (shrunk.room.invites ?? []).map((inv) => inv.id),
+    ['inv_blue'],
+  );
+
+  // 4. Setting full_5v5 benchLimit to 0 also clears bench invites
+  const zeroBench = updateRoomModeAndBench(room5v5WithInvites, { benchLimit: 0 }, now);
+  assert.equal(zeroBench.ok, true);
+  if (!zeroBench.ok) return;
+  assert.equal(zeroBench.room.benchLimit, 0);
+  assert.deepEqual(
+    (zeroBench.room.invites ?? []).map((inv) => inv.id),
+    ['inv_blue'],
+  );
+
+  // 5. Capacity & bench occupancy block shrinking
+  const crowdedRoom: MatchRoom = {
+    ...expanded.room,
+    redTeam: [
+      makeMember('u1', '一'),
+      makeMember('u2', '二'),
+      makeMember('u3', '三'),
+      makeMember('u4', '四'),
+      null,
+    ],
+  };
+  assert.match(getRoomModeChangeBlockReason(crowdedRoom, 'half_3v3', now) ?? '', /红队已有 4 人/);
+  assert.equal(updateRoomModeAndBench(crowdedRoom, { mode: 'half_3v3' }, now).ok, false);
+  assert.equal(updateRoomModeAndBench(crowdedRoom, { mode: 'half_4v4' }, now).ok, true);
+
+  const benchOccupiedRoom: MatchRoom = {
+    ...expanded.room,
+    bench: [makeMember('u7', '替补哥')],
+  };
+  assert.match(
+    getRoomModeChangeBlockReason(benchOccupiedRoom, 'half_4v4', now) ?? '',
+    /替补席已有 1 人/,
+  );
+  assert.equal(updateRoomModeAndBench(benchOccupiedRoom, { mode: 'half_4v4' }, now).ok, false);
+
+  // 6. Playing room locks mode change (both explicit status='playing' and past scheduledAt)
+  const playingRoom: MatchRoom = { ...room3v3, status: 'playing' };
+  assert.match(getRoomModeChangeBlockReason(playingRoom, 'half_4v4', now) ?? '', /已开打/);
+  assert.equal(updateRoomModeAndBench(playingRoom, { mode: 'half_4v4' }, now).ok, false);
+
+  const autoStartedRoom: MatchRoom = {
+    ...room3v3,
+    scheduledAt: '2026-11-30T13:30:00+08:00',
+  };
+  assert.match(getRoomModeChangeBlockReason(autoStartedRoom, 'half_4v4', now) ?? '', /已开打/);
+  assert.equal(updateRoomModeAndBench(autoStartedRoom, { mode: 'half_4v4' }, now).ok, false);
+});
+
 
 

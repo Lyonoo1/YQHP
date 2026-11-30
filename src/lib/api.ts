@@ -193,6 +193,7 @@ export const api = {
       title?: string;
       courtNote?: string;
       scheduledAt?: string;
+      mode?: RoomMode;
       benchLimit?: number;
     },
   ): Promise<BootstrapResponse> {

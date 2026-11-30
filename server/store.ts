@@ -26,6 +26,7 @@ import {
   removeRoomInvite,
   shouldAutoStartRoom,
   shouldResetWeeklyData,
+  updateRoomModeAndBench,
   validateProfileUpdateInput,
   validateRegistrationInput,
 } from '../src/shared/scoring';
@@ -1173,30 +1174,36 @@ export class ParkHupuStore {
       title?: string;
       courtNote?: string;
       scheduledAt?: string;
+      mode?: RoomMode;
       benchLimit?: number;
     },
   ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    const room = this.db.rooms.find((r) => r.id === roomId);
-    if (!room) {
+    const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (roomIdx === -1) {
       return { ok: false, error: '房间不存在或已解散' };
     }
+    const room = this.db.rooms[roomIdx];
     if (room.creatorId !== user.id) {
       return { ok: false, error: '仅房主可编辑房间信息' };
     }
 
+    let nextTitle = room.title;
     if (input.title !== undefined) {
       const cleanTitle = input.title.trim();
       if (cleanTitle.length < 1 || cleanTitle.length > 28) {
         return { ok: false, error: '房间标题需为 1-28 字' };
       }
-      room.title = cleanTitle;
+      nextTitle = cleanTitle;
     }
 
+    let nextCourtNote = room.courtNote;
     if (input.courtNote !== undefined) {
-      room.courtNote = input.courtNote.trim().slice(0, 32) || '园区篮球场';
+      nextCourtNote = input.courtNote.trim().slice(0, 32) || '园区篮球场';
     }
 
+    let nextScheduledAt = room.scheduledAt;
+    let nextStatus = room.status;
     if (input.scheduledAt !== undefined && input.scheduledAt.trim()) {
       const parsedMs = Date.parse(input.scheduledAt);
       if (!Number.isFinite(parsedMs)) {
@@ -1208,28 +1215,29 @@ export class ParkHupuStore {
       if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
         return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间' };
       }
-      room.scheduledAt = new Date(parsedMs).toISOString();
-      room.status = parsedMs <= Date.now() ? 'playing' : 'recruiting';
+      nextScheduledAt = new Date(parsedMs).toISOString();
+      nextStatus = parsedMs <= Date.now() ? 'playing' : 'recruiting';
     }
 
-    const cfg = ROOM_MODE_CONFIGS[room.mode];
-    if (cfg?.allowBench && input.benchLimit !== undefined) {
-      const allowedBench = [0, 2, 4, 6];
-      const nextBench = Number(input.benchLimit);
-      if (!allowedBench.includes(nextBench)) {
-        return { ok: false, error: '替补席人数上限无效' };
-      }
-      if (nextBench < room.bench.length) {
-        return {
-          ok: false,
-          error: `当前已有 ${room.bench.length} 名替补，上限不能低于当前人数`,
-        };
-      }
-      room.benchLimit = nextBench;
+    const modeResult = updateRoomModeAndBench(room, {
+      mode: input.mode,
+      benchLimit: input.benchLimit,
+    });
+    if (!modeResult.ok) {
+      return modeResult;
     }
 
+    const updatedRoom: MatchRoom = {
+      ...modeResult.room,
+      title: nextTitle,
+      courtNote: nextCourtNote,
+      scheduledAt: nextScheduledAt,
+      status: nextStatus,
+    };
+
+    this.db.rooms[roomIdx] = updatedRoom;
     this.saveToDisk();
-    return { ok: true, room };
+    return { ok: true, room: updatedRoom };
   }
 
   public updateRoomStatus(

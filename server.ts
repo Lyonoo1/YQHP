@@ -329,11 +329,12 @@ async function startServer() {
   });
 
   router.patch('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { title, courtNote, scheduledAt, benchLimit } = req.body ?? {};
+    const { title, courtNote, scheduledAt, mode, benchLimit } = req.body ?? {};
     const result = store.updateRoom(req.user!, String(req.params.roomId), {
       title: typeof title === 'string' ? title : undefined,
       courtNote: typeof courtNote === 'string' ? courtNote : undefined,
       scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
+      mode: typeof mode === 'string' ? (mode as RoomMode) : undefined,
       benchLimit:
         benchLimit === undefined || benchLimit === null ? undefined : Number(benchLimit),
     });

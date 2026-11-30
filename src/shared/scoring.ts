@@ -191,6 +191,9 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
   },
 };
 
+export const ROOM_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4', 'full_5v5'];
+export const ALLOWED_BENCH_LIMITS = [0, 2, 4, 6] as const;
+
 export function normalizeAccount(account: string): string {
   return account.trim().toUpperCase();
 }
@@ -460,6 +463,125 @@ export function createEmptyRoomSlots(mode: RoomMode): {
     courtType: cfg.courtType,
     redTeam: Array.from({ length: cfg.teamSize }, () => null),
     blueTeam: Array.from({ length: cfg.teamSize }, () => null),
+  };
+}
+
+export function getRoomModeChangeBlockReason(
+  room: Pick<
+    MatchRoom,
+    'mode' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'bench'
+  >,
+  targetMode: RoomMode,
+  now: Date = new Date(),
+): string | null {
+  if (targetMode === room.mode) return null;
+  const targetCfg = ROOM_MODE_CONFIGS[targetMode];
+  if (!targetCfg) {
+    return '无效的比赛赛制';
+  }
+  if (room.status === 'playing' || shouldAutoStartRoom(room, now)) {
+    return '房间已开打，赛制不可更改';
+  }
+  if (!targetCfg.allowBench && room.bench.length > 0) {
+    return `当前替补席已有 ${room.bench.length} 人，无法切换为${targetCfg.label}`;
+  }
+  const redCount = room.redTeam.filter(Boolean).length;
+  const blueCount = room.blueTeam.filter(Boolean).length;
+  if (redCount > targetCfg.teamSize && blueCount > targetCfg.teamSize) {
+    return `红队已有 ${redCount} 人、蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+  }
+  if (redCount > targetCfg.teamSize) {
+    return `红队已有 ${redCount} 人，无法切换为${targetCfg.label}`;
+  }
+  if (blueCount > targetCfg.teamSize) {
+    return `蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+  }
+  return null;
+}
+
+export function resizeTeamSlots(
+  slots: (RoomSlotMember | null)[],
+  nextSize: number,
+): (RoomSlotMember | null)[] {
+  if (nextSize >= slots.length) {
+    return [...slots, ...Array.from({ length: nextSize - slots.length }, () => null)];
+  }
+  const nextSlots: (RoomSlotMember | null)[] = slots.slice(0, nextSize);
+  const overflow = slots.slice(nextSize).filter((s): s is RoomSlotMember => s !== null);
+  let emptyIdx = 0;
+  for (const member of overflow) {
+    while (emptyIdx < nextSlots.length && nextSlots[emptyIdx] !== null) {
+      emptyIdx += 1;
+    }
+    if (emptyIdx < nextSlots.length) {
+      nextSlots[emptyIdx] = member;
+      emptyIdx += 1;
+    }
+  }
+  return nextSlots;
+}
+
+export function updateRoomModeAndBench(
+  room: MatchRoom,
+  options: { mode?: RoomMode; benchLimit?: number },
+  now: Date = new Date(),
+): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  const nextMode = options.mode ?? room.mode;
+  const nextCfg = ROOM_MODE_CONFIGS[nextMode];
+  if (!nextCfg) {
+    return { ok: false, error: '无效的比赛赛制' };
+  }
+
+  if (nextMode !== room.mode) {
+    const blockReason = getRoomModeChangeBlockReason(room, nextMode, now);
+    if (blockReason) {
+      return { ok: false, error: blockReason };
+    }
+  }
+
+  let nextBenchLimit: number;
+  if (nextCfg.allowBench) {
+    if (options.benchLimit !== undefined) {
+      const parsedBench = Number(options.benchLimit);
+      if (!(ALLOWED_BENCH_LIMITS as readonly number[]).includes(parsedBench)) {
+        return { ok: false, error: '替补席人数上限无效' };
+      }
+      if (parsedBench < room.bench.length) {
+        return {
+          ok: false,
+          error: `当前已有 ${room.bench.length} 名替补，上限不能低于当前人数`,
+        };
+      }
+      nextBenchLimit = parsedBench;
+    } else {
+      nextBenchLimit = ROOM_MODE_CONFIGS[room.mode]?.allowBench ? room.benchLimit : 4;
+    }
+  } else {
+    nextBenchLimit = 0;
+  }
+
+  const nextRedTeam =
+    nextMode !== room.mode ? resizeTeamSlots(room.redTeam, nextCfg.teamSize) : [...room.redTeam];
+  const nextBlueTeam =
+    nextMode !== room.mode ? resizeTeamSlots(room.blueTeam, nextCfg.teamSize) : [...room.blueTeam];
+
+  const nextInvites =
+    nextBenchLimit <= 0
+      ? (room.invites ?? []).filter((inv) => inv.targetTeam !== 'bench')
+      : [...(room.invites ?? [])];
+
+  return {
+    ok: true,
+    room: {
+      ...room,
+      mode: nextMode,
+      courtType: nextCfg.courtType,
+      teamSize: nextCfg.teamSize,
+      benchLimit: nextBenchLimit,
+      redTeam: nextRedTeam,
+      blueTeam: nextBlueTeam,
+      invites: nextInvites,
+    },
   };
 }
 
