@@ -1,8 +1,8 @@
 export type RoomCourtType = 'half' | 'full';
 export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5';
 export type RoomTeamSlot = 'red' | 'blue' | 'bench';
-export type RoomStatus = 'recruiting' | 'playing';
-export type RoomDisplayState = 'waiting' | 'full' | 'playing';
+export type RoomStatus = 'recruiting' | 'playing' | 'ended';
+export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
 export type LeaderboardSort = 'heat' | 'highest' | 'lowest';
 export type UserRole = 'super_admin' | 'admin' | 'player';
 
@@ -187,6 +187,8 @@ export interface MatchRoom {
   bench: RoomSlotMember[];
   invites?: RoomInviteRecord[];
   scheduledAt?: string;
+  startedAt?: string;
+  endedAt?: string;
   createdAt: string;
 }
 
@@ -198,4 +200,5 @@ export interface BootstrapResponse {
   players: PlayerSummary[];
   commentsByPlayer: Record<string, CommentRecord[]>;
   rooms: MatchRoom[];
+  roomHistory: MatchRoom[];
 }

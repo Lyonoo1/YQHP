@@ -6,7 +6,6 @@ import {
   X,
   LogOut,
   Play,
-  Pause,
   UserPlus,
   Check,
   Mail,
@@ -14,18 +13,20 @@ import {
   Link2,
   Crown,
   Pencil,
+  History,
+  ChevronRight,
+  Search,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
   buildRoomInviteLink,
+  canManageRoom,
   formatRoomInviteShareText,
   formatRoomScheduleLabel,
   getDefaultRoomScheduledAt,
   getRoomDisplayState,
-  getRoomMinutesUntilExpiry,
   getRoomModeChangeBlockReason,
-  getRoomStartTimestampMs,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
 } from '../shared/scoring';
@@ -39,11 +40,13 @@ import type {
   RoomTeamSlot,
 } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
+import { BottomSheetModal } from './BottomSheetModal';
 import { RoomInviteModal } from './RoomInviteModal';
 import { UpcomingRoomsCarousel } from './UpcomingRoomsCarousel';
 
 interface RoomsViewProps {
   rooms: MatchRoom[];
+  roomHistory: MatchRoom[];
   players: PublicPlayer[];
   currentUser: PublicPlayer | null;
   focusRoomRequest?: { roomId: string; seq: number } | null;
@@ -56,6 +59,7 @@ interface RoomsViewProps {
 
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
 const BENCH_OPTIONS = [0, 2, 4, 6];
+const HISTORY_PAGE_SIZE = 10;
 const TEAM_LABEL_MAP: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
@@ -79,6 +83,7 @@ function formatRoomSchedule(iso?: string): string {
 
 export const RoomsView: React.FC<RoomsViewProps> = ({
   rooms,
+  roomHistory,
   players,
   currentUser,
   focusRoomRequest,
@@ -88,6 +93,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   onToast,
   onViewActivity,
 }) => {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
   const [createOpen, setCreateOpen] = useState(false);
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
   const [mode, setMode] = useState<RoomMode>('half_3v3');
@@ -117,6 +125,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     if (!editingRoom) return null;
     return rooms.find((r) => r.id === editingRoom.id) ?? editingRoom;
   }, [rooms, editingRoom]);
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return roomHistory;
+    return roomHistory.filter((room) => {
+      if (
+        room.title.toLowerCase().includes(q) ||
+        room.courtNote.toLowerCase().includes(q) ||
+        room.creatorNickname.toLowerCase().includes(q) ||
+        ROOM_MODE_CONFIGS[room.mode].label.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      const rosterNames = [
+        ...room.redTeam.filter(Boolean).map((m) => m!.nickname),
+        ...room.blueTeam.filter(Boolean).map((m) => m!.nickname),
+        ...room.bench.map((b) => b.nickname),
+      ];
+      return rosterNames.some((name) => name.toLowerCase().includes(q));
+    });
+  }, [roomHistory, historyQuery]);
 
   const openEditModal = (room: MatchRoom) => {
     setEditingRoom(room);
@@ -205,18 +234,32 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   useEffect(() => {
     if (!focusRoomRequest) return;
     const { roomId } = focusRoomRequest;
-    const exists = rooms.some((r) => r.id === roomId);
-    if (!exists) {
-      onToast('该约球房间已结束或解散');
+    const inActive = rooms.some((r) => r.id === roomId);
+    const historyIdx = roomHistory.findIndex((r) => r.id === roomId);
+    if (!inActive && historyIdx === -1) {
+      onToast('该约球房间已被删除');
       onFocusRoomHandled?.();
       return;
     }
-    const rafId = window.requestAnimationFrame(() => {
-      handleFocusRoom(roomId);
-      onFocusRoomHandled?.();
+    if (inActive) {
+      setHistoryOpen(false);
+    } else {
+      setHistoryOpen(true);
+      setHistoryQuery('');
+      setHistoryVisibleLimit((prev) => Math.max(prev, historyIdx + 1));
+    }
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        handleFocusRoom(roomId);
+        onFocusRoomHandled?.();
+      });
     });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [focusRoomRequest, rooms, handleFocusRoom, onFocusRoomHandled, onToast]);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [focusRoomRequest, rooms, roomHistory, handleFocusRoom, onFocusRoomHandled, onToast]);
 
   const inviteTargetRoom = useMemo(() => {
     if (!inviteModalState) return null;
@@ -227,6 +270,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     if (!currentUser) return [];
     const list: { room: MatchRoom; invite: RoomInviteRecord }[] = [];
     for (const room of rooms) {
+      if (getRoomDisplayState(room, now) === 'playing') continue;
       for (const invite of room.invites ?? []) {
         if (invite.inviteeId === currentUser.id) {
           list.push({ room, invite });
@@ -234,7 +278,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       }
     }
     return list;
-  }, [rooms, currentUser]);
+  }, [rooms, currentUser, now]);
 
   const openCreateModal = () => {
     if (!currentUser) {
@@ -335,16 +379,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
-  const handleToggleStatus = async (room: MatchRoom) => {
+  const handleStartRoom = async (room: MatchRoom) => {
     if (!currentUser) return;
     setBusyRoomId(room.id);
     try {
-      const nextStatus = room.status === 'recruiting' ? 'playing' : 'recruiting';
-      const next = await api.updateRoomStatus(room.id, nextStatus);
+      const next = await api.updateRoomStatus(room.id, 'playing');
       onDataUpdate(next);
-      onToast(nextStatus === 'playing' ? '比赛状态已切换为开打中' : '已恢复组队报名');
+      onToast('已开打！阵容已锁定，2小时后将自动结束并归档');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '切换失败');
+      onToast(err instanceof Error ? err.message : '操作失败');
     } finally {
       setBusyRoomId(null);
     }
@@ -356,9 +399,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     try {
       const next = await api.deleteRoom(roomId);
       onDataUpdate(next);
-      onToast('房间已解散');
+      onToast('房间已删除');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '解散失败');
+      onToast(err instanceof Error ? err.message : '删除失败');
     } finally {
       setBusyRoomId(null);
     }
@@ -446,8 +489,23 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       {/* Top Action Header */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] p-3.5 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-base font-bold text-[#141518]">园区自定义约球房</h1>
-          <p className="text-xs text-[#6B7280] mt-0.5 leading-snug">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-base font-bold text-[#141518]">园区自定义约球房</h1>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              aria-label={`查看约球记录，共 ${roomHistory.length} 场`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4F5F7] hover:bg-[#E9ECEF] active:scale-[0.98] text-[11px] font-medium text-[#4B5563] hover:text-[#141518] transition-all tabular-nums shrink-0"
+            >
+              <History className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
+              <span>约球记录</span>
+              {roomHistory.length > 0 && (
+                <span className="text-[#6B7280]">{roomHistory.length}</span>
+              )}
+              <ChevronRight className="w-3 h-3 text-[#9CA3AF] -ml-0.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+          <p className="text-xs text-[#6B7280] mt-1 leading-snug">
             半场 2v2-4v4 / 全场 5v5，点空位报名或邀好友
           </p>
         </div>
@@ -462,591 +520,929 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       </section>
 
       {/* Incoming Invitations For Current User */}
-      {myIncomingInvites.length > 0 && (
-        <section
-          aria-label="收到的约球邀请"
-          className="bg-white rounded-2xl border border-[#C60100]/30 p-3.5 space-y-2.5"
-        >
-          <div className="flex items-center gap-1.5 text-xs font-bold text-[#C60100]">
-            <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>收到 {myIncomingInvites.length} 条约球邀请</span>
-          </div>
-          <div className="space-y-2">
-            {myIncomingInvites.map(({ room, invite }) => (
-              <div
-                key={invite.id}
-                className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] px-3 py-2.5 flex items-center justify-between gap-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-[#141518] leading-snug">
-                    {invite.inviterNickname} 邀请你加入「{room.title}」
-                    <span
-                      className={
-                        invite.targetTeam === 'red'
-                          ? 'text-[#B91C1C] ml-1'
-                          : invite.targetTeam === 'blue'
-                            ? 'text-[#1D4ED8] ml-1'
-                            : 'text-[#374151] ml-1'
-                      }
-                    >
-                      {TEAM_LABEL_MAP[invite.targetTeam]}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
-                    {ROOM_MODE_CONFIGS[room.mode].label} · {room.courtNote}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyRoomId === room.id}
-                    onClick={() => handleRespondInvite(room.id, invite, 'accept')}
-                    aria-label={`接受 ${invite.inviterNickname} 的邀请加入${TEAM_LABEL_MAP[invite.targetTeam]}`}
-                    className="min-h-[36px] px-2.5 rounded-lg bg-[#C60100] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>接受</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyRoomId === room.id}
-                    onClick={() => handleRespondInvite(room.id, invite, 'decline')}
-                    aria-label={`婉拒 ${invite.inviterNickname} 的邀请`}
-                    className="min-h-[36px] px-2.5 rounded-lg border border-[#DCE0E6] bg-white text-[#6B7280] text-xs font-medium whitespace-nowrap"
-                  >
-                    婉拒
-                  </button>
-                </div>
+          {myIncomingInvites.length > 0 && (
+            <section
+              aria-label="收到的约球邀请"
+              className="bg-white rounded-2xl border border-[#C60100]/30 p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#C60100]">
+                <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>收到 {myIncomingInvites.length} 条约球邀请</span>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Upcoming Matches Carousel (within 2 hours) */}
-      <UpcomingRoomsCarousel rooms={rooms} now={now} onSelectRoom={handleFocusRoom} />
-
-      {/* Active Rooms List */}
-      {rooms.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-[#E6E8EC] py-14 px-4 text-center">
-          <Users className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
-          <p className="text-sm font-semibold text-[#374151]">当前还没有约球房间</p>
-          <p className="text-xs text-[#9CA3AF] mt-1">
-            点击右上角「创建房间」开启半场或全场自定义对局
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {rooms.map((room) => {
-            const cfg = ROOM_MODE_CONFIGS[room.mode];
-            const redCount = room.redTeam.filter(Boolean).length;
-            const blueCount = room.blueTeam.filter(Boolean).length;
-            const totalStarters = room.teamSize * 2;
-            const filledStarters = redCount + blueCount;
-            const inRoom = isMemberInRoom(room, currentUser?.id);
-            const isCreator = currentUser?.id === room.creatorId;
-            const isBusy = busyRoomId === room.id;
-            const displayState = getRoomDisplayState(room, now);
-            const minsUntilExpiry = getRoomMinutesUntilExpiry(room, now);
-            const isAutoStarted = now.getTime() >= getRoomStartTimestampMs(room);
-            const isHighlighted = highlightedRoomId === room.id;
-
-            const statusBadge =
-              displayState === 'playing'
-                ? {
-                    label: '进行中',
-                    className: 'bg-[#0F766E] text-white',
-                  }
-                : displayState === 'full'
-                  ? {
-                      label: '已满员',
-                      className: 'bg-[#C60100] text-white',
-                    }
-                  : {
-                      label: '等待中',
-                      className: 'bg-[#FFF7ED] text-[#C2410C] border border-[#FDBA74]',
-                    };
-
-            return (
-              <article
-                key={room.id}
-                id={`room-card-${room.id}`}
-                className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
-                  isHighlighted
-                    ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
-                    : 'border-[#E6E8EC]'
-                }`}
-              >
-                {/* Room Header */}
-                <div className="px-3.5 py-3 border-b border-[#F0F2F5] flex items-start justify-between gap-2.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-[15px] font-bold text-[#141518] truncate">
-                        {room.title}
-                      </h2>
-                      {isCreator && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => openEditModal(room)}
-                          aria-label={`编辑房间 ${room.title}`}
-                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100] hover:text-[#C60100] text-[11px] font-medium text-[#4B5563] shrink-0 transition-colors"
+              <div className="space-y-2">
+                {myIncomingInvites.map(({ room, invite }) => (
+                  <div
+                    key={invite.id}
+                    className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] px-3 py-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[#141518] leading-snug">
+                        {invite.inviterNickname} 邀请你加入「{room.title}」
+                        <span
+                          className={
+                            invite.targetTeam === 'red'
+                              ? 'text-[#B91C1C] ml-1'
+                              : invite.targetTeam === 'blue'
+                                ? 'text-[#1D4ED8] ml-1'
+                                : 'text-[#374151] ml-1'
+                          }
                         >
-                          <Pencil className="w-3 h-3" aria-hidden="true" />
-                          <span>编辑</span>
-                        </button>
-                      )}
+                          {TEAM_LABEL_MAP[invite.targetTeam]}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
+                        {ROOM_MODE_CONFIGS[room.mode].label} · {room.courtNote}
+                      </p>
                     </div>
-                    <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
-                      {cfg.label}
-                      {room.benchLimit > 0 ? ` · 替补${room.bench.length}/${room.benchLimit}` : ''} ·{' '}
-                      {room.courtNote}
-                    </p>
-                    <p className="text-[11px] text-[#4B5563] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-[#C60100] shrink-0" aria-hidden="true" />
-                        <span>{formatRoomSchedule(room.scheduledAt)} 开打</span>
-                      </span>
-                      {minsUntilExpiry !== null && (
-                        <span className="text-[#B91C1C] font-semibold">
-                          · 即将超期，约{minsUntilExpiry}分钟后自动删除
-                        </span>
-                      )}
-                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyRoomId === room.id}
+                        onClick={() => handleRespondInvite(room.id, invite, 'accept')}
+                        aria-label={`接受 ${invite.inviterNickname} 的邀请加入${TEAM_LABEL_MAP[invite.targetTeam]}`}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#C60100] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>接受</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyRoomId === room.id}
+                        onClick={() => handleRespondInvite(room.id, invite, 'decline')}
+                        aria-label={`婉拒 ${invite.inviterNickname} 的邀请`}
+                        className="min-h-[36px] px-2.5 rounded-lg border border-[#DCE0E6] bg-white text-[#6B7280] text-xs font-medium whitespace-nowrap"
+                      >
+                        婉拒
+                      </button>
+                    </div>
                   </div>
+                ))}
+              </div>
+            </section>
+          )}
 
-                  <div className="text-right shrink-0 flex flex-col items-end">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold leading-4 whitespace-nowrap ${statusBadge.className}`}
-                    >
-                      {statusBadge.label}
-                    </span>
-                    <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
-                      主力 {filledStarters}/{totalStarters}
-                    </p>
-                  </div>
-                </div>
+          {/* Upcoming Matches Carousel (within 2 hours) */}
+          <UpcomingRoomsCarousel rooms={rooms} now={now} onSelectRoom={handleFocusRoom} />
 
-                {/* LoL-Style Red vs Blue Custom Lobby Grid */}
-                <div className="p-3 bg-[#FAFBFD]">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {/* Red Team Column */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between px-1">
-                        <span className="text-xs font-bold text-[#B91C1C]">
-                          红队 ({redCount}/{room.teamSize})
-                        </span>
-                        {redCount < room.teamSize && (
-                          <button
-                            type="button"
-                            onClick={() => openInviteModal(room.id, 'red')}
-                            aria-label={`邀请球手加入 ${room.title} 红队`}
-                            className="text-[11px] font-semibold text-[#B91C1C] hover:underline px-1 py-0.5 flex items-center gap-0.5"
-                          >
-                            <UserPlus className="w-3 h-3" />
-                            <span>邀人</span>
-                          </button>
-                        )}
-                      </div>
-                      {room.redTeam.map((member, slotIdx) => {
-                        const isMe = member?.userId === currentUser?.id;
-                        const isRoomHost = member?.userId === room.creatorId;
-                        if (member) {
-                          return (
-                            <div
-                              key={`red-${slotIdx}`}
-                              className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
-                                isMe ? 'border-[#C60100]' : 'border-[#E6E8EC]'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onViewActivity(member.userId)}
-                                aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-                              >
-                                <PlayerAvatar
-                                  nickname={member.nickname}
-                                  jerseyNumber={member.jerseyNumber}
-                                  avatarBg={member.avatarBg}
-                                  size="sm"
-                                />
-                              </button>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1 min-w-0">
-                                  <p className="text-xs font-semibold text-[#141518] truncate">
-                                    {member.nickname}
-                                  </p>
-                                  {isRoomHost && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                      <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      房主
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[10px] text-[#9CA3AF]">
-                                  {isMe ? '我' : `${slotIdx + 1}号位`}
-                                </p>
-                              </div>
-                            </div>
-                          );
+          {/* Active Rooms List */}
+          {rooms.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E6E8EC] py-14 px-4 text-center">
+              <Users className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
+              <p className="text-sm font-semibold text-[#374151]">当前还没有约球房间</p>
+              <p className="text-xs text-[#9CA3AF] mt-1">
+                点击右上角「创建房间」开启半场或全场自定义对局
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {rooms.map((room) => {
+                const cfg = ROOM_MODE_CONFIGS[room.mode];
+                const redCount = room.redTeam.filter(Boolean).length;
+                const blueCount = room.blueTeam.filter(Boolean).length;
+                const totalStarters = room.teamSize * 2;
+                const filledStarters = redCount + blueCount;
+                const inRoom = isMemberInRoom(room, currentUser?.id);
+                const canManage = canManageRoom(currentUser, room);
+                const isBusy = busyRoomId === room.id;
+                const displayState = getRoomDisplayState(room, now);
+                const isStarted = displayState === 'playing';
+                const isHighlighted = highlightedRoomId === room.id;
+
+                const statusBadge =
+                  displayState === 'playing'
+                    ? {
+                        label: '进行中',
+                        className: 'bg-[#0F766E] text-white',
+                      }
+                    : displayState === 'full'
+                      ? {
+                          label: '已满员',
+                          className: 'bg-[#C60100] text-white',
                         }
+                      : {
+                          label: '等待中',
+                          className: 'bg-[#FFF7ED] text-[#C2410C] border border-[#FDBA74]',
+                        };
 
-                        return (
-                          <button
-                            key={`red-empty-${slotIdx}`}
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleJoinSlot(room.id, 'red', slotIdx)}
-                            aria-label={`加入 ${room.title} 红队 ${slotIdx + 1}号位`}
-                            className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/40 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>加入红队 {slotIdx + 1}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Blue Team Column */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between px-1">
-                        <span className="text-xs font-bold text-[#1D4ED8]">
-                          蓝队 ({blueCount}/{room.teamSize})
-                        </span>
-                        {blueCount < room.teamSize && (
-                          <button
-                            type="button"
-                            onClick={() => openInviteModal(room.id, 'blue')}
-                            aria-label={`邀请球手加入 ${room.title} 蓝队`}
-                            className="text-[11px] font-semibold text-[#1D4ED8] hover:underline px-1 py-0.5 flex items-center gap-0.5"
-                          >
-                            <UserPlus className="w-3 h-3" />
-                            <span>邀人</span>
-                          </button>
-                        )}
-                      </div>
-                      {room.blueTeam.map((member, slotIdx) => {
-                        const isMe = member?.userId === currentUser?.id;
-                        const isRoomHost = member?.userId === room.creatorId;
-                        if (member) {
-                          return (
-                            <div
-                              key={`blue-${slotIdx}`}
-                              className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
-                                isMe ? 'border-[#1D4ED8]' : 'border-[#E6E8EC]'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onViewActivity(member.userId)}
-                                aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
-                              >
-                                <PlayerAvatar
-                                  nickname={member.nickname}
-                                  jerseyNumber={member.jerseyNumber}
-                                  avatarBg={member.avatarBg}
-                                  size="sm"
-                                />
-                              </button>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1 min-w-0">
-                                  <p className="text-xs font-semibold text-[#141518] truncate">
-                                    {member.nickname}
-                                  </p>
-                                  {isRoomHost && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                      <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      房主
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[10px] text-[#9CA3AF]">
-                                  {isMe ? '我' : `${slotIdx + 1}号位`}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <button
-                            key={`blue-empty-${slotIdx}`}
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleJoinSlot(room.id, 'blue', slotIdx)}
-                            aria-label={`加入 ${room.title} 蓝队 ${slotIdx + 1}号位`}
-                            className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>加入蓝队 {slotIdx + 1}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Full-Court 5v5 Bench Section */}
-                  {room.benchLimit > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]">
-                      <div className="flex items-center justify-between mb-2 px-0.5">
-                        <span className="text-xs font-semibold text-[#4B5563]">
-                          替补席 ({room.bench.length}/{room.benchLimit})
-                        </span>
-                        {room.bench.length < room.benchLimit && (
-                          <div className="flex items-center gap-1.5">
+                return (
+                  <article
+                    key={room.id}
+                    id={`room-card-${room.id}`}
+                    className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
+                      isHighlighted
+                        ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
+                        : 'border-[#E6E8EC]'
+                    }`}
+                  >
+                    {/* Room Header */}
+                    <div className="px-3.5 py-3 border-b border-[#F0F2F5] flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-[15px] font-bold text-[#141518] truncate">
+                            {room.title}
+                          </h2>
+                          {canManage && !isStarted && (
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => openInviteModal(room.id, 'bench')}
-                              aria-label={`邀请球手加入 ${room.title} 替补席`}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
+                              onClick={() => openEditModal(room)}
+                              aria-label={`编辑房间 ${room.title}`}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100] hover:text-[#C60100] text-[11px] font-medium text-[#4B5563] shrink-0 transition-colors"
                             >
-                              邀替补
+                              <Pencil className="w-3 h-3" aria-hidden="true" />
+                              <span>编辑</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleJoinSlot(room.id, 'bench')}
-                              aria-label={`报名 ${room.title} 替补席`}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
-                            >
-                              + 报名替补
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {room.bench.length === 0 ? (
-                        <p className="text-xs text-[#9CA3AF] px-0.5">
-                          暂无替补队员，可点击右侧报名替补席
+                          )}
+                        </div>
+                        <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
+                          {cfg.label}
+                          {room.benchLimit > 0 ? ` · 替补${room.bench.length}/${room.benchLimit}` : ''} ·{' '}
+                          {room.courtNote}
                         </p>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {room.bench.map((sub) => {
-                            const isSubHost = sub.userId === room.creatorId;
-                            return (
-                              <div
-                                key={sub.userId}
-                                className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                        <p className="text-[11px] text-[#4B5563] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-[#C60100] shrink-0" aria-hidden="true" />
+                            <span>{formatRoomSchedule(room.scheduledAt)} 开打</span>
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 flex flex-col items-end">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold leading-4 whitespace-nowrap ${statusBadge.className}`}
+                        >
+                          {statusBadge.label}
+                        </span>
+                        <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                          主力 {filledStarters}/{totalStarters}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* LoL-Style Red vs Blue Custom Lobby Grid */}
+                    <div className="p-3 bg-[#FAFBFD]">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {/* Red Team Column */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between px-1">
+                            <span className="text-xs font-bold text-[#B91C1C]">
+                              红队 ({redCount}/{room.teamSize})
+                            </span>
+                            {!isStarted && redCount < room.teamSize && (
+                              <button
+                                type="button"
+                                onClick={() => openInviteModal(room.id, 'red')}
+                                aria-label={`邀请球手加入 ${room.title} 红队`}
+                                className="text-[11px] font-semibold text-[#B91C1C] hover:underline px-1 py-0.5 flex items-center gap-0.5"
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => onViewActivity(sub.userId)}
-                                  aria-label={`查看 ${sub.nickname} 的个人活动记录`}
-                                  className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                <UserPlus className="w-3 h-3" />
+                                <span>邀人</span>
+                              </button>
+                            )}
+                          </div>
+                          {room.redTeam.map((member, slotIdx) => {
+                            const isMe = member?.userId === currentUser?.id;
+                            const isRoomHost = member?.userId === room.creatorId;
+                            if (member) {
+                              return (
+                                <div
+                                  key={`red-${slotIdx}`}
+                                  className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
+                                    isMe ? 'border-[#C60100]' : 'border-[#E6E8EC]'
+                                  }`}
                                 >
-                                  <PlayerAvatar
-                                    nickname={sub.nickname}
-                                    jerseyNumber={sub.jerseyNumber}
-                                    avatarBg={sub.avatarBg}
-                                    size="sm"
-                                  />
-                                </button>
-                                <div className="flex items-center gap-1 min-w-0 flex-1">
-                                  <span className="text-xs font-medium text-[#141518] truncate">
-                                    {sub.nickname}
-                                  </span>
-                                  {isSubHost && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                      <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                      房主
-                                    </span>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onViewActivity(member.userId)}
+                                    aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                    className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                  >
+                                    <PlayerAvatar
+                                      nickname={member.nickname}
+                                      jerseyNumber={member.jerseyNumber}
+                                      avatarBg={member.avatarBg}
+                                      size="sm"
+                                    />
+                                  </button>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <p className="text-xs font-semibold text-[#141518] truncate">
+                                        {member.nickname}
+                                      </p>
+                                      {isRoomHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-[#9CA3AF]">
+                                      {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    </p>
+                                  </div>
                                 </div>
-                              </div>
+                              );
+                            }
+
+                            if (isStarted) {
+                              return (
+                                <div
+                                  key={`red-locked-${slotIdx}`}
+                                  className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
+                                >
+                                  空位
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={`red-empty-${slotIdx}`}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleJoinSlot(room.id, 'red', slotIdx)}
+                                aria-label={`加入 ${room.title} 红队 ${slotIdx + 1}号位`}
+                                className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/40 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>加入红队 {slotIdx + 1}</span>
+                              </button>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
-                  )}
-                  {/* Pending Invites Strip inside Room */}
-                  {(room.invites?.length ?? 0) > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-[#E6E8EC] space-y-1.5">
-                      <span className="block text-[11px] font-semibold text-[#6B7280] px-0.5">
-                        待确认邀请（{room.invites?.length ?? 0}）
-                      </span>
-                      <div className="space-y-1.5">
-                        {(room.invites ?? []).map((inv) => {
-                          const isInvitee = currentUser?.id === inv.inviteeId;
-                          const canCancel =
-                            currentUser?.id === inv.inviterId || isCreator;
-                          return (
-                            <div
-                              key={inv.id}
-                              className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2 text-xs"
-                            >
-                              <p className="text-[#374151] truncate">
-                                <span className="font-semibold text-[#141518]">
-                                  {inv.inviteeNickname}
-                                </span>
-                                <span className="text-[#9CA3AF] mx-1">受邀加入</span>
-                                <span
-                                  className={
-                                    inv.targetTeam === 'red'
-                                      ? 'font-semibold text-[#B91C1C]'
-                                      : inv.targetTeam === 'blue'
-                                        ? 'font-semibold text-[#1D4ED8]'
-                                        : 'font-semibold text-[#374151]'
-                                  }
-                                >
-                                  {TEAM_LABEL_MAP[inv.targetTeam]}
-                                </span>
-                              </p>
 
-                              {isInvitee ? (
-                                <div className="flex items-center gap-1 shrink-0">
+                        {/* Blue Team Column */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between px-1">
+                            <span className="text-xs font-bold text-[#1D4ED8]">
+                              蓝队 ({blueCount}/{room.teamSize})
+                            </span>
+                            {!isStarted && blueCount < room.teamSize && (
+                              <button
+                                type="button"
+                                onClick={() => openInviteModal(room.id, 'blue')}
+                                aria-label={`邀请球手加入 ${room.title} 蓝队`}
+                                className="text-[11px] font-semibold text-[#1D4ED8] hover:underline px-1 py-0.5 flex items-center gap-0.5"
+                              >
+                                <UserPlus className="w-3 h-3" />
+                                <span>邀人</span>
+                              </button>
+                            )}
+                          </div>
+                          {room.blueTeam.map((member, slotIdx) => {
+                            const isMe = member?.userId === currentUser?.id;
+                            const isRoomHost = member?.userId === room.creatorId;
+                            if (member) {
+                              return (
+                                <div
+                                  key={`blue-${slotIdx}`}
+                                  className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
+                                    isMe ? 'border-[#1D4ED8]' : 'border-[#E6E8EC]'
+                                  }`}
+                                >
                                   <button
                                     type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleRespondInvite(room.id, inv, 'accept')}
-                                    className="px-2 py-1 rounded-md bg-[#C60100] text-white text-[11px] font-semibold"
+                                    onClick={() => onViewActivity(member.userId)}
+                                    aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                    className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
                                   >
-                                    接受
+                                    <PlayerAvatar
+                                      nickname={member.nickname}
+                                      jerseyNumber={member.jerseyNumber}
+                                      avatarBg={member.avatarBg}
+                                      size="sm"
+                                    />
                                   </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleRespondInvite(room.id, inv, 'decline')}
-                                    className="px-2 py-1 rounded-md border border-[#E6E8EC] text-[#6B7280] text-[11px]"
-                                  >
-                                    婉拒
-                                  </button>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <p className="text-xs font-semibold text-[#141518] truncate">
+                                        {member.nickname}
+                                      </p>
+                                      {isRoomHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-[#9CA3AF]">
+                                      {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    </p>
+                                  </div>
                                 </div>
-                              ) : canCancel ? (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleCopyPendingInviteLink(room, inv)}
-                                    aria-label={`复制给 ${inv.inviteeNickname} 的邀请链接`}
-                                    className="px-2 py-1 rounded-md border border-[#C60100]/30 text-[#C60100] text-[11px] font-medium flex items-center gap-0.5"
-                                  >
-                                    <Link2 className="w-3 h-3" />
-                                    <span>复制邀请</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() =>
-                                      handleCancelInvite(room.id, inv.id, inv.inviteeNickname)
-                                    }
-                                    aria-label={`撤回对 ${inv.inviteeNickname} 的邀请`}
-                                    className="px-2 py-1 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0"
-                                  >
-                                    撤回
-                                  </button>
+                              );
+                            }
+
+                            if (isStarted) {
+                              return (
+                                <div
+                                  key={`blue-locked-${slotIdx}`}
+                                  className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
+                                >
+                                  空位
                                 </div>
-                              ) : (
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={`blue-empty-${slotIdx}`}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleJoinSlot(room.id, 'blue', slotIdx)}
+                                aria-label={`加入 ${room.title} 蓝队 ${slotIdx + 1}号位`}
+                                className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>加入蓝队 {slotIdx + 1}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Full-Court 5v5 Bench Section */}
+                      {room.benchLimit > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]">
+                          <div className="flex items-center justify-between mb-2 px-0.5">
+                            <span className="text-xs font-semibold text-[#4B5563]">
+                              替补席 ({room.bench.length}/{room.benchLimit})
+                            </span>
+                            {!isStarted && room.bench.length < room.benchLimit && (
+                              <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => handleCopyPendingInviteLink(room, inv)}
-                                  aria-label={`复制给 ${inv.inviteeNickname} 的邀请链接`}
-                                  className="px-2 py-1 rounded-md border border-[#E6E8EC] text-[#4B5563] text-[11px] flex items-center gap-0.5 shrink-0"
+                                  disabled={isBusy}
+                                  onClick={() => openInviteModal(room.id, 'bench')}
+                                  aria-label={`邀请球手加入 ${room.title} 替补席`}
+                                  className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
                                 >
-                                  <Link2 className="w-3 h-3" />
-                                  <span>复制邀请</span>
+                                  邀替补
                                 </button>
-                              )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleJoinSlot(room.id, 'bench')}
+                                  aria-label={`报名 ${room.title} 替补席`}
+                                  className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
+                                >
+                                  + 报名替补
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {room.bench.length === 0 ? (
+                            <p className="text-xs text-[#9CA3AF] px-0.5">
+                              {isStarted ? '暂无替补队员' : '暂无替补队员，可点击右侧报名替补席'}
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {room.bench.map((sub) => {
+                                const isSubHost = sub.userId === room.creatorId;
+                                return (
+                                  <div
+                                    key={sub.userId}
+                                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewActivity(sub.userId)}
+                                      aria-label={`查看 ${sub.nickname} 的个人活动记录`}
+                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                    >
+                                      <PlayerAvatar
+                                        nickname={sub.nickname}
+                                        jerseyNumber={sub.jerseyNumber}
+                                        avatarBg={sub.avatarBg}
+                                        size="sm"
+                                      />
+                                    </button>
+                                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                                      <span className="text-xs font-medium text-[#141518] truncate">
+                                        {sub.nickname}
+                                      </span>
+                                      {isSubHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          );
-                        })}
-                      </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Pending Invites Strip inside Room (only before tip-off) */}
+                      {!isStarted && (room.invites?.length ?? 0) > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-[#E6E8EC] space-y-1.5">
+                          <span className="block text-[11px] font-semibold text-[#6B7280] px-0.5">
+                            待确认邀请（{room.invites?.length ?? 0}）
+                          </span>
+                          <div className="space-y-1.5">
+                            {(room.invites ?? []).map((inv) => {
+                              const isInvitee = currentUser?.id === inv.inviteeId;
+                              const canCancel =
+                                currentUser?.id === inv.inviterId || canManage;
+                              return (
+                                <div
+                                  key={inv.id}
+                                  className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <p className="text-[#374151] truncate">
+                                    <span className="font-semibold text-[#141518]">
+                                      {inv.inviteeNickname}
+                                    </span>
+                                    <span className="text-[#9CA3AF] mx-1">受邀加入</span>
+                                    <span
+                                      className={
+                                        inv.targetTeam === 'red'
+                                          ? 'font-semibold text-[#B91C1C]'
+                                          : inv.targetTeam === 'blue'
+                                            ? 'font-semibold text-[#1D4ED8]'
+                                            : 'font-semibold text-[#374151]'
+                                      }
+                                    >
+                                      {TEAM_LABEL_MAP[inv.targetTeam]}
+                                    </span>
+                                  </p>
+
+                                  {isInvitee ? (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleRespondInvite(room.id, inv, 'accept')}
+                                        className="px-2 py-1 rounded-md bg-[#C60100] text-white text-[11px] font-semibold"
+                                      >
+                                        接受
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleRespondInvite(room.id, inv, 'decline')}
+                                        className="px-2 py-1 rounded-md border border-[#E6E8EC] text-[#6B7280] text-[11px]"
+                                      >
+                                        婉拒
+                                      </button>
+                                    </div>
+                                  ) : canCancel ? (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleCopyPendingInviteLink(room, inv)}
+                                        aria-label={`复制给 ${inv.inviteeNickname} 的邀请链接`}
+                                        className="px-2 py-1 rounded-md border border-[#C60100]/30 text-[#C60100] text-[11px] font-medium flex items-center gap-0.5"
+                                      >
+                                        <Link2 className="w-3 h-3" />
+                                        <span>复制邀请</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          handleCancelInvite(room.id, inv.id, inv.inviteeNickname)
+                                        }
+                                        aria-label={`撤回对 ${inv.inviteeNickname} 的邀请`}
+                                        className="px-2 py-1 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0"
+                                      >
+                                        撤回
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyPendingInviteLink(room, inv)}
+                                      aria-label={`复制给 ${inv.inviteeNickname} 的邀请链接`}
+                                      className="px-2 py-1 rounded-md border border-[#E6E8EC] text-[#4B5563] text-[11px] flex items-center gap-0.5 shrink-0"
+                                    >
+                                      <Link2 className="w-3 h-3" />
+                                      <span>复制邀请</span>
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                {/* Room Footer Controls */}
-                <div className="px-3.5 py-2.5 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        openInviteModal(
-                          room.id,
-                          redCount < room.teamSize
-                            ? 'red'
-                            : blueCount < room.teamSize
-                              ? 'blue'
-                              : 'bench',
-                        )
-                      }
-                      aria-label={`邀请球手进入 ${room.title}`}
-                      className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 text-[#C60100] hover:bg-[#FEF2F2] font-medium flex items-center gap-1"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>邀请</span>
-                    </button>
-
-                    {inRoom && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleLeaveRoom(room.id)}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#4B5563] hover:text-[#141518] flex items-center gap-1"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>退出</span>
-                      </button>
-                    )}
-
-                    {isCreator && (
-                      <>
-                        {!isAutoStarted && (
+                    {/* Room Footer Controls */}
+                    {isStarted ? (
+                      canManage ? (
+                        <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end text-xs">
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleToggleStatus(room)}
-                            className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#141518] font-medium flex items-center gap-1"
+                            onClick={() => handleDeleteRoom(room.id)}
+                            aria-label={`删除房间 ${room.title}`}
+                            className="min-h-[34px] px-2.5 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] font-medium flex items-center gap-1 shrink-0"
                           >
-                            {room.status === 'recruiting' ? (
-                              <>
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>删除房间</span>
+                          </button>
+                        </div>
+                      ) : null
+                    ) : (
+                      <div className="px-3.5 py-2.5 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-2 text-xs">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              openInviteModal(
+                                room.id,
+                                redCount < room.teamSize
+                                  ? 'red'
+                                  : blueCount < room.teamSize
+                                    ? 'blue'
+                                    : 'bench',
+                              )
+                            }
+                            aria-label={`邀请球手进入 ${room.title}`}
+                            className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 text-[#C60100] hover:bg-[#FEF2F2] font-medium flex items-center gap-1"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>邀请</span>
+                          </button>
+
+                          {inRoom && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleLeaveRoom(room.id)}
+                              className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#4B5563] hover:text-[#141518] flex items-center gap-1"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>退出</span>
+                            </button>
+                          )}
+
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleStartRoom(room)}
+                                aria-label={`立即开打 ${room.title}`}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#141518] font-medium flex items-center gap-1"
+                              >
                                 <Play className="w-3.5 h-3.5" />
                                 <span>开打</span>
-                              </>
-                            ) : (
-                              <>
-                                <Pause className="w-3.5 h-3.5" />
-                                <span>等待</span>
-                              </>
-                            )}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleDeleteRoom(room.id)}
-                          aria-label={`解散房间 ${room.title}`}
-                          className="min-h-[36px] px-2 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>解散</span>
-                        </button>
-                      </>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteRoom(room.id)}
+                                aria-label={`删除房间 ${room.title}`}
+                                className="min-h-[36px] px-2 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>删除</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
                     )}
-                  </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+      {/* Match History Bottom Sheet (约球记录) */}
+      {historyOpen && (
+        <BottomSheetModal
+          ariaLabel="约球记录"
+          onClose={() => setHistoryOpen(false)}
+          showHandle={false}
+          panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        >
+            <div
+              data-sheet-drag-zone="true"
+              className="bg-white px-4 pt-2 pb-3 border-b border-[#E6E8EC] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+            >
+              <div
+                data-sheet-handle="true"
+                className="w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+                title="向下滑动关闭"
+              >
+                <div className="w-10 h-1 bg-[#D8DCE2] rounded-full" />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <History className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+                  <h2 className="text-base font-bold text-[#141518] tabular-nums truncate">
+                    约球记录（{roomHistory.length}）
+                  </h2>
                 </div>
-              </article>
-            );
-          })}
-        </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label="关闭约球记录"
+                  className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              {roomHistory.length > 4 && (
+                <div className="relative mt-2.5">
+                  <Search
+                    className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={historyQuery}
+                    onChange={(e) => {
+                      setHistoryQuery(e.target.value);
+                      setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
+                    }}
+                    aria-label="搜索约球记录"
+                    placeholder="搜索房间名、场地或参赛球手..."
+                    className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-xs text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+
+          {filteredHistory.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E6E8EC] py-14 px-4 text-center">
+              <History className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
+              <p className="text-sm font-semibold text-[#374151]">
+                {historyQuery.trim() ? '未找到匹配的约球记录' : '暂无历史约球记录'}
+              </p>
+              <p className="text-xs text-[#9CA3AF] mt-1">
+                {historyQuery.trim()
+                  ? '请尝试更换房间名称、场地或球手关键词'
+                  : '房间开打满 2 小时后将自动结束并归档到这里'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredHistory.slice(0, historyVisibleLimit).map((room) => {
+                const cfg = ROOM_MODE_CONFIGS[room.mode];
+                const redMembers = room.redTeam.filter(
+                  (m): m is NonNullable<typeof m> => Boolean(m),
+                );
+                const blueMembers = room.blueTeam.filter(
+                  (m): m is NonNullable<typeof m> => Boolean(m),
+                );
+                const totalParticipants =
+                  redMembers.length + blueMembers.length + room.bench.length;
+                const isHighlighted = highlightedRoomId === room.id;
+
+                return (
+                  <article
+                    key={room.id}
+                    id={`room-card-${room.id}`}
+                    className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
+                      isHighlighted
+                        ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
+                        : 'border-[#E6E8EC]'
+                    }`}
+                  >
+                    {/* History Header */}
+                    <div className="px-3.5 py-3 border-b border-[#F0F2F5] flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-[15px] font-bold text-[#141518] truncate">
+                          {room.title}
+                        </h2>
+                        <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
+                          {cfg.label} · {room.courtNote} · 共 {totalParticipants} 人参赛
+                        </p>
+                        <p className="text-[11px] text-[#6B7280] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+                            <span>{formatRoomSchedule(room.startedAt ?? room.scheduledAt)} 开打</span>
+                          </span>
+                          {room.endedAt && (
+                            <span>· {formatRoomSchedule(room.endedAt)} 结束</span>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 flex flex-col items-end">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold leading-4 whitespace-nowrap bg-[#F3F4F6] text-[#4B5563] border border-[#E5E7EB]">
+                          已结束
+                        </span>
+                        <p className="text-[11px] text-[#9CA3AF] mt-1 truncate max-w-[96px]">
+                          房主 {room.creatorNickname}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Historical Roster Snapshot */}
+                    <div className="p-3 bg-[#FAFBFD] space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {/* Red Team */}
+                        <div className="space-y-1.5">
+                          <span className="block px-1 text-xs font-bold text-[#B91C1C]">
+                            红队 ({redMembers.length}人)
+                          </span>
+                          {redMembers.length === 0 ? (
+                            <p className="px-2.5 py-2 rounded-xl border border-dashed border-[#E6E8EC] text-[11px] text-[#9CA3AF] text-center">
+                              无参赛记录
+                            </p>
+                          ) : (
+                            redMembers.map((member, idx) => {
+                              const isHost = member.userId === room.creatorId;
+                              const isDeleted = member.userId === 'deleted';
+                              return (
+                                <div
+                                  key={`hist-red-${member.userId}-${idx}`}
+                                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                >
+                                  {isDeleted ? (
+                                    <PlayerAvatar
+                                      nickname={member.nickname}
+                                      jerseyNumber={member.jerseyNumber}
+                                      avatarBg={member.avatarBg}
+                                      size="sm"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewActivity(member.userId)}
+                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                    >
+                                      <PlayerAvatar
+                                        nickname={member.nickname}
+                                        jerseyNumber={member.jerseyNumber}
+                                        avatarBg={member.avatarBg}
+                                        size="sm"
+                                      />
+                                    </button>
+                                  )}
+                                  <div className="min-w-0 flex-1 flex items-center gap-1">
+                                    <span className="text-xs font-semibold text-[#141518] truncate">
+                                      {member.nickname}
+                                    </span>
+                                    {isHost && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        房主
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {/* Blue Team */}
+                        <div className="space-y-1.5">
+                          <span className="block px-1 text-xs font-bold text-[#1D4ED8]">
+                            蓝队 ({blueMembers.length}人)
+                          </span>
+                          {blueMembers.length === 0 ? (
+                            <p className="px-2.5 py-2 rounded-xl border border-dashed border-[#E6E8EC] text-[11px] text-[#9CA3AF] text-center">
+                              无参赛记录
+                            </p>
+                          ) : (
+                            blueMembers.map((member, idx) => {
+                              const isHost = member.userId === room.creatorId;
+                              const isDeleted = member.userId === 'deleted';
+                              return (
+                                <div
+                                  key={`hist-blue-${member.userId}-${idx}`}
+                                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                >
+                                  {isDeleted ? (
+                                    <PlayerAvatar
+                                      nickname={member.nickname}
+                                      jerseyNumber={member.jerseyNumber}
+                                      avatarBg={member.avatarBg}
+                                      size="sm"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewActivity(member.userId)}
+                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
+                                    >
+                                      <PlayerAvatar
+                                        nickname={member.nickname}
+                                        jerseyNumber={member.jerseyNumber}
+                                        avatarBg={member.avatarBg}
+                                        size="sm"
+                                      />
+                                    </button>
+                                  )}
+                                  <div className="min-w-0 flex-1 flex items-center gap-1">
+                                    <span className="text-xs font-semibold text-[#141518] truncate">
+                                      {member.nickname}
+                                    </span>
+                                    {isHost && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        房主
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+
+                      {room.bench.length > 0 && (
+                        <div className="pt-2 border-t border-[#E6E8EC] space-y-1.5">
+                          <span className="block text-[11px] font-semibold text-[#4B5563] px-0.5">
+                            替补席 ({room.bench.length}人)
+                          </span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {room.bench.map((sub, idx) => {
+                              const isSubHost = sub.userId === room.creatorId;
+                              const isDeleted = sub.userId === 'deleted';
+                              return (
+                                <div
+                                  key={`hist-bench-${sub.userId}-${idx}`}
+                                  className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                >
+                                  {isDeleted ? (
+                                    <PlayerAvatar
+                                      nickname={sub.nickname}
+                                      jerseyNumber={sub.jerseyNumber}
+                                      avatarBg={sub.avatarBg}
+                                      size="sm"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewActivity(sub.userId)}
+                                      aria-label={`查看 ${sub.nickname} 的个人活动记录`}
+                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                    >
+                                      <PlayerAvatar
+                                        nickname={sub.nickname}
+                                        jerseyNumber={sub.jerseyNumber}
+                                        avatarBg={sub.avatarBg}
+                                        size="sm"
+                                      />
+                                    </button>
+                                  )}
+                                  <div className="flex items-center gap-1 min-w-0 flex-1">
+                                    <span className="text-xs font-medium text-[#141518] truncate">
+                                      {sub.nickname}
+                                    </span>
+                                    {isSubHost && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        房主
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+
+              {filteredHistory.length > historyVisibleLimit && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryVisibleLimit((prev) => prev + HISTORY_PAGE_SIZE)}
+                  className="w-full min-h-[42px] rounded-xl border border-[#E6E8EC] bg-white hover:bg-[#FAFBFD] text-xs font-semibold text-[#141518]"
+                >
+                  加载更多约球记录（剩余 {filteredHistory.length - historyVisibleLimit} 场）
+                </button>
+              )}
+            </div>
+          )}
+            </div>
+        </BottomSheetModal>
       )}
 
       {/* Create Room Bottom Sheet */}
       {createOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="创建自定义比赛房间"
+        <BottomSheetModal
+          ariaLabel="创建自定义比赛房间"
+          onClose={() => setCreateOpen(false)}
+          panelClassName="w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
         >
-          <div className="w-full max-w-[460px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl">
-            <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden" />
-
-            <div className="flex items-center justify-between mb-4">
+            <div
+              data-sheet-drag-zone="true"
+              className="flex items-center justify-between mb-4 cursor-grab active:cursor-grabbing touch-none select-none"
+            >
               <h2 className="text-lg font-bold text-[#141518]">创建比赛房间</h2>
               <button
                 type="button"
@@ -1200,8 +1596,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 {creating ? '创建中...' : '确认创建并占座红队1号位'}
               </button>
             </form>
-          </div>
-        </div>
+        </BottomSheetModal>
       )}
 
       {/* Edit Room Bottom Sheet (Host Only) */}
@@ -1235,16 +1630,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           pendingBenchInvites > 0 && (!effectiveCfg.allowBench || editBenchLimit === 0);
 
         return (
-          <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-            role="dialog"
-            aria-modal="true"
-            aria-label="编辑房间信息"
+          <BottomSheetModal
+            ariaLabel="编辑房间信息"
+            onClose={() => setEditingRoom(null)}
+            panelClassName="w-full max-w-[460px] max-h-[88dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
           >
-            <div className="w-full max-w-[460px] max-h-[88dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl">
-              <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden" />
-
-              <div className="flex items-center justify-between mb-4">
+              <div
+                data-sheet-drag-zone="true"
+                className="flex items-center justify-between mb-4 cursor-grab active:cursor-grabbing touch-none select-none"
+              >
                 <div>
                   <h2 className="text-lg font-bold text-[#141518]">编辑房间信息</h2>
                 </div>
@@ -1381,14 +1775,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                 <button
                   type="submit"
-                  disabled={savingEdit}
+                  disabled={savingEdit || isPlaying}
                   className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
                 >
-                  {savingEdit ? '保存中...' : '保存房间修改'}
+                  {isPlaying ? '房间已开打，不可修改' : savingEdit ? '保存中...' : '保存房间修改'}
                 </button>
               </form>
-            </div>
-          </div>
+          </BottomSheetModal>
         );
       })()}
 

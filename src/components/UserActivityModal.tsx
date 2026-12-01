@@ -25,6 +25,7 @@ import type {
   UserRole,
 } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
+import { BottomSheetModal } from './BottomSheetModal';
 
 export interface ActivityFallbackUser {
   id: string;
@@ -242,17 +243,17 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const showRoomsSearch = tab === 'rooms' && joinedRooms.length > 6;
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${displayNickname} 的个人活动记录`}
+    <BottomSheetModal
+      ariaLabel={`${displayNickname} 的个人活动记录`}
+      onClose={onClose}
+      zIndexClass="z-[60]"
+      panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 pt-2 pb-6 shadow-2xl flex flex-col"
     >
-      <div className="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 pt-3 pb-6 shadow-2xl flex flex-col">
-        <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0F2F5] shrink-0">
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0F2F5] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             {isHiddenAdmin ? (
               <div className="w-10 h-10 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
@@ -585,10 +586,16 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                                 className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
                                   room.status === 'playing'
                                     ? 'bg-[#DCFCE7] text-[#15803D]'
-                                    : 'bg-[#FEF3C7] text-[#B45309]'
+                                    : room.status === 'ended'
+                                      ? 'bg-[#F3F4F6] text-[#4B5563]'
+                                      : 'bg-[#FEF3C7] text-[#B45309]'
                                 }`}
                               >
-                                {room.status === 'playing' ? '进行中' : '等待中'}
+                                {room.status === 'playing'
+                                  ? '进行中'
+                                  : room.status === 'ended'
+                                    ? '已结束'
+                                    : '等待中'}
                               </span>
                               {onSelectRoom && (
                                 <ChevronRight
@@ -948,10 +955,16 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                                 className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
                                   room.status === 'playing'
                                     ? 'bg-[#DCFCE7] text-[#15803D]'
-                                    : 'bg-[#FEF3C7] text-[#B45309]'
+                                    : room.status === 'ended'
+                                      ? 'bg-[#F3F4F6] text-[#4B5563]'
+                                      : 'bg-[#FEF3C7] text-[#B45309]'
                                 }`}
                               >
-                                {room.status === 'playing' ? '进行中' : '等待中'}
+                                {room.status === 'playing'
+                                  ? '进行中'
+                                  : room.status === 'ended'
+                                    ? '已结束'
+                                    : '等待中'}
                               </span>
                               {onSelectRoom && (
                                 <ChevronRight
@@ -1000,7 +1013,6 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </BottomSheetModal>
   );
 };

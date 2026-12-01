@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import type { PublicPlayer } from '../shared/types';
+import { BottomSheetModal } from './BottomSheetModal';
 
 interface AuthModalProps {
   open: boolean;
@@ -99,16 +100,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={mode === 'login' ? '球手账号密码登录' : '注册并加入球员榜'}
+    <BottomSheetModal
+      ariaLabel={mode === 'login' ? '球手账号密码登录' : '注册并加入球员榜'}
+      onClose={onClose}
+      panelClassName="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl flex flex-col"
     >
-      <div className="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-6 shadow-2xl flex flex-col">
-        <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
-        <div className="flex items-center justify-between mb-3 shrink-0">
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
           <h2 className="text-lg font-bold text-[#141518]">
             {mode === 'login' ? '球手登录' : '新球手注册'}
           </h2>
@@ -319,7 +319,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </form>
         )}
-      </div>
-    </div>
+    </BottomSheetModal>
   );
 };

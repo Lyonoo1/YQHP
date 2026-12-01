@@ -15,6 +15,7 @@ import type {
   RoomTeamSlot,
 } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
+import { BottomSheetModal } from './BottomSheetModal';
 
 interface RoomInviteModalProps {
   room: MatchRoom | null;
@@ -176,16 +177,15 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`邀请球手加入 ${room.title}`}
+    <BottomSheetModal
+      ariaLabel={`邀请球手加入 ${room.title}`}
+      onClose={onClose}
+      panelClassName="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 sm:px-5 pt-2 pb-6 shadow-2xl flex flex-col"
     >
-      <div className="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 sm:px-5 pt-3 pb-6 shadow-2xl flex flex-col">
-        <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
-        <div className="flex items-center justify-between mb-3 shrink-0">
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
           <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#141518] truncate">邀请球手加入</h2>
             <p className="text-xs text-[#6B7280] truncate mt-0.5">{room.title}</p>
@@ -361,7 +361,6 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             })
           )}
         </div>
-      </div>
-    </div>
+    </BottomSheetModal>
   );
 };

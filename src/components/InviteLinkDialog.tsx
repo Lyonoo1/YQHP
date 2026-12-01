@@ -4,6 +4,7 @@ import { api, setAuthToken } from '../lib/api';
 import {
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  isRoomStarted,
   ROOM_MODE_CONFIGS,
   type ParsedRoomInviteLink,
 } from '../shared/scoring';
@@ -13,6 +14,7 @@ import type {
   PublicPlayer,
   RoomTeamSlot,
 } from '../shared/types';
+import { BottomSheetModal } from './BottomSheetModal';
 
 interface InviteLinkDialogProps {
   inviteLink: ParsedRoomInviteLink | null;
@@ -98,15 +100,15 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
 
   if (!room) {
     return (
-      <div
-        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-        role="dialog"
-        aria-modal="true"
-        aria-label="约球邀请链接已失效"
+      <BottomSheetModal
+        ariaLabel="约球邀请链接已失效"
+        onClose={onClose}
+        panelClassName="w-full max-w-[440px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
       >
-        <div className="w-full max-w-[440px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-4 pb-7 shadow-2xl">
-          <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden" />
-          <div className="flex items-center justify-between mb-3">
+          <div
+            data-sheet-drag-zone="true"
+            className="flex items-center justify-between mb-3 cursor-grab active:cursor-grabbing touch-none select-none"
+          >
             <div className="flex items-center gap-2 text-[#141518]">
               <Link2 className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
               <h2 className="text-base font-bold">邀请链接已失效</h2>
@@ -121,7 +123,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
             </button>
           </div>
           <p className="text-sm text-[#4B5563] leading-relaxed">
-            该约球房间已超期自动删除，或已被房主解散。你可以直接查看当前园区里的其他约球房间。
+            该约球房间已结束归档，或已被房主/管理员删除。你可以直接查看当前园区里的其他约球房间。
           </p>
           <button
             type="button"
@@ -130,8 +132,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
           >
             查看当前约球房
           </button>
-        </div>
-      </div>
+      </BottomSheetModal>
     );
   }
 
@@ -139,6 +140,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   const resolvedTeamLabel = TEAM_LABELS[targetTeam];
   const remainingSlots = getAvailableSlotsForTeam(room, targetTeam);
   const cfg = ROOM_MODE_CONFIGS[room.mode];
+  const roomStarted = isRoomStarted(room);
   const isTargetSelf = Boolean(currentUser && targetInvitee && currentUser.id === targetInvitee.id);
   const alreadyInTargetTeam = Boolean(
     currentUser && getMemberRoomTeam(room, currentUser.id) === targetTeam,
@@ -246,16 +248,15 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   const needsPasswordForm = !currentUser || showSwitchLogin;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`收到约球邀请：${room.title}`}
+    <BottomSheetModal
+      ariaLabel={`收到约球邀请：${room.title}`}
+      onClose={onClose}
+      panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col"
     >
-      <div className="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl flex flex-col">
-        <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
-        <div className="flex items-center justify-between mb-3 shrink-0">
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
           <div className="flex items-center gap-2 min-w-0">
             <Swords className="w-5 h-5 text-[#C60100] shrink-0" aria-hidden="true" />
             <h2 className="text-lg font-bold text-[#141518] truncate">
@@ -317,7 +318,20 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
 
         {/* Action Body */}
         <div className="mt-4 space-y-3 overflow-y-auto flex-1">
-          {remainingSlots <= 0 && !alreadyInTargetTeam && !inviteeAlreadyInTarget ? (
+          {roomStarted ? (
+            <div className="space-y-3">
+              <p className="text-xs text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-xl px-3 py-2.5 leading-relaxed">
+                该约球房间已开打，暂不支持继续加入或接受邀请。你可以前往约球房查看当前战况或其他房间。
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
+              >
+                查看当前约球房
+              </button>
+            </div>
+          ) : remainingSlots <= 0 && !alreadyInTargetTeam && !inviteeAlreadyInTarget ? (
             <div className="space-y-3">
               <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] rounded-xl px-3 py-2.5">
                 {resolvedTeamLabel}当前已满员，你可以关闭弹窗进入房间查看其他空位或替补席。
@@ -552,7 +566,6 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
             </form>
           )}
         </div>
-      </div>
-    </div>
+    </BottomSheetModal>
   );
 };

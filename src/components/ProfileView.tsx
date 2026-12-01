@@ -361,7 +361,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <span className="tabular-nums">每周一 00:00 清零评分评论 · 距重置 {countdownText}</span>
         </div>
         <p className="leading-relaxed text-[#6B7280]">
-          每周一零点仅清空上周的球员评分、热评回复与点赞数据；未开打或进行中的约球房间跨天保留，并在开打时间超期 2 小时后自动删除；已注册球手账号永久保留。
+          每周一零点仅清空上周的球员评分、热评回复与点赞数据；约球房间开打后锁定阵容，满 2 小时后自动结束并归档至「约球记录」；已注册球手账号永久保留。
         </p>
         <div className="flex items-center gap-2 pt-1 text-[#6B7280]">
           <ShieldCheck className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />

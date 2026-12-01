@@ -30,6 +30,7 @@ import type {
   UserRole,
 } from '../shared/types';
 import { UserActivityModal } from './UserActivityModal';
+import { BottomSheetModal } from './BottomSheetModal';
 import { AVATAR_BG_CLASS_MAP, getDefaultAvatarBgHex, PlayerAvatar } from './PlayerAvatar';
 
 interface AdminUsersPanelProps {
@@ -504,16 +505,15 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
       {/* Create / Edit Account Modal */}
       {formMode && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={formMode === 'create' ? '新增账号' : `编辑账号 ${editingUser?.nickname ?? ''}`}
+        <BottomSheetModal
+          ariaLabel={formMode === 'create' ? '新增账号' : `编辑账号 ${editingUser?.nickname ?? ''}`}
+          onClose={closeFormModal}
+          panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col"
         >
-          <div className="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl flex flex-col">
-            <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
-            <div className="flex items-center justify-between mb-3.5 shrink-0">
+            <div
+              data-sheet-drag-zone="true"
+              className="flex items-center justify-between mb-3.5 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+            >
               <h3 className="text-lg font-bold text-[#141518]">
                 {formMode === 'create' ? '新增球手账号' : '编辑账号 / 重置密码'}
               </h3>
@@ -758,20 +758,21 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </BottomSheetModal>
       )}
 
       {/* Delete Account Confirmation Modal */}
       {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`确认删除账号 ${deleteTarget.nickname}`}
+        <BottomSheetModal
+          ariaLabel={`确认删除账号 ${deleteTarget.nickname}`}
+          onClose={() => setDeleteTarget(null)}
+          dismissDisabled={deleting}
+          panelClassName="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-5 shadow-2xl space-y-4"
         >
-          <div className="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl space-y-4">
-            <div className="flex items-start gap-3">
+            <div
+              data-sheet-drag-zone="true"
+              className="flex items-start gap-3 cursor-grab active:cursor-grabbing touch-none select-none"
+            >
               <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#C60100] flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" aria-hidden="true" />
               </div>
@@ -810,8 +811,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 {deleting ? '删除中...' : '确认永久删除'}
               </button>
             </div>
-          </div>
-        </div>
+        </BottomSheetModal>
       )}
       {/* Player Personal Activity Record Modal */}
       <UserActivityModal

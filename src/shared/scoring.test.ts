@@ -1015,3 +1015,45 @@ test('validateAdminCreateUserInput checks nickname, account, password, jersey nu
     false,
   );
 });
+
+test('archiveExpiredRooms archives rooms 2 hours past startedAt and canManageRoom checks host/admin roles', async () => {
+  const { archiveExpiredRooms, canManageRoom, isRoomStarted } = await import('./scoring');
+  const slots = createEmptyRoomSlots('half_2v2');
+  const startedRoom: MatchRoom = {
+    id: 'r_arch',
+    title: '早场归档局',
+    courtNote: '东场',
+    courtType: 'half',
+    mode: 'half_2v2',
+    teamSize: 2,
+    benchLimit: 0,
+    status: 'playing',
+    creatorId: 'host_1',
+    creatorNickname: '房主',
+    redTeam: slots.redTeam,
+    blueTeam: slots.blueTeam,
+    bench: [],
+    invites: [],
+    scheduledAt: '2026-11-30T11:00:00.000Z',
+    startedAt: '2026-11-30T10:00:00.000Z',
+    createdAt: '2026-11-30T09:30:00.000Z',
+  };
+
+  assert.equal(isRoomStarted(startedRoom, new Date('2026-11-30T10:30:00.000Z')), true);
+  assert.equal(canManageRoom({ id: 'host_1', role: 'player' }, startedRoom), true);
+  assert.equal(canManageRoom({ id: 'other', role: 'admin' }, startedRoom), true);
+  assert.equal(canManageRoom({ id: 'sa', role: 'super_admin' }, startedRoom), true);
+  assert.equal(canManageRoom({ id: 'other', role: 'player' }, startedRoom), false);
+
+  // 1h59m after startedAt -> still active
+  const beforeEnd = archiveExpiredRooms([startedRoom], new Date('2026-11-30T11:59:00.000Z'));
+  assert.equal(beforeEnd.activeRooms.length, 1);
+  assert.equal(beforeEnd.archivedRooms.length, 0);
+
+  // 2h after startedAt -> archived with status='ended'
+  const atEnd = archiveExpiredRooms([startedRoom], new Date('2026-11-30T12:00:00.000Z'));
+  assert.equal(atEnd.activeRooms.length, 0);
+  assert.equal(atEnd.archivedRooms.length, 1);
+  assert.equal(atEnd.archivedRooms[0].status, 'ended');
+  assert.equal(atEnd.archivedRooms[0].endedAt, '2026-11-30T12:00:00.000Z');
+});

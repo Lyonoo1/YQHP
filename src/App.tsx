@@ -320,6 +320,7 @@ export default function App() {
               {activeTab === 'rooms' && (
                 <RoomsView
                   rooms={data.rooms}
+                  roomHistory={data.roomHistory ?? []}
                   players={data.players}
                   currentUser={data.currentUser}
                   focusRoomRequest={focusRoomRequest}

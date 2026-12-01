@@ -480,7 +480,7 @@ async function startServer() {
       status as RoomStatus,
     );
     if (!result.ok) {
-      res.status(403).json({ error: result.error });
+      res.status(result.error.includes('仅房主') ? 403 : 400).json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -489,7 +489,7 @@ async function startServer() {
   router.delete('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const result = store.deleteRoom(req.user!, String(req.params.roomId));
     if (!result.ok) {
-      res.status(403).json({ error: result.error });
+      res.status(result.error.includes('仅房主') ? 403 : 400).json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));

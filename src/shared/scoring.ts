@@ -579,7 +579,7 @@ export function getRoomModeChangeBlockReason(
   if (!targetCfg) {
     return '无效的比赛赛制';
   }
-  if (room.status === 'playing' || shouldAutoStartRoom(room, now)) {
+  if (isRoomStarted(room, now)) {
     return '房间已开打，赛制不可更改';
   }
   if (!targetCfg.allowBench && room.bench.length > 0) {
@@ -759,6 +759,9 @@ export function joinRoomSlot(
   targetTeam: RoomTeamSlot,
   slotIndex?: number,
 ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  if (room.status === 'playing' || room.status === 'ended') {
+    return { ok: false, error: '房间已开打，暂不支持加入或换位' };
+  }
   const cleaned = removeMemberFromRoom(room, member.userId);
   const nextInvites = (cleaned.invites ?? []).filter((inv) => inv.inviteeId !== member.userId);
 
@@ -808,6 +811,9 @@ export function addRoomInvite(
   room: MatchRoom,
   invite: RoomInviteRecord,
 ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  if (room.status === 'playing' || room.status === 'ended') {
+    return { ok: false, error: '房间已开打，暂不支持发送邀请' };
+  }
   if (invite.inviterId === invite.inviteeId) {
     return { ok: false, error: '不能邀请自己，直接点击空位即可入座' };
   }
@@ -848,6 +854,9 @@ export function acceptRoomInvite(
   inviteId: string,
   member: RoomSlotMember,
 ): { ok: true; room: MatchRoom; targetTeam: RoomTeamSlot } | { ok: false; error: string } {
+  if (room.status === 'playing' || room.status === 'ended') {
+    return { ok: false, error: '房间已开打，暂不支持接受邀请' };
+  }
   const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
   if (!invite) {
     return { ok: false, error: '邀请已失效或被撤回' };
@@ -879,6 +888,14 @@ export function getUpcomingMatchUrgency(msUntilStart: number): UpcomingUrgencyLe
   return msUntilStart <= UPCOMING_IMMINENT_WINDOW_MS ? 'imminent' : 'soon';
 }
 
+export function canManageRoom(
+  actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
+  room: Pick<MatchRoom, 'creatorId'>,
+): boolean {
+  if (!actor) return false;
+  return room.creatorId === actor.id || isAdminRole(actor.role);
+}
+
 export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>): number {
   const scheduled = room.scheduledAt ? Date.parse(room.scheduledAt) : Number.NaN;
   if (Number.isFinite(scheduled)) {
@@ -888,18 +905,42 @@ export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'c
   return Number.isFinite(created) ? created : Date.now();
 }
 
+export function getRoomEffectiveStartTimestampMs(
+  room: Pick<MatchRoom, 'startedAt' | 'scheduledAt' | 'createdAt'>,
+): number {
+  const started = room.startedAt ? Date.parse(room.startedAt) : Number.NaN;
+  if (Number.isFinite(started)) {
+    return started;
+  }
+  return getRoomStartTimestampMs(room);
+}
+
 export function shouldAutoStartRoom(
   room: Pick<MatchRoom, 'status' | 'scheduledAt' | 'createdAt'>,
   now: Date = new Date(),
 ): boolean {
-  if (room.status === 'playing') return false;
+  if (room.status === 'playing' || room.status === 'ended') return false;
   return now.getTime() >= getRoomStartTimestampMs(room);
+}
+
+export function isRoomStarted(
+  room: Pick<MatchRoom, 'status' | 'scheduledAt' | 'createdAt'>,
+  now: Date = new Date(),
+): boolean {
+  return (
+    room.status === 'playing' ||
+    room.status === 'ended' ||
+    now.getTime() >= getRoomStartTimestampMs(room)
+  );
 }
 
 export function getRoomDisplayState(
   room: Pick<MatchRoom, 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'teamSize'>,
   now: Date = new Date(),
 ): RoomDisplayState {
+  if (room.status === 'ended') {
+    return 'ended';
+  }
   if (room.status === 'playing' || now.getTime() >= getRoomStartTimestampMs(room)) {
     return 'playing';
   }
@@ -928,7 +969,7 @@ export function getUpcomingSoonRooms(
   const list: UpcomingRoomItem[] = [];
 
   for (const room of rooms) {
-    if (room.status === 'playing') continue;
+    if (room.status === 'playing' || room.status === 'ended') continue;
     const startTimestampMs = getRoomStartTimestampMs(room);
     const msUntilStart = startTimestampMs - nowMs;
     if (msUntilStart > 0 && msUntilStart <= windowMs) {
@@ -965,10 +1006,10 @@ export function formatUpcomingCountdown(msUntilStart: number): string {
 }
 
 export function getRoomMinutesUntilExpiry(
-  room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>,
+  room: Pick<MatchRoom, 'startedAt' | 'scheduledAt' | 'createdAt'>,
   now: Date = new Date(),
 ): number | null {
-  const startMs = getRoomStartTimestampMs(room);
+  const startMs = getRoomEffectiveStartTimestampMs(room);
   const expireAtMs = startMs + ROOM_EXPIRE_AFTER_MS;
   const remainingMs = expireAtMs - now.getTime();
   if (remainingMs <= 0 || remainingMs > ROOM_EXPIRY_WARNING_WINDOW_MS) {
@@ -978,21 +1019,47 @@ export function getRoomMinutesUntilExpiry(
 }
 
 export function isRoomExpired(
-  room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>,
+  room: Pick<MatchRoom, 'status' | 'startedAt' | 'scheduledAt' | 'createdAt'>,
   now: Date = new Date(),
 ): boolean {
-  const startMs = getRoomStartTimestampMs(room);
+  if (room.status === 'ended') return true;
+  const startMs = getRoomEffectiveStartTimestampMs(room);
   return now.getTime() >= startMs + ROOM_EXPIRE_AFTER_MS;
+}
+
+export function archiveExpiredRooms(
+  rooms: MatchRoom[],
+  now: Date = new Date(),
+): { activeRooms: MatchRoom[]; archivedRooms: MatchRoom[] } {
+  const activeRooms: MatchRoom[] = [];
+  const archivedRooms: MatchRoom[] = [];
+  for (const room of rooms) {
+    if (isRoomExpired(room, now)) {
+      const startMs = getRoomEffectiveStartTimestampMs(room);
+      const endedAt =
+        room.endedAt ?? new Date(Math.min(now.getTime(), startMs + ROOM_EXPIRE_AFTER_MS)).toISOString();
+      archivedRooms.push({
+        ...room,
+        status: 'ended',
+        startedAt: room.startedAt ?? new Date(startMs).toISOString(),
+        endedAt,
+        invites: [],
+      });
+    } else {
+      activeRooms.push(room);
+    }
+  }
+  return { activeRooms, archivedRooms };
 }
 
 export function pruneExpiredRooms(
   rooms: MatchRoom[],
   now: Date = new Date(),
 ): { activeRooms: MatchRoom[]; removedCount: number } {
-  const activeRooms = rooms.filter((room) => !isRoomExpired(room, now));
+  const { activeRooms, archivedRooms } = archiveExpiredRooms(rooms, now);
   return {
     activeRooms,
-    removedCount: rooms.length - activeRooms.length,
+    removedCount: archivedRooms.length,
   };
 }
 

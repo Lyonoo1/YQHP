@@ -13,6 +13,8 @@ import {
   ROOM_MODE_CONFIGS,
   acceptRoomInvite,
   addRoomInvite,
+  archiveExpiredRooms,
+  canManageRoom,
   canManageTargetAccount,
   computePlayerSummary,
   createEmptyRoomSlots,
@@ -21,12 +23,12 @@ import {
   getMsUntilShanghaiMondayMidnight,
   getShanghaiDateKey,
   isAdminRole,
+  isRoomStarted,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
   normalizeAvatarBg,
   pruneAndCountOnlinePresence,
-  pruneExpiredRooms,
   removeRoomInvite,
   shouldAutoStartRoom,
   shouldResetWeeklyData,
@@ -72,6 +74,7 @@ interface DatabaseSchema {
   ratings: PlayerRatingRecord[];
   comments: CommentRecord[];
   rooms: MatchRoom[];
+  roomHistory?: MatchRoom[];
 }
 
 const CURRENT_JERSEY_SEED_VERSION = 3;
@@ -271,65 +274,406 @@ function createInitialDatabase(): DatabaseSchema {
     },
   ];
 
+  const nowMs = Date.now();
+  const makeMember = (acc: string, joinedOffsetMin: number = 35) => ({
+    userId: uid(acc),
+    nickname: nick(acc),
+    jerseyNumber: jersey(acc),
+    joinedAt: new Date(nowMs - joinedOffsetMin * 60_000).toISOString(),
+  });
+
+  // 额外丰富的周榜评分数据（覆盖全部 18 位球手，避免与 seed_r1..20 重复）
+  const existingRatingPairs = new Set(ratings.map((r) => `${r.playerId}::${r.authorId}`));
+  const allAccounts = DEFAULT_PLAYER_SEEDS.map((s) => s.account);
+  const starPatterns: Record<string, number[]> = {
+    YY08: [5, 5, 5, 4, 5, 5],
+    YY07: [5, 5, 4, 5, 5, 4],
+    YY15: [5, 4, 5, 5, 4, 5],
+    YY17: [5, 4, 5, 4, 5],
+    YY02: [5, 4, 4, 5, 4],
+    YY05: [5, 4, 5, 4, 4],
+    YY01: [4, 4, 3, 5, 4],
+    YY16: [4, 5, 4, 4, 3],
+    YY04: [4, 4, 3, 5, 4],
+    YY06: [4, 3, 4, 4, 5],
+    YY09: [4, 3, 4, 3, 4],
+    YY10: [5, 4, 4, 4, 3],
+    YY11: [4, 4, 3, 4, 3],
+    YY12: [3, 4, 4, 3, 4],
+    YY13: [3, 4, 3, 4, 2],
+    YY14: [4, 3, 4, 4, 3],
+    YY18: [5, 4, 4, 5, 4],
+    YY03: [3, 2, 3, 4, 2],
+  };
+
+  let mockRatingSeq = 1;
+  allAccounts.forEach((targetAcc, tIdx) => {
+    const pattern = starPatterns[targetAcc] ?? [4, 4, 3, 4];
+    let added = 0;
+    for (let step = 1; step < allAccounts.length && added < pattern.length; step += 1) {
+      const authorAcc = allAccounts[(tIdx + step * 3) % allAccounts.length];
+      if (authorAcc === targetAcc) continue;
+      const key = `${uid(targetAcc)}::${uid(authorAcc)}`;
+      if (existingRatingPairs.has(key)) continue;
+      existingRatingPairs.add(key);
+      ratings.push({
+        id: `mock_r_${mockRatingSeq}`,
+        playerId: uid(targetAcc),
+        authorId: uid(authorAcc),
+        stars: pattern[added],
+        updatedAt: new Date(nowMs - (mockRatingSeq * 17 + 45) * 60_000).toISOString(),
+      });
+      mockRatingSeq += 1;
+      added += 1;
+    }
+  });
+
+  // 额外丰富的园区球评与楼中楼回复（含部分匿名点评）
+  const extraCommentTemplates: Array<{
+    target: string;
+    author: string;
+    stars: number;
+    content: string;
+    likes: string[];
+    isAnonymous?: boolean;
+    offsetMin: number;
+    replies?: Array<{
+      author: string;
+      replyTo: string;
+      content: string;
+      likes: string[];
+      offsetMin: number;
+    }>;
+  }> = [
+    {
+      target: 'YY08',
+      author: 'YY04',
+      stars: 5,
+      content: '背打转身后仰根本帽不到，关键局球交给他就是稳，园区第一单打手。',
+      likes: ['YY01', 'YY02', 'YY07', 'YY15', 'YY18'],
+      offsetMin: 65,
+      replies: [
+        {
+          author: 'YY07',
+          replyTo: 'YY04',
+          content: '今天他连续三个中投把我们节奏全打断了。',
+          likes: ['YY08', 'YY04'],
+          offsetMin: 52,
+        },
+      ],
+    },
+    {
+      target: 'YY08',
+      author: 'YY12',
+      stars: 5,
+      content: '防守端也很拼，全场领防居然还能保持高命中率，体力怪实锤。',
+      likes: ['YY08', 'YY10', 'YY16'],
+      isAnonymous: true,
+      offsetMin: 145,
+    },
+    {
+      target: 'YY07',
+      author: 'YY01',
+      stars: 5,
+      content: '罚球线附近一停球我就知道有了，节奏变化太老道，防守人重心全被骗飞。',
+      likes: ['YY08', 'YY02', 'YY17'],
+      offsetMin: 78,
+      replies: [
+        {
+          author: 'YY07',
+          replyTo: 'YY01',
+          content: '跑不动全场了，只能靠中距离混口饭吃哈哈。',
+          likes: ['YY01', 'YY08', 'YY05'],
+          offsetMin: 61,
+        },
+      ],
+    },
+    {
+      target: 'YY15',
+      author: 'YY02',
+      stars: 5,
+      content: '全场一条龙反击根本挡不住，吸引两人包夹还能准确塞给顺下内线。',
+      likes: ['YY17', 'YY08', 'YY04'],
+      offsetMin: 92,
+      replies: [
+        {
+          author: 'YY15',
+          replyTo: 'YY02',
+          content: '还是强哥挡拆质量高，一挂就出空位！',
+          likes: ['YY02'],
+          offsetMin: 74,
+        },
+      ],
+    },
+    {
+      target: 'YY17',
+      author: 'YY07',
+      stars: 5,
+      content: '卡位意识园区独一档，二次进攻补篮稳得离谱，内线大闸。',
+      likes: ['YY15', 'YY01', 'YY18'],
+      offsetMin: 110,
+    },
+    {
+      target: 'YY02',
+      author: 'YY15',
+      stars: 5,
+      content: '强哥打球最实在，挡拆扎实、回防积极，跟他组队体验拉满。',
+      likes: ['YY02', 'YY01', 'YY05', 'YY17'],
+      offsetMin: 124,
+    },
+    {
+      target: 'YY01',
+      author: 'YY08',
+      stars: 4,
+      content: '假动作晃飞两个人结果自己滑倒了，好在爬起来三分居然蒙进了，节目效果满分。',
+      likes: ['YY01', 'YY03', 'YY06', 'YY10'],
+      offsetMin: 138,
+      replies: [
+        {
+          author: 'YY01',
+          replyTo: 'YY08',
+          content: '那叫战术性降重心！球进了你就说帅不帅吧。',
+          likes: ['YY08', 'YY02', 'YY09'],
+          offsetMin: 118,
+        },
+      ],
+    },
+    {
+      target: 'YY01',
+      author: 'YY14',
+      stars: 4,
+      content: '组织串联进步很大，今天送出至少五次空切妙传。',
+      likes: ['YY01', 'YY04'],
+      offsetMin: 260,
+    },
+    {
+      target: 'YY05',
+      author: 'YY08',
+      stars: 5,
+      content: '王总底角三分越来越准，而且每场自带冰镇电解质水，园区最佳队友。',
+      likes: ['YY05', 'YY07', 'YY02', 'YY11'],
+      offsetMin: 162,
+    },
+    {
+      target: 'YY16',
+      author: 'YY06',
+      stars: 4,
+      content: '脚步频率太快了，防守像膏药一样贴着，切球时机抓得贼准。',
+      likes: ['YY16', 'YY11', 'YY12'],
+      offsetMin: 185,
+    },
+    {
+      target: 'YY04',
+      author: 'YY10',
+      stars: 4,
+      content: '无球跑动很勤快，底线反跑接球就投，体力真好。',
+      likes: ['YY04', 'YY02'],
+      offsetMin: 210,
+    },
+    {
+      target: 'YY06',
+      author: 'YY18',
+      stars: 4,
+      content: '协防盖帽太吓人了，突进禁区总要多看一眼他在不在弱侧。',
+      likes: ['YY06', 'YY17'],
+      offsetMin: 228,
+    },
+    {
+      target: 'YY09',
+      author: 'YY03',
+      stars: 4,
+      content: '今天45度打板中投连中四球，手感热起来拦不住。',
+      likes: ['YY09', 'YY13'],
+      offsetMin: 245,
+    },
+    {
+      target: 'YY10',
+      author: 'YY15',
+      stars: 5,
+      content: '三分线外两步就敢拔，关键时刻一点不手软，大心脏射手。',
+      likes: ['YY10', 'YY08', 'YY04'],
+      offsetMin: 275,
+    },
+    {
+      target: 'YY11',
+      author: 'YY16',
+      stars: 4,
+      content: '替补上场立刻提供能量，抢断反击两条龙直接把分差拉开。',
+      likes: ['YY11', 'YY05'],
+      offsetMin: 295,
+    },
+    {
+      target: 'YY12',
+      author: 'YY01',
+      stars: 4,
+      content: '篮板保护和传球都很稳，失误极少，打全场特别放心。',
+      likes: ['YY12', 'YY06'],
+      offsetMin: 320,
+    },
+    {
+      target: 'YY13',
+      author: 'YY09',
+      stars: 3,
+      content: '突破第一步很快，如果终结动作再稳一点就无敌了。',
+      likes: ['YY13', 'YY03'],
+      isAnonymous: true,
+      offsetMin: 350,
+    },
+    {
+      target: 'YY14',
+      author: 'YY12',
+      stars: 4,
+      content: '低位小勾手手感柔和，背身策应也能找到空切队友。',
+      likes: ['YY14', 'YY17'],
+      offsetMin: 380,
+    },
+    {
+      target: 'YY18',
+      author: 'YY08',
+      stars: 5,
+      content: '对抗强度拉满还保持优雅动作，转换进攻终结效率极高。',
+      likes: ['YY18', 'YY07', 'YY15'],
+      offsetMin: 410,
+      replies: [
+        {
+          author: 'YY18',
+          replyTo: 'YY08',
+          content: '跟科比哥同场必须拿出百分百状态！',
+          likes: ['YY08'],
+          offsetMin: 392,
+        },
+      ],
+    },
+    {
+      target: 'YY03',
+      author: 'YY13',
+      stars: 3,
+      content: '变向节奏确实花哨，就是传球偶尔太极限队友接不住哈哈。',
+      likes: ['YY09', 'YY01'],
+      isAnonymous: true,
+      offsetMin: 435,
+    },
+    {
+      target: 'YY07',
+      author: 'YY18',
+      stars: 5,
+      content: '关键时刻一打一单吃从没失手，真正定海神针。',
+      likes: ['YY07', 'YY08'],
+      offsetMin: 520,
+    },
+    {
+      target: 'YY15',
+      author: 'YY05',
+      stars: 5,
+      content: '打球视野太开阔了，总能在底角最舒服的位置接到他的传球。',
+      likes: ['YY15', 'YY10'],
+      offsetMin: 560,
+    },
+    {
+      target: 'YY17',
+      author: 'YY04',
+      stars: 4,
+      content: '跟他抢篮板像撞在一堵墙上，卡位太扎实了。',
+      likes: ['YY17', 'YY02'],
+      isAnonymous: true,
+      offsetMin: 615,
+    },
+    {
+      target: 'YY02',
+      author: 'YY11',
+      stars: 4,
+      content: '防守指挥很到位，一直提醒队友换防和补位。',
+      likes: ['YY02', 'YY07'],
+      offsetMin: 690,
+    },
+  ];
+
+  extraCommentTemplates.forEach((tpl, idx) => {
+    const cid = `mock_c_${idx + 1}`;
+    const isAnon = Boolean(tpl.isAnonymous);
+    comments.push({
+      id: cid,
+      playerId: uid(tpl.target),
+      authorId: uid(tpl.author),
+      authorNickname: isAnon ? ANONYMOUS_DISPLAY_NAME : nick(tpl.author),
+      anonymous: isAnon || undefined,
+      authorStars: tpl.stars,
+      content: tpl.content,
+      likedBy: tpl.likes.map((a) => uid(a)),
+      replies: (tpl.replies ?? []).map((rep, rIdx) => ({
+        id: `mock_rep_${idx + 1}_${rIdx + 1}`,
+        commentId: cid,
+        playerId: uid(tpl.target),
+        authorId: uid(rep.author),
+        authorNickname: nick(rep.author),
+        replyToUserId: uid(rep.replyTo),
+        replyToNickname: nick(rep.replyTo),
+        content: rep.content,
+        likedBy: rep.likes.map((a) => uid(a)),
+        createdAt: new Date(nowMs - rep.offsetMin * 60_000).toISOString(),
+      })),
+      createdAt: new Date(nowMs - tpl.offsetMin * 60_000).toISOString(),
+    });
+  });
+
   const half3v3Slots = createEmptyRoomSlots('half_3v3');
-  half3v3Slots.redTeam[0] = {
-    userId: uid('YY08'),
-    nickname: nick('YY08'),
-    jerseyNumber: jersey('YY08'),
-    joinedAt: nowIso,
-  };
-  half3v3Slots.redTeam[1] = {
-    userId: uid('YY17'),
-    nickname: nick('YY17'),
-    jerseyNumber: jersey('YY17'),
-    joinedAt: nowIso,
-  };
-  half3v3Slots.blueTeam[0] = {
-    userId: uid('YY15'),
-    nickname: nick('YY15'),
-    jerseyNumber: jersey('YY15'),
-    joinedAt: nowIso,
-  };
-  half3v3Slots.blueTeam[1] = {
-    userId: uid('YY02'),
-    nickname: nick('YY02'),
-    jerseyNumber: jersey('YY02'),
-    joinedAt: nowIso,
-  };
+  half3v3Slots.redTeam[0] = makeMember('YY08', 20);
+  half3v3Slots.redTeam[1] = makeMember('YY17', 18);
+  half3v3Slots.blueTeam[0] = makeMember('YY15', 16);
+  half3v3Slots.blueTeam[1] = makeMember('YY02', 14);
 
   const full5v5Slots = createEmptyRoomSlots('full_5v5');
-  full5v5Slots.redTeam[0] = {
-    userId: uid('YY07'),
-    nickname: nick('YY07'),
-    jerseyNumber: jersey('YY07'),
-    joinedAt: nowIso,
-  };
-  full5v5Slots.redTeam[1] = {
-    userId: uid('YY01'),
-    nickname: nick('YY01'),
-    jerseyNumber: jersey('YY01'),
-    joinedAt: nowIso,
-  };
-  full5v5Slots.redTeam[2] = {
-    userId: uid('YY05'),
-    nickname: nick('YY05'),
-    jerseyNumber: jersey('YY05'),
-    joinedAt: nowIso,
-  };
-  full5v5Slots.blueTeam[0] = {
-    userId: uid('YY03'),
-    nickname: nick('YY03'),
-    jerseyNumber: jersey('YY03'),
-    joinedAt: nowIso,
-  };
-  full5v5Slots.blueTeam[1] = {
-    userId: uid('YY09'),
-    nickname: nick('YY09'),
-    jerseyNumber: jersey('YY09'),
-    joinedAt: nowIso,
-  };
+  full5v5Slots.redTeam[0] = makeMember('YY07', 15);
+  full5v5Slots.redTeam[1] = makeMember('YY01', 14);
+  full5v5Slots.redTeam[2] = makeMember('YY05', 12);
+  full5v5Slots.blueTeam[0] = makeMember('YY03', 11);
+  full5v5Slots.blueTeam[1] = makeMember('YY09', 9);
 
-  const nowMs = Date.now();
+  const live3v3Slots = createEmptyRoomSlots('half_3v3');
+  live3v3Slots.redTeam[0] = makeMember('YY01', 55);
+  live3v3Slots.redTeam[1] = makeMember('YY04', 50);
+  live3v3Slots.redTeam[2] = makeMember('YY10', 46);
+  live3v3Slots.blueTeam[0] = makeMember('YY06', 48);
+  live3v3Slots.blueTeam[1] = makeMember('YY12', 42);
+  live3v3Slots.blueTeam[2] = makeMember('YY14', 40);
+
+  const live5v5Slots = createEmptyRoomSlots('full_5v5');
+  live5v5Slots.redTeam[0] = makeMember('YY08', 80);
+  live5v5Slots.redTeam[1] = makeMember('YY02', 75);
+  live5v5Slots.redTeam[2] = makeMember('YY16', 72);
+  live5v5Slots.redTeam[3] = makeMember('YY18', 68);
+  live5v5Slots.redTeam[4] = makeMember('YY13', 65);
+  live5v5Slots.blueTeam[0] = makeMember('YY07', 78);
+  live5v5Slots.blueTeam[1] = makeMember('YY15', 74);
+  live5v5Slots.blueTeam[2] = makeMember('YY17', 70);
+  live5v5Slots.blueTeam[3] = makeMember('YY05', 66);
+  live5v5Slots.blueTeam[4] = makeMember('YY09', 62);
+
+  const up2v2Slots = createEmptyRoomSlots('half_2v2');
+  up2v2Slots.redTeam[0] = makeMember('YY03', 28);
+  up2v2Slots.redTeam[1] = makeMember('YY13', 22);
+  up2v2Slots.blueTeam[0] = makeMember('YY09', 19);
+
+  const up4v4Slots = createEmptyRoomSlots('half_4v4');
+  up4v4Slots.redTeam[0] = makeMember('YY15', 34);
+  up4v4Slots.redTeam[1] = makeMember('YY02', 30);
+  up4v4Slots.redTeam[2] = makeMember('YY04', 24);
+  up4v4Slots.blueTeam[0] = makeMember('YY17', 31);
+  up4v4Slots.blueTeam[1] = makeMember('YY05', 25);
+  up4v4Slots.blueTeam[2] = makeMember('YY10', 21);
+
+  const upFull5v5Slots = createEmptyRoomSlots('full_5v5');
+  upFull5v5Slots.redTeam[0] = makeMember('YY17', 42);
+  upFull5v5Slots.redTeam[1] = makeMember('YY01', 39);
+  upFull5v5Slots.redTeam[2] = makeMember('YY06', 36);
+  upFull5v5Slots.redTeam[3] = makeMember('YY12', 33);
+  upFull5v5Slots.redTeam[4] = makeMember('YY16', 29);
+  upFull5v5Slots.blueTeam[0] = makeMember('YY02', 41);
+  upFull5v5Slots.blueTeam[1] = makeMember('YY04', 37);
+  upFull5v5Slots.blueTeam[2] = makeMember('YY10', 34);
+  upFull5v5Slots.blueTeam[3] = makeMember('YY14', 31);
+  upFull5v5Slots.blueTeam[4] = makeMember('YY18', 27);
+
   const rooms: MatchRoom[] = [
     {
       id: 'seed_room_3v3',
@@ -362,18 +706,269 @@ function createInitialDatabase(): DatabaseSchema {
       creatorNickname: nick('YY07'),
       redTeam: full5v5Slots.redTeam,
       blueTeam: full5v5Slots.blueTeam,
-      bench: [
-        {
-          userId: uid('YY11'),
-          nickname: nick('YY11'),
-          jerseyNumber: jersey('YY11'),
-          joinedAt: nowIso,
-        },
-      ],
+      bench: [makeMember('YY11', 8)],
       invites: [],
       scheduledAt: new Date(nowMs + 95 * 60_000).toISOString(),
       createdAt: new Date(nowMs - 10 * 60_000).toISOString(),
     },
+    {
+      id: 'mock_live_playing_3v3',
+      title: '午后热身3v3高强度对抗',
+      courtNote: '园区南区2号半场',
+      courtType: 'half',
+      mode: 'half_3v3',
+      teamSize: 3,
+      benchLimit: 0,
+      status: 'playing',
+      creatorId: uid('YY01'),
+      creatorNickname: nick('YY01'),
+      redTeam: live3v3Slots.redTeam,
+      blueTeam: live3v3Slots.blueTeam,
+      bench: [],
+      invites: [],
+      scheduledAt: new Date(nowMs - 30 * 60_000).toISOString(),
+      startedAt: new Date(nowMs - 26 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 70 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_live_playing_5v5',
+      title: '周中黄金档全场友谊赛',
+      courtNote: '体育馆室内木地板全场',
+      courtType: 'full',
+      mode: 'full_5v5',
+      teamSize: 5,
+      benchLimit: 4,
+      status: 'playing',
+      creatorId: uid('YY08'),
+      creatorNickname: nick('YY08'),
+      redTeam: live5v5Slots.redTeam,
+      blueTeam: live5v5Slots.blueTeam,
+      bench: [makeMember('YY11', 60), makeMember('YY03', 58)],
+      invites: [],
+      scheduledAt: new Date(nowMs - 48 * 60_000).toISOString(),
+      startedAt: new Date(nowMs - 45 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 95 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_upcoming_2v2',
+      title: '双人挡拆2v2技巧切磋',
+      courtNote: '西门树荫半场',
+      courtType: 'half',
+      mode: 'half_2v2',
+      teamSize: 2,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: uid('YY03'),
+      creatorNickname: nick('YY03'),
+      redTeam: up2v2Slots.redTeam,
+      blueTeam: up2v2Slots.blueTeam,
+      bench: [],
+      invites: [],
+      scheduledAt: new Date(nowMs + 35 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 28 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_upcoming_4v4',
+      title: '下班4v4快攻拉练局',
+      courtNote: '北区塑胶3号场',
+      courtType: 'half',
+      mode: 'half_4v4',
+      teamSize: 4,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: uid('YY15'),
+      creatorNickname: nick('YY15'),
+      redTeam: up4v4Slots.redTeam,
+      blueTeam: up4v4Slots.blueTeam,
+      bench: [],
+      invites: [],
+      scheduledAt: new Date(nowMs + 75 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 34 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_upcoming_full_5v5',
+      title: '夜场灯光5v5巅峰约战',
+      courtNote: '体育馆主馆1号全场',
+      courtType: 'full',
+      mode: 'full_5v5',
+      teamSize: 5,
+      benchLimit: 4,
+      status: 'recruiting',
+      creatorId: uid('YY17'),
+      creatorNickname: nick('YY17'),
+      redTeam: upFull5v5Slots.redTeam,
+      blueTeam: upFull5v5Slots.blueTeam,
+      bench: [makeMember('YY03', 24), makeMember('YY09', 20)],
+      invites: [],
+      scheduledAt: new Date(nowMs + 115 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 42 * 60_000).toISOString(),
+    },
+  ];
+
+  // 9 场历史约球记录（覆盖 2v2 / 3v3 / 4v4 / 5v5，展示完整红蓝队与替补席）
+  const buildHistoryRoom = (cfg: {
+    id: string;
+    title: string;
+    courtNote: string;
+    mode: RoomMode;
+    benchLimit: number;
+    host: string;
+    red: string[];
+    blue: string[];
+    bench?: string[];
+    endedHoursAgo: number;
+  }): MatchRoom => {
+    const modeCfg = ROOM_MODE_CONFIGS[cfg.mode];
+    const endedMs = nowMs - cfg.endedHoursAgo * 3_600_000;
+    const startedMs = endedMs - 2 * 3_600_000;
+    const createdMs = startedMs - 45 * 60_000;
+    const slots = createEmptyRoomSlots(cfg.mode);
+    cfg.red.slice(0, modeCfg.teamSize).forEach((acc, idx) => {
+      slots.redTeam[idx] = {
+        userId: uid(acc),
+        nickname: nick(acc),
+        jerseyNumber: jersey(acc),
+        joinedAt: new Date(createdMs + idx * 120_000).toISOString(),
+      };
+    });
+    cfg.blue.slice(0, modeCfg.teamSize).forEach((acc, idx) => {
+      slots.blueTeam[idx] = {
+        userId: uid(acc),
+        nickname: nick(acc),
+        jerseyNumber: jersey(acc),
+        joinedAt: new Date(createdMs + (idx + 3) * 120_000).toISOString(),
+      };
+    });
+    return {
+      id: cfg.id,
+      title: cfg.title,
+      courtNote: cfg.courtNote,
+      courtType: modeCfg.courtType,
+      mode: cfg.mode,
+      teamSize: modeCfg.teamSize,
+      benchLimit: modeCfg.allowBench ? cfg.benchLimit : 0,
+      status: 'ended',
+      creatorId: uid(cfg.host),
+      creatorNickname: nick(cfg.host),
+      redTeam: slots.redTeam,
+      blueTeam: slots.blueTeam,
+      bench: (cfg.bench ?? []).map((acc, idx) => ({
+        userId: uid(acc),
+        nickname: nick(acc),
+        jerseyNumber: jersey(acc),
+        joinedAt: new Date(createdMs + (idx + 8) * 120_000).toISOString(),
+      })),
+      invites: [],
+      scheduledAt: new Date(startedMs).toISOString(),
+      startedAt: new Date(startedMs).toISOString(),
+      endedAt: new Date(endedMs).toISOString(),
+      createdAt: new Date(createdMs).toISOString(),
+    };
+  };
+
+  const roomHistory: MatchRoom[] = [
+    buildHistoryRoom({
+      id: 'hist_match_01',
+      title: '午休极速3v3出汗局',
+      courtNote: '园区东区1号框',
+      mode: 'half_3v3',
+      benchLimit: 0,
+      host: 'YY08',
+      red: ['YY08', 'YY01', 'YY17'],
+      blue: ['YY07', 'YY15', 'YY02'],
+      endedHoursAgo: 3,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_02',
+      title: '晨练2v2手感找回局',
+      courtNote: '西门树荫半场',
+      mode: 'half_2v2',
+      benchLimit: 0,
+      host: 'YY04',
+      red: ['YY04', 'YY10'],
+      blue: ['YY03', 'YY09'],
+      endedHoursAgo: 6,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_03',
+      title: '昨晚灯光全场5v5巅峰赛',
+      courtNote: '体育馆室内木地板全场',
+      mode: 'full_5v5',
+      benchLimit: 4,
+      host: 'YY15',
+      red: ['YY15', 'YY08', 'YY02', 'YY06', 'YY18'],
+      blue: ['YY07', 'YY17', 'YY01', 'YY05', 'YY10'],
+      bench: ['YY11', 'YY16'],
+      endedHoursAgo: 18,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_04',
+      title: '研发部vs产品部4v4友谊赛',
+      courtNote: '北区塑胶2号半场',
+      mode: 'half_4v4',
+      benchLimit: 0,
+      host: 'YY02',
+      red: ['YY02', 'YY05', 'YY12', 'YY14'],
+      blue: ['YY01', 'YY06', 'YY11', 'YY13'],
+      endedHoursAgo: 26,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_05',
+      title: '周末下午场5v5轮换养生局',
+      courtNote: '园区中心大场',
+      mode: 'full_5v5',
+      benchLimit: 4,
+      host: 'YY07',
+      red: ['YY07', 'YY04', 'YY09', 'YY16', 'YY17'],
+      blue: ['YY08', 'YY03', 'YY10', 'YY12', 'YY18'],
+      bench: ['YY05', 'YY14'],
+      endedHoursAgo: 44,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_06',
+      title: '周五夜战3v3铁血防守局',
+      courtNote: '南区灯光半场',
+      mode: 'half_3v3',
+      benchLimit: 0,
+      host: 'YY17',
+      red: ['YY17', 'YY06', 'YY18'],
+      blue: ['YY15', 'YY04', 'YY16'],
+      endedHoursAgo: 68,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_07',
+      title: '周四晚间4v4投篮训练对抗',
+      courtNote: '东区2号半场',
+      mode: 'half_4v4',
+      benchLimit: 0,
+      host: 'YY05',
+      red: ['YY05', 'YY08', 'YY10', 'YY11'],
+      blue: ['YY02', 'YY09', 'YY13', 'YY14'],
+      endedHoursAgo: 92,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_08',
+      title: '周三全场5v5强度拉满局',
+      courtNote: '体育馆主馆1号全场',
+      mode: 'full_5v5',
+      benchLimit: 4,
+      host: 'YY01',
+      red: ['YY01', 'YY07', 'YY15', 'YY12', 'YY18'],
+      blue: ['YY08', 'YY17', 'YY02', 'YY06', 'YY16'],
+      bench: ['YY03', 'YY04', 'YY11'],
+      endedHoursAgo: 116,
+    }),
+    buildHistoryRoom({
+      id: 'hist_match_09',
+      title: '新人友好2v2入门切磋',
+      courtNote: '西门树荫半场',
+      mode: 'half_2v2',
+      benchLimit: 0,
+      host: 'YY16',
+      red: ['YY16', 'YY11'],
+      blue: ['YY13', 'YY14'],
+      endedHoursAgo: 138,
+    }),
   ];
 
   return {
@@ -383,6 +978,7 @@ function createInitialDatabase(): DatabaseSchema {
     ratings,
     comments,
     rooms,
+    roomHistory,
   };
 }
 
@@ -538,6 +1134,9 @@ export class ParkHupuStore {
         const raw = fs.readFileSync(this.dbFile, 'utf-8');
         const parsed = JSON.parse(raw) as DatabaseSchema;
         if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
+          if (!Array.isArray(parsed.roomHistory)) {
+            parsed.roomHistory = [];
+          }
           if (this.migrateJerseySeeds(parsed)) {
             this.saveToDisk(parsed);
           }
@@ -659,7 +1258,11 @@ export class ParkHupuStore {
   public ensureDailyFreshness(now: Date = new Date()): boolean {
     let changed = false;
 
-    // 每周一 0 点仅清空评分、评论、回复与点赞，不清空约球房间
+    if (!Array.isArray(this.db.roomHistory)) {
+      this.db.roomHistory = [];
+    }
+
+    // 每周一 0 点仅清空评分、评论、回复与点赞，不清空约球房间与约球记录
     if (shouldResetWeeklyData(this.db.currentDate, now)) {
       this.db.currentDate = getShanghaiDateKey(now);
       this.db.ratings = [];
@@ -667,17 +1270,30 @@ export class ParkHupuStore {
       changed = true;
     }
 
-    // 跨天未开打/进行中的房间保留，仅当开打时间超期 2 小时后自动删除
-    const { activeRooms, removedCount } = pruneExpiredRooms(this.db.rooms, now);
-    if (removedCount > 0) {
+    // 开打满 2 小时后自动结束并归档到约球记录，不再删除
+    const { activeRooms, archivedRooms } = archiveExpiredRooms(this.db.rooms, now);
+    if (archivedRooms.length > 0) {
       this.db.rooms = activeRooms;
+      const existingIds = new Set(this.db.roomHistory.map((r) => r.id));
+      const merged = [
+        ...archivedRooms.filter((r) => !existingIds.has(r.id)),
+        ...this.db.roomHistory,
+      ];
+      merged.sort((a, b) =>
+        (b.endedAt ?? b.scheduledAt ?? b.createdAt).localeCompare(
+          a.endedAt ?? a.scheduledAt ?? a.createdAt,
+        ),
+      );
+      this.db.roomHistory = merged.slice(0, 80);
       changed = true;
     }
 
-    // 到达预计开打时间后自动切换为进行中
+    // 到达预计开打时间后自动切换为进行中，锁定邀请并记录开打时间
     for (const room of this.db.rooms) {
       if (shouldAutoStartRoom(room, now)) {
         room.status = 'playing';
+        room.startedAt = room.startedAt ?? room.scheduledAt ?? now.toISOString();
+        room.invites = [];
         changed = true;
       }
     }
@@ -786,8 +1402,8 @@ export class ParkHupuStore {
       }
     }
 
-    // Sync nickname, jerseyNumber, and avatarBg inside active rooms
-    for (const room of this.db.rooms) {
+    // Sync nickname, jerseyNumber, and avatarBg inside active rooms and archived room history
+    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
       if (room.creatorId === stored.id) {
         room.creatorNickname = stored.nickname;
       }
@@ -942,6 +1558,30 @@ export class ParkHupuStore {
       };
     };
 
+    const enrichRoom = (r: MatchRoom): MatchRoom => ({
+      ...r,
+      redTeam: r.redTeam.map(enrichSlot),
+      blueTeam: r.blueTeam.map(enrichSlot),
+      bench: r.bench.map((sub) => {
+        const latest = usersById.get(sub.userId);
+        return {
+          ...sub,
+          jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? sub.jerseyNumber),
+          avatarBg: latest?.avatarBg ?? sub.avatarBg,
+        };
+      }),
+      invites: (r.invites ?? []).map((inv) => {
+        const latest = usersById.get(inv.inviteeId);
+        return {
+          ...inv,
+          inviteeJerseyNumber: formatJerseyNumber(
+            latest?.jerseyNumber ?? inv.inviteeJerseyNumber,
+          ),
+        };
+      }),
+      scheduledAt: r.scheduledAt ?? r.createdAt,
+    });
+
     return {
       currentDate: this.db.currentDate,
       msUntilReset: getMsUntilShanghaiMondayMidnight(),
@@ -950,30 +1590,15 @@ export class ParkHupuStore {
       players,
       commentsByPlayer,
       rooms: [...this.db.rooms]
-        .map((r) => ({
-          ...r,
-          redTeam: r.redTeam.map(enrichSlot),
-          blueTeam: r.blueTeam.map(enrichSlot),
-          bench: r.bench.map((sub) => {
-            const latest = usersById.get(sub.userId);
-            return {
-              ...sub,
-              jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? sub.jerseyNumber),
-              avatarBg: latest?.avatarBg ?? sub.avatarBg,
-            };
-          }),
-          invites: (r.invites ?? []).map((inv) => {
-            const latest = usersById.get(inv.inviteeId);
-            return {
-              ...inv,
-              inviteeJerseyNumber: formatJerseyNumber(
-                latest?.jerseyNumber ?? inv.inviteeJerseyNumber,
-              ),
-            };
-          }),
-          scheduledAt: r.scheduledAt ?? r.createdAt,
-        }))
+        .map(enrichRoom)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      roomHistory: [...(this.db.roomHistory ?? [])]
+        .map(enrichRoom)
+        .sort((a, b) =>
+          (b.endedAt ?? b.scheduledAt ?? b.createdAt).localeCompare(
+            a.endedAt ?? a.scheduledAt ?? a.createdAt,
+          ),
+        ),
     };
   }
 
@@ -1240,6 +1865,7 @@ export class ParkHupuStore {
       bench: [],
       invites: [],
       scheduledAt: scheduledIso,
+      startedAt: initialStatus === 'playing' ? scheduledIso : undefined,
       createdAt: nowIso,
     };
 
@@ -1261,6 +1887,9 @@ export class ParkHupuStore {
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散' };
+    }
+    if (isRoomStarted(this.db.rooms[idx])) {
+      return { ok: false, error: '房间已开打，暂不支持加入或换位' };
     }
     if (!['red', 'blue', 'bench'].includes(team)) {
       return { ok: false, error: '无效的报名位置' };
@@ -1304,6 +1933,9 @@ export class ParkHupuStore {
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散' };
     }
+    if (isRoomStarted(this.db.rooms[idx])) {
+      return { ok: false, error: '房间已开打，暂不支持退出，如需取消请联系房主或管理员删除' };
+    }
 
     const result = leaveRoomWithHostTransfer(this.db.rooms[idx], user.id);
     if (result.dissolved || !result.room) {
@@ -1339,8 +1971,11 @@ export class ParkHupuStore {
       return { ok: false, error: '房间不存在或已解散' };
     }
     const room = this.db.rooms[roomIdx];
-    if (room.creatorId !== user.id) {
-      return { ok: false, error: '仅房主可编辑房间信息' };
+    if (!canManageRoom(user, room)) {
+      return { ok: false, error: '仅房主或管理员可编辑房间信息' };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，不可再修改房间信息' };
     }
 
     let nextTitle = room.title;
@@ -1359,6 +1994,7 @@ export class ParkHupuStore {
 
     let nextScheduledAt = room.scheduledAt;
     let nextStatus = room.status;
+    let nextStartedAt = room.startedAt;
     if (input.scheduledAt !== undefined && input.scheduledAt.trim()) {
       const parsedMs = Date.parse(input.scheduledAt);
       if (!Number.isFinite(parsedMs)) {
@@ -1371,7 +2007,13 @@ export class ParkHupuStore {
         return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间' };
       }
       nextScheduledAt = new Date(parsedMs).toISOString();
-      nextStatus = parsedMs <= Date.now() ? 'playing' : 'recruiting';
+      if (parsedMs <= Date.now()) {
+        nextStatus = 'playing';
+        nextStartedAt = nextScheduledAt;
+      } else {
+        nextStatus = 'recruiting';
+        nextStartedAt = undefined;
+      }
     }
 
     const modeResult = updateRoomModeAndBench(room, {
@@ -1388,6 +2030,8 @@ export class ParkHupuStore {
       courtNote: nextCourtNote,
       scheduledAt: nextScheduledAt,
       status: nextStatus,
+      startedAt: nextStartedAt,
+      invites: nextStatus === 'playing' ? [] : modeResult.room.invites,
     };
 
     this.db.rooms[roomIdx] = updatedRoom;
@@ -1405,13 +2049,18 @@ export class ParkHupuStore {
     if (!room) {
       return { ok: false, error: '房间不存在' };
     }
-    if (room.creatorId !== user.id) {
-      return { ok: false, error: '仅房主可切换房间状态' };
+    if (!canManageRoom(user, room)) {
+      return { ok: false, error: '仅房主或管理员可切换房间状态' };
     }
-    if (status !== 'recruiting' && status !== 'playing') {
-      return { ok: false, error: '状态参数无效' };
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，状态已锁定' };
     }
-    room.status = status;
+    if (status !== 'playing') {
+      return { ok: false, error: '仅支持将未开打房间切换为开打中' };
+    }
+    room.status = 'playing';
+    room.startedAt = new Date().toISOString();
+    room.invites = [];
     this.saveToDisk();
     return { ok: true, room };
   }
@@ -1425,8 +2074,8 @@ export class ParkHupuStore {
     if (idx === -1) {
       return { ok: false, error: '房间不存在' };
     }
-    if (this.db.rooms[idx].creatorId !== user.id) {
-      return { ok: false, error: '仅房主可解散房间' };
+    if (!canManageRoom(user, this.db.rooms[idx])) {
+      return { ok: false, error: '仅房主或管理员可删除房间' };
     }
     this.db.rooms.splice(idx, 1);
     this.saveToDisk();
@@ -1443,6 +2092,9 @@ export class ParkHupuStore {
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散' };
+    }
+    if (isRoomStarted(this.db.rooms[idx])) {
+      return { ok: false, error: '房间已开打，暂不支持发送邀请' };
     }
     if (!['red', 'blue', 'bench'].includes(team)) {
       return { ok: false, error: '无效的目标队伍' };
@@ -1503,6 +2155,10 @@ export class ParkHupuStore {
       return { ok: true, room: this.db.rooms[idx] };
     }
 
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，暂不支持接受邀请' };
+    }
+
     if (user.hiddenFromRoster) {
       return { ok: false, error: '请使用球手账号参与约球' };
     }
@@ -1539,7 +2195,11 @@ export class ParkHupuStore {
     if (!invite) {
       return { ok: false, error: '邀请不存在或已处理' };
     }
-    if (invite.inviterId !== user.id && room.creatorId !== user.id && invite.inviteeId !== user.id) {
+    if (
+      invite.inviterId !== user.id &&
+      !canManageRoom(user, room) &&
+      invite.inviteeId !== user.id
+    ) {
       return { ok: false, error: '无权撤回该邀请' };
     }
 
@@ -1735,7 +2395,7 @@ export class ParkHupuStore {
     receivedComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     const joinedRooms: AdminActivityRoomItem[] = [];
-    for (const room of this.db.rooms) {
+    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
       const inBench = room.bench.some((b) => b.userId === targetUserId);
@@ -1887,7 +2547,7 @@ export class ParkHupuStore {
     receivedComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     const joinedRooms: AdminActivityRoomItem[] = [];
-    for (const room of this.db.rooms) {
+    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
       const inBench = room.bench.some((b) => b.userId === targetUserId);
@@ -2139,6 +2799,31 @@ export class ParkHupuStore {
       }
     }
     this.db.rooms = nextRooms;
+
+    // 1b. Anonymize deleted user inside historical archived rooms without deleting match history
+    if (Array.isArray(this.db.roomHistory)) {
+      this.db.roomHistory = this.db.roomHistory.map((room) => ({
+        ...room,
+        creatorId: room.creatorId === target.id ? 'deleted' : room.creatorId,
+        creatorNickname:
+          room.creatorId === target.id ? DELETED_PLAYER_DISPLAY_NAME : room.creatorNickname,
+        redTeam: room.redTeam.map((slot) =>
+          slot && slot.userId === target.id
+            ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+            : slot,
+        ),
+        blueTeam: room.blueTeam.map((slot) =>
+          slot && slot.userId === target.id
+            ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+            : slot,
+        ),
+        bench: room.bench.map((sub) =>
+          sub.userId === target.id
+            ? { ...sub, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+            : sub,
+        ),
+      }));
+    }
 
     // 2. Delete ratings received on target user's own page (preserve ratings target gave to others)
     this.db.ratings = this.db.ratings.filter((r) => r.playerId !== target.id);

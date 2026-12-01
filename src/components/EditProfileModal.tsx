@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { AVATAR_BG_PALETTE, formatJerseyNumber } from '../shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from '../shared/types';
 import { AVATAR_BG_CLASS_MAP, getDefaultAvatarBgHex, PlayerAvatar } from './PlayerAvatar';
+import { BottomSheetModal } from './BottomSheetModal';
 
 interface EditProfileModalProps {
   open: boolean;
@@ -114,16 +115,15 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const previewNickname = nickname.trim() || currentUser.nickname;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
+    <BottomSheetModal
+      ariaLabel={isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
+      onClose={onClose}
+      panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col"
     >
-      <div className="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-7 shadow-2xl flex flex-col">
-        <div className="w-10 h-1 bg-[#D8DCE2] rounded-full mx-auto mb-3 sm:hidden shrink-0" />
-
-        <div className="flex items-center justify-between mb-4 shrink-0">
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-4 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
           <h2 className="text-lg font-bold text-[#141518]">
             {isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
           </h2>
@@ -343,7 +343,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             {saving ? '保存中...' : '保存修改'}
           </button>
         </form>
-      </div>
-    </div>
+    </BottomSheetModal>
   );
 };
