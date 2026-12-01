@@ -5,6 +5,10 @@ import {
   shouldActivateVerticalDrag,
   shouldDismissSheet,
 } from '../lib/sheetDrag';
+import {
+  computeModalViewportLayout,
+  type ModalViewportLayout,
+} from '../lib/visualViewport';
 
 interface BottomSheetModalProps {
   ariaLabel: string;
@@ -14,6 +18,8 @@ interface BottomSheetModalProps {
   panelClassName?: string;
   showHandle?: boolean;
   dismissDisabled?: boolean;
+  dragDisabled?: boolean;
+  onKeyboardChange?: (isOpen: boolean) => void;
 }
 
 const INTERACTIVE_SELECTOR =
@@ -44,6 +50,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   panelClassName = 'w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-6 shadow-2xl flex flex-col overflow-hidden',
   showHandle = true,
   dismissDisabled = false,
+  dragDisabled = false,
+  onKeyboardChange,
 }) => {
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -52,10 +60,29 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const closeTimerRef = useRef<number | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const pendingOffsetRef = useRef<number>(0);
+  const baselineHeightRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerHeight : 0,
+  );
+  const baselineWidthRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 0,
+  );
+  const prevKeyboardOpenRef = useRef<boolean>(false);
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
+  const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
+    if (typeof window === 'undefined') {
+      return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
+    }
+    const vv = window.visualViewport;
+    return computeModalViewportLayout({
+      layoutHeight: window.innerHeight,
+      visualHeight: vv?.height ?? window.innerHeight,
+      visualOffsetTop: vv?.offsetTop ?? 0,
+      baselineHeight: window.innerHeight,
+    });
+  });
 
   const dragStateRef = useRef<{
     active: boolean;
@@ -113,6 +140,82 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       if (measureRaf) window.cancelAnimationFrame(measureRaf);
     };
   }, []);
+
+  // Sync modal backdrop with window.visualViewport so iOS/Android virtual keyboards
+  // shrink the modal cleanly and never push the header above the status bar.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    let syncRaf = 0;
+
+    const syncViewport = () => {
+      syncRaf = 0;
+      const curWidth = window.innerWidth;
+      const curHeight = window.innerHeight;
+      // Reset baseline when device orientation or desktop window width changes
+      if (Math.abs(curWidth - baselineWidthRef.current) > 40) {
+        baselineWidthRef.current = curWidth;
+        baselineHeightRef.current = curHeight;
+      } else if (curHeight > baselineHeightRef.current) {
+        baselineHeightRef.current = curHeight;
+      }
+
+      const next = computeModalViewportLayout({
+        layoutHeight: curHeight,
+        visualHeight: vv?.height ?? curHeight,
+        visualOffsetTop: vv?.offsetTop ?? 0,
+        baselineHeight: baselineHeightRef.current,
+      });
+
+      setViewportLayout((prev) => {
+        if (
+          prev.isKeyboardOpen === next.isKeyboardOpen &&
+          prev.shouldLockViewport === next.shouldLockViewport &&
+          prev.top === next.top &&
+          prev.height === next.height
+        ) {
+          return prev;
+        }
+        return next;
+      });
+
+      if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
+        prevKeyboardOpenRef.current = next.isKeyboardOpen;
+        onKeyboardChange?.(next.isKeyboardOpen);
+        if (!next.isKeyboardOpen && window.scrollY > 0) {
+          window.scrollTo(0, 0);
+        }
+      }
+    };
+
+    const scheduleSync = () => {
+      if (syncRaf) return;
+      syncRaf = window.requestAnimationFrame(syncViewport);
+    };
+
+    const timers: number[] = [];
+    const scheduleFocusSync = () => {
+      scheduleSync();
+      timers.push(window.setTimeout(scheduleSync, 120));
+      timers.push(window.setTimeout(scheduleSync, 320));
+    };
+
+    syncViewport();
+    vv?.addEventListener('resize', scheduleSync);
+    vv?.addEventListener('scroll', scheduleSync);
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('focusin', scheduleFocusSync);
+    window.addEventListener('focusout', scheduleFocusSync);
+    return () => {
+      if (syncRaf) window.cancelAnimationFrame(syncRaf);
+      for (const t of timers) window.clearTimeout(t);
+      vv?.removeEventListener('resize', scheduleSync);
+      vv?.removeEventListener('scroll', scheduleSync);
+      window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('focusin', scheduleFocusSync);
+      window.removeEventListener('focusout', scheduleFocusSync);
+    };
+  }, [onKeyboardChange]);
 
   const cancelPendingDragFrame = useCallback(() => {
     if (dragRafRef.current !== null) {
@@ -260,13 +363,16 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   }, [cancelPendingDragFrame, triggerAnimatedClose]);
 
   const handlePanelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dismissDisabled || isClosing) return;
+    if (dismissDisabled || dragDisabled || isClosing) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     const target = e.target as HTMLElement | null;
     const isExplicitHandle = Boolean(target?.closest('[data-sheet-handle="true"]'));
 
-    if (!isExplicitHandle && target?.closest(INTERACTIVE_SELECTOR)) {
+    if (
+      !isExplicitHandle &&
+      (target?.closest(INTERACTIVE_SELECTOR) || target?.closest('[data-sheet-no-drag="true"]'))
+    ) {
       return;
     }
 
@@ -292,6 +398,16 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
     willChange: 'opacity',
+    ...(viewportLayout.shouldLockViewport
+      ? {
+          top: `${viewportLayout.top}px`,
+          height: `${viewportLayout.height}px`,
+          bottom: 'auto',
+          paddingTop: viewportLayout.isKeyboardOpen
+            ? 'max(env(safe-area-inset-top, 0px), 8px)'
+            : undefined,
+        }
+      : {}),
   };
 
   const panelStyle: React.CSSProperties = {
@@ -307,11 +423,18 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ? 'transform 180ms ease-out, opacity 180ms ease-out'
         : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
     willChange: 'transform',
+    ...(viewportLayout.isKeyboardOpen
+      ? {
+          maxHeight: '100%',
+          paddingBottom: '0px',
+        }
+      : {}),
   };
 
   return (
     <div
       ref={backdropRef}
+      data-keyboard-open={String(viewportLayout.isKeyboardOpen)}
       className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50`}
       role="dialog"
       aria-modal="true"

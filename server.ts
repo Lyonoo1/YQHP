@@ -642,6 +642,7 @@ async function startServer() {
       0,
     );
 
+    res.socket?.setNoDelay(true);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -861,6 +862,7 @@ async function startServer() {
   router.patch('/api/admin/ai/config', requireAuth, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
     const body = req.body ?? {};
     const result = aiStore.updateAdminConfig({
+      bubbleEnabled: typeof body.bubbleEnabled === 'boolean' ? body.bubbleEnabled : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,

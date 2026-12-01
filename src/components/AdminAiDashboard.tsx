@@ -77,6 +77,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   const [baseUrlInput, setBaseUrlInput] = useState(DEFAULT_AI_BASE_URL);
   const [modelInput, setModelInput] = useState(DEFAULT_AI_MODEL);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [togglingBubble, setTogglingBubble] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [confirmClearKey, setConfirmClearKey] = useState(false);
 
@@ -248,11 +249,27 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       onDataUpdate(res.bootstrap);
       setApiKeyInput('');
       setConfirmClearKey(false);
-      onToast('已清空 API Key，全站已隐藏 AI 悬浮球与设置开关');
+      onToast('已清空 API Key');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '清空密钥失败');
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleToggleGlobalBubble = async () => {
+    if (!config || togglingBubble) return;
+    const nextEnabled = !config.bubbleEnabled;
+    try {
+      setTogglingBubble(true);
+      const res = await api.adminUpdateAiConfig({ bubbleEnabled: nextEnabled });
+      setConfig(res.config);
+      onDataUpdate(res.bootstrap);
+      onToast(nextEnabled ? '已对所有登录用户开启 AI 气泡展示' : '已全局关闭全站 AI 气泡展示');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新气泡开关失败');
+    } finally {
+      setTogglingBubble(false);
     }
   };
 
@@ -376,6 +393,37 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* 0. Super-Admin Global AI Bubble Visibility Master Switch */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-[#141518]">全站 AI 气泡展示开关</p>
+          <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
+            {configLoading
+              ? '正在读取全站开关状态...'
+              : config?.bubbleEnabled
+                ? '已对所有登录用户统一展示 AI 悬浮球'
+                : '已全局关闭 · 所有用户均隐藏 AI 悬浮球与气泡设置'}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={Boolean(config?.bubbleEnabled)}
+          aria-label="全站统一展示 AI 气泡"
+          disabled={configLoading || togglingBubble || !config}
+          onClick={() => void handleToggleGlobalBubble()}
+          className={`relative w-12 h-7 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
+            config?.bubbleEnabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+          }`}
+        >
+          <span
+            className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+              config?.bubbleEnabled ? 'translate-x-[24px]' : 'translate-x-[4px]'
+            }`}
+          />
+        </button>
+      </section>
+
       {/* 1. Super-Admin Exclusive Model & API Key Configuration Card */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
@@ -389,7 +437,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
             ) : config?.configured ? (
               <p className="text-xs text-[#16A34A] font-medium mt-1 flex items-center gap-1 flex-wrap">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>已启用</span>
+                <span>已配置</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-[#141518]">{config.apiKeyMask}</span>
                 <span aria-hidden="true">·</span>
@@ -398,7 +446,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
             ) : (
               <p className="text-xs text-[#C60100] font-medium mt-1 flex items-center gap-1">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>未配置 API Key · 全站已隐藏 AI 悬浮球与设置开关</span>
+                <span>未配置 API Key · 配置后即可正常调用模型回答</span>
               </p>
             )}
           </div>
@@ -524,7 +572,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                       onClick={() => setConfirmClearKey(true)}
                       className="min-h-[40px] px-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-xs font-semibold text-[#C60100]"
                     >
-                      清空密钥并隐藏 AI
+                      清空密钥
                     </button>
                   ) : (
                     <div className="flex items-center gap-1.5">

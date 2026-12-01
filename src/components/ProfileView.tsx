@@ -4,7 +4,6 @@ import {
   Clock,
   LogIn,
   LogOut,
-  MessageSquare,
   Pencil,
   Shield,
   ShieldCheck,
@@ -21,6 +20,7 @@ import type {
 } from '../shared/types';
 import { AdminAiDashboard } from './AdminAiDashboard';
 import { AdminUsersPanel } from './AdminUsersPanel';
+import { BasketballAiMark } from './AiFloatingBall';
 import { EditProfileModal } from './EditProfileModal';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -208,52 +208,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className={`text-[10px] font-semibold ${
                   superAdminTab === 'ai'
                     ? 'text-white/85'
-                    : aiStatus.configured
+                    : aiStatus.bubbleEnabled
                       ? 'text-[#16A34A]'
-                      : 'text-[#C60100]'
+                      : 'text-[#6B7280]'
                 }`}
               >
-                {aiStatus.configured ? '已启用' : '未配置'}
+                {aiStatus.bubbleEnabled ? '已开启' : '已关闭'}
               </span>
             </button>
           </div>
-
-          {/* Floating Ball Settings Card (Hidden for everyone including super admin when API key is not configured) */}
-          {aiStatus.configured && (
-            <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>
-                <p className="text-xs text-[#6B7280] mt-0.5">
-                  在页面边缘展示可左右收起的 AI 对话气泡
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onOpenAiChat}
-                  className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
-                >
-                  打开对话
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={aiFloatingVisible}
-                  aria-label="显示 AI 悬浮球"
-                  onClick={() => onToggleAiFloatingVisible(!aiFloatingVisible)}
-                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
-                    aiFloatingVisible ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                      aiFloatingVisible ? 'translate-x-[22px]' : 'translate-x-[2px]'
-                    }`}
-                  />
-                </button>
-              </div>
-            </section>
-          )}
 
           {superAdminTab === 'users' ? (
             <AdminUsersPanel
@@ -371,12 +334,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           )}
 
-          {/* AI Floating Bubble Preference Card (Strictly hidden if Super Admin has not configured API Key) */}
-          {aiStatus.configured && (
+          {/* AI Floating Bubble Preference Card (Controlled globally by Super Admin switch) */}
+          {aiStatus.bubbleEnabled && (
             <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
-                  <MessageSquare className="w-4 h-4 text-[#FCA5A5]" aria-hidden="true" />
+                <div className="w-10 h-10 rounded-full overflow-hidden shadow-[0_3px_10px_rgba(198,1,0,0.24)] ring-1 ring-[#E6E8EC] shrink-0">
+                  <BasketballAiMark />
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>

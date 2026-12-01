@@ -194,6 +194,7 @@ export interface MatchRoom {
 
 export interface AiPublicStatus {
   configured: boolean;
+  bubbleEnabled: boolean;
   userDisabled: boolean;
   model: string;
 }
@@ -242,6 +243,7 @@ export interface AiGovernanceConfig {
 
 export interface AiAdminConfigResponse {
   configured: boolean;
+  bubbleEnabled: boolean;
   apiKeyMask: string | null;
   baseUrl: string;
   model: string;

@@ -39,6 +39,7 @@ interface EncryptedSecret {
 interface AiStoreSchema {
   version: number;
   mockSeedVersion: number;
+  bubbleEnabled: boolean;
   encryptedApiKey: EncryptedSecret | null;
   apiKeyMask: string | null;
   baseUrl: string;
@@ -286,6 +287,7 @@ export class AiStore {
     return {
       version: AI_STORE_VERSION,
       mockSeedVersion: seedMockLogs ? MOCK_SEED_VERSION : 0,
+      bubbleEnabled: true,
       encryptedApiKey: null,
       apiKeyMask: null,
       baseUrl: ENV_DEFAULT_BASE_URL,
@@ -342,6 +344,8 @@ export class AiStore {
           version: AI_STORE_VERSION,
           mockSeedVersion:
             typeof parsed.mockSeedVersion === 'number' ? parsed.mockSeedVersion : 0,
+          bubbleEnabled:
+            typeof parsed.bubbleEnabled === 'boolean' ? parsed.bubbleEnabled : true,
           encryptedApiKey: parsed.encryptedApiKey ?? null,
           apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : null,
           baseUrl:
@@ -409,6 +413,7 @@ export class AiStore {
     );
     return {
       configured,
+      bubbleEnabled: this.state.bubbleEnabled,
       userDisabled,
       model: this.state.model || ENV_DEFAULT_MODEL,
     };
@@ -418,6 +423,7 @@ export class AiStore {
     const configured = this.isConfigured();
     return {
       configured,
+      bubbleEnabled: this.state.bubbleEnabled,
       apiKeyMask: configured ? this.state.apiKeyMask : null,
       baseUrl: this.state.baseUrl || ENV_DEFAULT_BASE_URL,
       model: this.state.model || ENV_DEFAULT_MODEL,
@@ -431,6 +437,7 @@ export class AiStore {
   }
 
   public updateAdminConfig(input: {
+    bubbleEnabled?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
     baseUrl?: string;
@@ -440,6 +447,9 @@ export class AiStore {
     inputPricePerMillionCny?: number;
     outputPricePerMillionCny?: number;
   }): { ok: true; config: AiAdminConfigResponse } | { ok: false; error: string } {
+    if (typeof input.bubbleEnabled === 'boolean') {
+      this.state.bubbleEnabled = input.bubbleEnabled;
+    }
     if (input.baseUrl !== undefined) {
       const check = validateAiBaseUrl(input.baseUrl);
       if (!check.ok) {
@@ -530,6 +540,10 @@ export class AiStore {
     user: PublicPlayer,
     nowMs: number = Date.now(),
   ): { ok: true } | { ok: false; status: number; error: string } {
+    if (!this.state.bubbleEnabled && user.role !== 'super_admin') {
+      return { ok: false, status: 403, error: '系统超管已暂时关闭全站 AI 助手入口' };
+    }
+
     if (!this.isConfigured()) {
       return { ok: false, status: 503, error: '系统超管尚未配置 AI 模型密钥，AI 助手暂未启用' };
     }

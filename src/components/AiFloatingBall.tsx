@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   clampVerticalRatio,
@@ -16,85 +16,92 @@ interface AiFloatingBallProps {
   onOpenChat: () => void;
 }
 
-const BasketballAiMark: React.FC = () => (
-  <svg
-    viewBox="0 0 38 38"
-    className="w-full h-full block"
-    fill="none"
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="yqhp-ball-grad" x1="4" y1="3" x2="34" y2="35" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#E11B1A" />
-        <stop offset="55%" stopColor="#C60100" />
-        <stop offset="100%" stopColor="#8F0000" />
-      </linearGradient>
-      <radialGradient id="yqhp-ball-sheen" cx="30%" cy="24%" r="60%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.28" />
-        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
-      </radialGradient>
-      <linearGradient id="yqhp-gold-arc" x1="8" y1="7" x2="31" y2="14" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#FDE68A" />
-        <stop offset="100%" stopColor="#F59E0B" />
-      </linearGradient>
-    </defs>
+export const BasketballAiMark: React.FC = () => {
+  const uid = useId().replace(/:/g, '');
+  const gradId = `yqhp-ball-grad-${uid}`;
+  const sheenId = `yqhp-ball-sheen-${uid}`;
+  const goldArcId = `yqhp-gold-arc-${uid}`;
 
-    {/* Base Hupu crimson basketball sphere */}
-    <circle cx="19" cy="19" r="18.25" fill="url(#yqhp-ball-grad)" />
-    <circle cx="19" cy="19" r="18.25" fill="url(#yqhp-ball-sheen)" />
-
-    {/* Etched basketball seam geometry */}
-    <path
-      d="M2.5 19C8.2 17.5 13.5 17.5 19 19C24.5 20.5 29.8 20.5 35.5 19"
-      stroke="rgba(255,255,255,0.22)"
-      strokeWidth="1.05"
-      strokeLinecap="round"
-    />
-    <path
-      d="M19 1.5C15.5 7.5 15.5 30.5 19 36.5"
-      stroke="rgba(255,255,255,0.18)"
-      strokeWidth="1.05"
-      strokeLinecap="round"
-    />
-    <path
-      d="M7.2 6.4C11.4 10.6 11.4 27.4 7.2 31.6"
-      stroke="rgba(255,255,255,0.18)"
-      strokeWidth="1.05"
-      strokeLinecap="round"
-    />
-    <path
-      d="M30.8 6.4C26.6 10.6 26.6 27.4 30.8 31.6"
-      stroke="rgba(255,255,255,0.18)"
-      strokeWidth="1.05"
-      strokeLinecap="round"
-    />
-
-    {/* Subtle championship gold top rim highlight */}
-    <path
-      d="M11 5.6A15.4 15.4 0 0 1 27 5.6"
-      stroke="url(#yqhp-gold-arc)"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      opacity="0.9"
-    />
-
-    {/* Crisp athletic AI monogram */}
-    <text
-      x="19"
-      y="23.4"
-      textAnchor="middle"
-      fill="#FFFFFF"
-      fontSize="13.5"
-      fontWeight="800"
-      letterSpacing="0.03em"
-      style={{
-        fontFamily: 'var(--font-display), "Barlow Condensed", sans-serif',
-      }}
+  return (
+    <svg
+      viewBox="0 0 38 38"
+      className="w-full h-full block"
+      fill="none"
+      aria-hidden="true"
     >
-      AI
-    </text>
-  </svg>
-);
+      <defs>
+        <linearGradient id={gradId} x1="4" y1="3" x2="34" y2="35" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#E11B1A" />
+          <stop offset="55%" stopColor="#C60100" />
+          <stop offset="100%" stopColor="#8F0000" />
+        </linearGradient>
+        <radialGradient id={sheenId} cx="30%" cy="24%" r="60%">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={goldArcId} x1="8" y1="7" x2="31" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="100%" stopColor="#F59E0B" />
+        </linearGradient>
+      </defs>
+
+      {/* Base Hupu crimson basketball sphere */}
+      <circle cx="19" cy="19" r="18.25" fill={`url(#${gradId})`} />
+      <circle cx="19" cy="19" r="18.25" fill={`url(#${sheenId})`} />
+
+      {/* Etched basketball seam geometry */}
+      <path
+        d="M2.5 19C8.2 17.5 13.5 17.5 19 19C24.5 20.5 29.8 20.5 35.5 19"
+        stroke="rgba(255,255,255,0.22)"
+        strokeWidth="1.05"
+        strokeLinecap="round"
+      />
+      <path
+        d="M19 1.5C15.5 7.5 15.5 30.5 19 36.5"
+        stroke="rgba(255,255,255,0.18)"
+        strokeWidth="1.05"
+        strokeLinecap="round"
+      />
+      <path
+        d="M7.2 6.4C11.4 10.6 11.4 27.4 7.2 31.6"
+        stroke="rgba(255,255,255,0.18)"
+        strokeWidth="1.05"
+        strokeLinecap="round"
+      />
+      <path
+        d="M30.8 6.4C26.6 10.6 26.6 27.4 30.8 31.6"
+        stroke="rgba(255,255,255,0.18)"
+        strokeWidth="1.05"
+        strokeLinecap="round"
+      />
+
+      {/* Subtle championship gold top rim highlight */}
+      <path
+        d="M11 5.6A15.4 15.4 0 0 1 27 5.6"
+        stroke={`url(#${goldArcId})`}
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        opacity="0.9"
+      />
+
+      {/* Crisp athletic AI monogram */}
+      <text
+        x="19"
+        y="23.4"
+        textAnchor="middle"
+        fill="#FFFFFF"
+        fontSize="13.5"
+        fontWeight="800"
+        letterSpacing="0.03em"
+        style={{
+          fontFamily: 'var(--font-display), "Barlow Condensed", sans-serif',
+        }}
+      >
+        AI
+      </text>
+    </svg>
+  );
+};
 
 export const AiFloatingBall: React.FC<AiFloatingBallProps> = ({
   prefs,

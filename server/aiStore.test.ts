@@ -29,15 +29,21 @@ const sampleSuperAdmin: PublicPlayer = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
-test('AiStore starts unconfigured, encrypts API key across reloads, and hides AI when cleared', () => {
+test('AiStore starts unconfigured, encrypts API key across reloads, and controls global bubbleEnabled independently', () => {
   const dir = createTempDir();
   try {
     const store1 = new AiStore({ dataDir: dir, seedMockLogs: false });
     assert.equal(store1.isConfigured(), false);
     assert.equal(store1.getPublicStatus(samplePlayer.id).configured, false);
+    assert.equal(store1.getPublicStatus(samplePlayer.id).bubbleEnabled, true);
     assert.equal(store1.checkUserCanChat(samplePlayer).ok, false);
 
-    // Save API key
+    // Super admin can toggle global bubble OFF even without an API key
+    const toggleOff = store1.updateAdminConfig({ bubbleEnabled: false });
+    assert.equal(toggleOff.ok, true);
+    assert.equal(store1.getPublicStatus(samplePlayer.id).bubbleEnabled, false);
+
+    // Save API key (does NOT override global bubbleEnabled)
     const saveRes = store1.updateAdminConfig({
       apiKey: 'sk-ws-H.SuperSecretKeyValue9999x1Dg',
       baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
@@ -46,23 +52,37 @@ test('AiStore starts unconfigured, encrypts API key across reloads, and hides AI
     assert.equal(saveRes.ok, true);
     if (!saveRes.ok) return;
     assert.equal(saveRes.config.configured, true);
+    assert.equal(saveRes.config.bubbleEnabled, false);
     assert.equal(saveRes.config.apiKeyMask, 'sk-ws-H****x1Dg');
+
+    // Regular user cannot chat while global bubble switch is OFF
+    const blockedByGlobal = store1.checkUserCanChat(samplePlayer);
+    assert.equal(blockedByGlobal.ok, false);
+    if (!blockedByGlobal.ok) assert.equal(blockedByGlobal.status, 403);
+
+    // Turn global bubble back ON
+    const toggleOn = store1.updateAdminConfig({ bubbleEnabled: true });
+    assert.equal(toggleOn.ok, true);
+    assert.equal(store1.getPublicStatus(samplePlayer.id).bubbleEnabled, true);
+    assert.equal(store1.checkUserCanChat(samplePlayer).ok, true);
 
     // Disk file must NOT contain plaintext API key
     const rawJson = fs.readFileSync(path.join(dir, 'ai-store.json'), 'utf8');
     assert.equal(rawJson.includes('SuperSecretKeyValue9999'), false);
 
-    // Reload from disk and verify decryption works
+    // Reload from disk and verify decryption & bubbleEnabled persist
     const store2 = new AiStore({ dataDir: dir, seedMockLogs: false });
     assert.equal(store2.isConfigured(), true);
+    assert.equal(store2.getPublicStatus(samplePlayer.id).bubbleEnabled, true);
     const creds = store2.getRuntimeCredentials();
     assert.equal(creds?.apiKey, 'sk-ws-H.SuperSecretKeyValue9999x1Dg');
 
-    // Clearing key disables AI for everyone immediately
+    // Clearing key does NOT hide global bubbleEnabled switch
     const clearRes = store2.updateAdminConfig({ clearApiKey: true });
     assert.equal(clearRes.ok, true);
     assert.equal(store2.isConfigured(), false);
     assert.equal(store2.getPublicStatus(samplePlayer.id).configured, false);
+    assert.equal(store2.getPublicStatus(samplePlayer.id).bubbleEnabled, true);
     assert.equal(store2.checkUserCanChat(samplePlayer).ok, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

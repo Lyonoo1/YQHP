@@ -24,6 +24,7 @@ type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
 const DEFAULT_AI_STATUS: AiPublicStatus = {
   configured: false,
+  bubbleEnabled: false,
   userDisabled: false,
   model: 'qwen3.7-flash',
 };
@@ -224,10 +225,10 @@ export default function App() {
   }, [currentUserId]);
 
   useEffect(() => {
-    if (!aiStatus.configured && aiChatOpen) {
+    if (!aiStatus.bubbleEnabled && aiChatOpen) {
       setAiChatOpen(false);
     }
-  }, [aiChatOpen, aiStatus.configured]);
+  }, [aiChatOpen, aiStatus.bubbleEnabled]);
 
   const updateAiPrefs = useCallback(
     (updater: (prev: AiUserPreferences) => AiUserPreferences) => {
@@ -518,8 +519,12 @@ export default function App() {
           onSuccess={handleAuthSuccess}
         />
 
-        {/* Compact Edge-Dockable AI Floating Ball (Strictly Logged-In + Configured + User Enabled) */}
-        {data?.currentUser && aiStatus.configured && aiPrefs.visible && (
+        {/* Compact Edge-Dockable AI Floating Ball (Controlled globally by Super Admin + Player Preference) */}
+        {data?.currentUser &&
+          aiStatus.bubbleEnabled &&
+          (data.currentUser.role === 'super_admin' ||
+            data.currentUser.hiddenFromRoster ||
+            aiPrefs.visible) && (
           <AiFloatingBall
             prefs={aiPrefs}
             containerRef={shellRef}
@@ -529,7 +534,7 @@ export default function App() {
         )}
 
         {/* AI Basketball Scout Chat Drawer */}
-        {data?.currentUser && aiStatus.configured && (
+        {data?.currentUser && aiStatus.bubbleEnabled && (
           <AiChatSheet
             open={aiChatOpen}
             currentUser={data.currentUser}

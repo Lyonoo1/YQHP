@@ -346,6 +346,7 @@ export const api = {
   },
 
   adminUpdateAiConfig(payload: {
+    bubbleEnabled?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
     baseUrl?: string;
