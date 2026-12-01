@@ -492,6 +492,23 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
+  router.delete(
+    '/api/rooms/:roomId/members/:userId',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.kickRoomMember(
+        req.user!,
+        String(req.params.roomId),
+        String(req.params.userId),
+      );
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
   router.patch('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const { title, courtNote, scheduledAt, mode, benchLimit } = req.body ?? {};
     const result = store.updateRoom(req.user!, String(req.params.roomId), {

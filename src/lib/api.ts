@@ -205,6 +205,15 @@ export const api = {
     });
   },
 
+  kickRoomMember(roomId: string, targetUserId: string): Promise<BootstrapResponse> {
+    return request(
+      `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(targetUserId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  },
+
   updateRoom(
     roomId: string,
     payload: {

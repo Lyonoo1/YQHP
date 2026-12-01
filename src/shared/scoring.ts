@@ -896,6 +896,22 @@ export function canManageRoom(
   return room.creatorId === actor.id || isAdminRole(actor.role);
 }
 
+export function canKickRoomMember(
+  actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
+  room: Pick<
+    MatchRoom,
+    'creatorId' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'bench'
+  >,
+  targetUserId: string,
+  now: Date = new Date(),
+): boolean {
+  if (!actor || !targetUserId) return false;
+  if (!canManageRoom(actor, room)) return false;
+  if (actor.id === targetUserId) return false;
+  if (isRoomStarted(room, now)) return false;
+  return getMemberRoomTeam(room as MatchRoom, targetUserId) !== null;
+}
+
 export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>): number {
   const scheduled = room.scheduledAt ? Date.parse(room.scheduledAt) : Number.NaN;
   if (Number.isFinite(scheduled)) {

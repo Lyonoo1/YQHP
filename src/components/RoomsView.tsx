@@ -7,6 +7,7 @@ import {
   LogOut,
   Play,
   UserPlus,
+  UserMinus,
   Check,
   Mail,
   Clock,
@@ -21,6 +22,7 @@ import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
   buildRoomInviteLink,
+  canKickRoomMember,
   canManageRoom,
   formatRoomInviteShareText,
   formatRoomScheduleLabel,
@@ -37,6 +39,7 @@ import type {
   RoomCourtType,
   RoomInviteRecord,
   RoomMode,
+  RoomSlotMember,
   RoomTeamSlot,
 } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -120,6 +123,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     roomId: string;
     team: RoomTeamSlot;
   } | null>(null);
+  const [kickTarget, setKickTarget] = useState<{
+    roomId: string;
+    roomTitle: string;
+    member: RoomSlotMember;
+    teamLabel: string;
+    wasHost: boolean;
+    remainingAfterKick: number;
+  } | null>(null);
+  const [kicking, setKicking] = useState(false);
 
   const liveEditingRoom = useMemo(() => {
     if (!editingRoom) return null;
@@ -375,6 +387,52 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '退出失败');
     } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const openKickConfirm = (room: MatchRoom, member: RoomSlotMember, teamLabel: string) => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const totalSeated =
+      room.redTeam.filter(Boolean).length +
+      room.blueTeam.filter(Boolean).length +
+      room.bench.length;
+    setKickTarget({
+      roomId: room.id,
+      roomTitle: room.title,
+      member,
+      teamLabel,
+      wasHost: member.userId === room.creatorId,
+      remainingAfterKick: Math.max(0, totalSeated - 1),
+    });
+  };
+
+  const handleConfirmKick = async () => {
+    if (!currentUser || !kickTarget) return;
+    const target = kickTarget;
+    setKicking(true);
+    setBusyRoomId(target.roomId);
+    try {
+      const next = await api.kickRoomMember(target.roomId, target.member.userId);
+      onDataUpdate(next);
+      setKickTarget(null);
+      const updatedRoom = next.rooms.find((r) => r.id === target.roomId);
+      if (!updatedRoom) {
+        onToast(`已将 ${target.member.nickname} 移出，房间已自动解散`);
+      } else if (target.wasHost && updatedRoom.creatorId !== target.member.userId) {
+        onToast(
+          `已将 ${target.member.nickname} 移出房间，房主已移交给 ${updatedRoom.creatorNickname}`,
+        );
+      } else {
+        onToast(`已将 ${target.member.nickname} 移出房间`);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '移出失败');
+    } finally {
+      setKicking(false);
       setBusyRoomId(null);
     }
   };
@@ -704,10 +762,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             const isMe = member?.userId === currentUser?.id;
                             const isRoomHost = member?.userId === room.creatorId;
                             if (member) {
+                              const canKick = canKickRoomMember(
+                                currentUser,
+                                room,
+                                member.userId,
+                                now,
+                              );
                               return (
                                 <div
                                   key={`red-${slotIdx}`}
-                                  className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
+                                  className={`min-h-[46px] ${
+                                    canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                                  } py-1.5 rounded-xl bg-white border flex items-center ${
                                     isMe ? 'border-[#C60100]' : 'border-[#E6E8EC]'
                                   }`}
                                 >
@@ -725,21 +791,35 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     />
                                   </button>
                                   <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1 min-w-0">
-                                      <p className="text-xs font-semibold text-[#141518] truncate">
-                                        {member.nickname}
+                                    <p className="text-xs font-semibold text-[#141518] truncate">
+                                      {member.nickname}
+                                    </p>
+                                    <div className="flex items-center gap-1 mt-0.5">
+                                      <p className="text-[10px] text-[#9CA3AF] leading-none">
+                                        {isMe ? '我' : `${slotIdx + 1}号位`}
                                       </p>
                                       {isRoomHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
                                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                           房主
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] text-[#9CA3AF]">
-                                      {isMe ? '我' : `${slotIdx + 1}号位`}
-                                    </p>
                                   </div>
+                                  {canKick && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        openKickConfirm(room, member, `红队 ${slotIdx + 1}号位`)
+                                      }
+                                      aria-label={`移出 ${member.nickname}`}
+                                      title={`将 ${member.nickname} 移出房间`}
+                                      className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                    >
+                                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </div>
                               );
                             }
@@ -793,10 +873,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             const isMe = member?.userId === currentUser?.id;
                             const isRoomHost = member?.userId === room.creatorId;
                             if (member) {
+                              const canKick = canKickRoomMember(
+                                currentUser,
+                                room,
+                                member.userId,
+                                now,
+                              );
                               return (
                                 <div
                                   key={`blue-${slotIdx}`}
-                                  className={`min-h-[46px] px-2.5 py-1.5 rounded-xl bg-white border flex items-center gap-2 ${
+                                  className={`min-h-[46px] ${
+                                    canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                                  } py-1.5 rounded-xl bg-white border flex items-center ${
                                     isMe ? 'border-[#1D4ED8]' : 'border-[#E6E8EC]'
                                   }`}
                                 >
@@ -814,21 +902,35 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     />
                                   </button>
                                   <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1 min-w-0">
-                                      <p className="text-xs font-semibold text-[#141518] truncate">
-                                        {member.nickname}
+                                    <p className="text-xs font-semibold text-[#141518] truncate">
+                                      {member.nickname}
+                                    </p>
+                                    <div className="flex items-center gap-1 mt-0.5">
+                                      <p className="text-[10px] text-[#9CA3AF] leading-none">
+                                        {isMe ? '我' : `${slotIdx + 1}号位`}
                                       </p>
                                       {isRoomHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
                                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                           房主
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] text-[#9CA3AF]">
-                                      {isMe ? '我' : `${slotIdx + 1}号位`}
-                                    </p>
                                   </div>
+                                  {canKick && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        openKickConfirm(room, member, `蓝队 ${slotIdx + 1}号位`)
+                                      }
+                                      aria-label={`移出 ${member.nickname}`}
+                                      title={`将 ${member.nickname} 移出房间`}
+                                      className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                    >
+                                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </div>
                               );
                             }
@@ -900,10 +1002,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             <div className="grid grid-cols-2 gap-1.5">
                               {room.bench.map((sub) => {
                                 const isSubHost = sub.userId === room.creatorId;
+                                const canKickSub = canKickRoomMember(
+                                  currentUser,
+                                  room,
+                                  sub.userId,
+                                  now,
+                                );
                                 return (
                                   <div
                                     key={sub.userId}
-                                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                    className={`${
+                                      canKickSub ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                                    } py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center`}
                                   >
                                     <button
                                       type="button"
@@ -918,17 +1028,29 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         size="sm"
                                       />
                                     </button>
-                                    <div className="flex items-center gap-1 min-w-0 flex-1">
-                                      <span className="text-xs font-medium text-[#141518] truncate">
+                                    <div className="min-w-0 flex-1">
+                                      <span className="block text-xs font-medium text-[#141518] truncate">
                                         {sub.nickname}
                                       </span>
                                       {isSubHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                        <span className="mt-0.5 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
                                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                           房主
                                         </span>
                                       )}
                                     </div>
+                                    {canKickSub && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => openKickConfirm(room, sub, '替补席')}
+                                        aria-label={`移出 ${sub.nickname}`}
+                                        title={`将 ${sub.nickname} 移出房间`}
+                                        className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                      >
+                                        <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -1801,6 +1923,92 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         onDataUpdate={onDataUpdate}
         onToast={onToast}
       />
+
+      {/* Kick Member Confirmation Bottom Sheet */}
+      {kickTarget && (
+        <BottomSheetModal
+          ariaLabel="移出房间成员"
+          onClose={() => {
+            if (!kicking) setKickTarget(null);
+          }}
+          panelClassName="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl flex flex-col overflow-hidden"
+        >
+          <div
+            data-sheet-drag-zone="true"
+            className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          >
+            <h2 className="text-base font-bold text-[#141518]">移出房间成员</h2>
+            <button
+              type="button"
+              disabled={kicking}
+              onClick={() => setKickTarget(null)}
+              aria-label="关闭移出确认弹窗"
+              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] disabled:opacity-45"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3">
+            <PlayerAvatar
+              nickname={kickTarget.member.nickname}
+              jerseyNumber={kickTarget.member.jerseyNumber}
+              avatarBg={kickTarget.member.avatarBg}
+              size="md"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <p className="text-sm font-bold text-[#141518] truncate">
+                  {kickTarget.member.nickname}
+                </p>
+                {kickTarget.wasHost && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                    <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                    房主
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#6B7280] mt-0.5 truncate">
+                {kickTarget.roomTitle} · {kickTarget.teamLabel}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-xs text-[#4B5563] mt-3 leading-relaxed">
+            确认将 <span className="font-semibold text-[#141518]">{kickTarget.member.nickname}</span>{' '}
+            移出当前房间吗？移出后该位置将重新开放报名。
+          </p>
+
+          {kickTarget.remainingAfterKick === 0 ? (
+            <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2 mt-2.5">
+              该球手是房间内最后一位成员，移出后房间将自动解散。
+            </p>
+          ) : kickTarget.wasHost ? (
+            <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2 mt-2.5">
+              该球手是当前房主，移出后房主将自动顺延给最早入房的剩余成员。
+            </p>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-2.5 mt-4">
+            <button
+              type="button"
+              disabled={kicking}
+              onClick={() => setKickTarget(null)}
+              className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white hover:bg-[#F3F4F6] text-sm font-semibold text-[#374151] transition-colors disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={kicking}
+              onClick={handleConfirmKick}
+              className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] text-sm font-semibold text-white transition-colors disabled:opacity-50"
+            >
+              {kicking ? '移出中...' : '确认移出'}
+            </button>
+          </div>
+        </BottomSheetModal>
+      )}
     </div>
   );
 };

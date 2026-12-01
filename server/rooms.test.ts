@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ParkHupuStore } from './store';
+import { canKickRoomMember } from '../src/shared/scoring';
 
 function createTempStore(): { store: ParkHupuStore; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-rooms-test-'));
@@ -200,6 +201,134 @@ test('room lifecycle enforces host/admin pre-start edit, post-start lockout, hos
       const found = pubAct.activity.joinedRooms.find((r) => r.roomId === created2.room.id);
       assert.equal(found?.status, 'ended');
     }
+  } finally {
+    cleanup();
+  }
+});
+
+test('room kick permissions allow host and admins to remove seated members, transfer host, dissolve empty rooms, and block unauthorized or post-start kicks', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const hostReg = store.register({ nickname: '约球房主', account: 'KHOST', password: 'password123' });
+    const adminReg = store.register({ nickname: '协管球手', account: 'KADM', password: 'password123' });
+    const p1Reg = store.register({ nickname: '红队射手', account: 'KPLR1', password: 'password123' });
+    const p2Reg = store.register({ nickname: '蓝队控卫', account: 'KPLR2', password: 'password123' });
+    const p3Reg = store.register({ nickname: '替补大前', account: 'KPLR3', password: 'password123' });
+    assert.equal(hostReg.ok && adminReg.ok && p1Reg.ok && p2Reg.ok && p3Reg.ok, true);
+    if (!hostReg.ok || !adminReg.ok || !p1Reg.ok || !p2Reg.ok || !p3Reg.ok) return;
+
+    const promoted = store.adminUpdateUser(superLogin.user, adminReg.user.id, { role: 'admin' });
+    assert.equal(promoted.ok, true);
+    if (!promoted.ok) return;
+    const delegatedAdmin = promoted.user;
+
+    const futureIso = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const created = store.createRoom(hostReg.user, {
+      title: '踢人权限测试局',
+      courtNote: '东区2号场',
+      mode: 'full_5v5',
+      benchLimit: 2,
+      scheduledAt: futureIso,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    // Seat players across redTeam, blueTeam, and bench
+    assert.equal(store.joinRoom(p1Reg.user, roomId, 'red', 1).ok, true);
+    assert.equal(store.joinRoom(p2Reg.user, roomId, 'blue', 0).ok, true);
+    assert.equal(store.joinRoom(p3Reg.user, roomId, 'bench').ok, true);
+    assert.equal(store.joinRoom(delegatedAdmin, roomId, 'blue', 1).ok, true);
+
+    const currentRoom = store.getBootstrap(hostReg.user).rooms.find((r) => r.id === roomId)!;
+
+    // Pure helper checks
+    assert.equal(canKickRoomMember(hostReg.user, currentRoom, p1Reg.user.id), true);
+    assert.equal(canKickRoomMember(hostReg.user, currentRoom, hostReg.user.id), false);
+    assert.equal(canKickRoomMember(p1Reg.user, currentRoom, p2Reg.user.id), false);
+    assert.equal(canKickRoomMember(delegatedAdmin, currentRoom, hostReg.user.id), true);
+    assert.equal(canKickRoomMember(superLogin.user, currentRoom, p3Reg.user.id), true);
+
+    // 1. Regular non-host player cannot kick anyone -> 403
+    const denied = store.kickRoomMember(p1Reg.user, roomId, p2Reg.user.id);
+    assert.equal(denied.ok, false);
+    if (!denied.ok) assert.equal(denied.status, 403);
+
+    // 2. Host cannot kick themselves -> 400
+    const selfKick = store.kickRoomMember(hostReg.user, roomId, hostReg.user.id);
+    assert.equal(selfKick.ok, false);
+    if (!selfKick.ok) assert.equal(selfKick.status, 400);
+
+    // 3. Unknown room -> 404; non-member target -> 400
+    const missingRoom = store.kickRoomMember(hostReg.user, 'room_not_found', p1Reg.user.id);
+    assert.equal(missingRoom.ok, false);
+    if (!missingRoom.ok) assert.equal(missingRoom.status, 404);
+
+    const nonMember = store.kickRoomMember(hostReg.user, roomId, superLogin.user.id);
+    assert.equal(nonMember.ok, false);
+    if (!nonMember.ok) assert.equal(nonMember.status, 400);
+
+    // 4. Host can kick members from red team, blue team (including a seated player-admin), and bench
+    const kickBench = store.kickRoomMember(hostReg.user, roomId, p3Reg.user.id);
+    assert.equal(kickBench.ok, true);
+    if (kickBench.ok) {
+      assert.equal(kickBench.dissolved, false);
+      assert.equal(kickBench.room?.bench.length, 0);
+    }
+
+    const kickAdminFromBlue = store.kickRoomMember(hostReg.user, roomId, delegatedAdmin.id);
+    assert.equal(kickAdminFromBlue.ok, true);
+    if (kickAdminFromBlue.ok) {
+      assert.equal(kickAdminFromBlue.room?.blueTeam[1], null);
+    }
+
+    // 5. Delegated admin can kick the room host -> host automatically transfers to earliest remaining member (p1)
+    const adminKicksHost = store.kickRoomMember(delegatedAdmin, roomId, hostReg.user.id);
+    assert.equal(adminKicksHost.ok, true);
+    if (adminKicksHost.ok) {
+      assert.equal(adminKicksHost.dissolved, false);
+      assert.equal(adminKicksHost.newCreator?.userId, p1Reg.user.id);
+      assert.equal(adminKicksHost.room?.creatorId, p1Reg.user.id);
+      assert.equal(adminKicksHost.room?.redTeam[0], null);
+    }
+
+    // 6. Super admin can kick remaining members; kicking the last member dissolves the room
+    const superKickP2 = store.kickRoomMember(superLogin.user, roomId, p2Reg.user.id);
+    assert.equal(superKickP2.ok, true);
+    if (superKickP2.ok) assert.equal(superKickP2.dissolved, false);
+
+    const superKickLast = store.kickRoomMember(superLogin.user, roomId, p1Reg.user.id);
+    assert.equal(superKickLast.ok, true);
+    if (superKickLast.ok) assert.equal(superKickLast.dissolved, true);
+    assert.equal(
+      store.getBootstrap(superLogin.user).rooms.some((r) => r.id === roomId),
+      false,
+    );
+
+    // 7. Once room has started, kicking is blocked for both host and admins
+    const startedRoomRes = store.createRoom(hostReg.user, {
+      title: '已开打不可踢人局',
+      courtNote: '西区1号场',
+      mode: 'half_2v2',
+      scheduledAt: futureIso,
+    });
+    assert.equal(startedRoomRes.ok, true);
+    if (!startedRoomRes.ok) return;
+    assert.equal(store.joinRoom(p1Reg.user, startedRoomRes.room.id, 'blue', 0).ok, true);
+    assert.equal(store.updateRoomStatus(hostReg.user, startedRoomRes.room.id, 'playing').ok, true);
+
+    const hostKickStarted = store.kickRoomMember(hostReg.user, startedRoomRes.room.id, p1Reg.user.id);
+    assert.equal(hostKickStarted.ok, false);
+    const superKickStarted = store.kickRoomMember(
+      superLogin.user,
+      startedRoomRes.room.id,
+      p1Reg.user.id,
+    );
+    assert.equal(superKickStarted.ok, false);
   } finally {
     cleanup();
   }

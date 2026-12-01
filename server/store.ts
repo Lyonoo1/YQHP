@@ -21,6 +21,7 @@ import {
   createEmptyRoomSlots,
   formatJerseyNumber,
   getDefaultRoomScheduledAt,
+  getMemberRoomTeam,
   getMsUntilShanghaiMondayMidnight,
   getShanghaiDateKey,
   isAdminRole,
@@ -1957,6 +1958,74 @@ export class ParkHupuStore {
       ok: true,
       dissolved: false,
       room: result.room,
+      newCreator: result.newCreator,
+    };
+  }
+
+  public kickRoomMember(
+    actor: PublicPlayer,
+    roomId: string,
+    targetUserId: string,
+  ):
+    | {
+        ok: true;
+        dissolved: boolean;
+        room?: MatchRoom;
+        kickedMember: { userId: string; nickname: string };
+        newCreator?: { userId: string; nickname: string };
+      }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const cleanTargetId = targetUserId.trim();
+    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    const room = this.db.rooms[idx];
+    if (!canManageRoom(actor, room)) {
+      return { ok: false, error: '仅房主或管理员可移出房间成员', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error: '房间已开打，暂不支持移出成员，如需取消请联系房主或管理员删除',
+        status: 400,
+      };
+    }
+    if (!cleanTargetId || cleanTargetId === actor.id) {
+      return { ok: false, error: '不能移出自己，请使用退出房间', status: 400 };
+    }
+    if (getMemberRoomTeam(room, cleanTargetId) === null) {
+      return { ok: false, error: '该球手不在当前房间中', status: 400 };
+    }
+
+    const targetSlot =
+      room.redTeam.find((s) => s?.userId === cleanTargetId) ??
+      room.blueTeam.find((s) => s?.userId === cleanTargetId) ??
+      room.bench.find((b) => b.userId === cleanTargetId);
+    const kickedMember = {
+      userId: cleanTargetId,
+      nickname: targetSlot?.nickname ?? '球手',
+    };
+
+    const result = leaveRoomWithHostTransfer(room, cleanTargetId);
+    if (result.dissolved || !result.room) {
+      this.db.rooms.splice(idx, 1);
+      this.saveToDisk();
+      return { ok: true, dissolved: true, kickedMember };
+    }
+
+    const cleanedRoom: MatchRoom = {
+      ...result.room,
+      invites: (result.room.invites ?? []).filter((inv) => inv.inviteeId !== cleanTargetId),
+    };
+    this.db.rooms[idx] = cleanedRoom;
+    this.saveToDisk();
+    return {
+      ok: true,
+      dissolved: false,
+      room: cleanedRoom,
+      kickedMember,
       newCreator: result.newCreator,
     };
   }
