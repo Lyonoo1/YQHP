@@ -192,6 +192,161 @@ export interface MatchRoom {
   createdAt: string;
 }
 
+export interface AiPublicStatus {
+  configured: boolean;
+  userDisabled: boolean;
+  model: string;
+}
+
+export interface AiChatMessagePayload {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export type AiUsagePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type AiCallStatus = 'completed' | 'aborted' | 'error';
+export type AiUsageSource = 'exact' | 'estimated';
+
+export interface AiUsageLogRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  role: UserRole;
+  model: string;
+  enableThinking: boolean;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  usageSource: AiUsageSource;
+  ttftMs: number;
+  durationMs: number;
+  status: AiCallStatus;
+  errorMessage?: string;
+  presetTag?: string;
+  estimatedCostCny: number;
+  isMock?: boolean;
+  createdAt: string;
+}
+
+export interface AiGovernanceConfig {
+  dailyRequestLimitPerUser: number;
+  dailyTokenLimitPerUser: number;
+  inputPricePerMillionCny: number;
+  outputPricePerMillionCny: number;
+  disabledUserIds: string[];
+}
+
+export interface AiAdminConfigResponse {
+  configured: boolean;
+  apiKeyMask: string | null;
+  baseUrl: string;
+  model: string;
+  updatedAt: string | null;
+  mockLogCount: number;
+  governance: AiGovernanceConfig;
+}
+
+export interface AiUsageSummary {
+  totalCalls: number;
+  completedCalls: number;
+  abortedCalls: number;
+  errorCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  estimatedCostCny: number;
+  activeUsers: number;
+  thinkingCalls: number;
+  avgDurationMs: number;
+  avgTtftMs: number;
+}
+
+export interface AiUsageTrendPoint {
+  bucketKey: string;
+  label: string;
+  shortLabel: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostCny: number;
+}
+
+export interface AiUserUsageRankItem {
+  userId: string;
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  role: UserRole;
+  disabled: boolean;
+  calls: number;
+  completedCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  thinkingCalls: number;
+  estimatedCostCny: number;
+  avgDurationMs: number;
+  lastUsedAt: string;
+}
+
+export interface AiTopPromptStat {
+  tag: string;
+  calls: number;
+  totalTokens: number;
+}
+
+export interface AiAnalyticsResponse {
+  period: AiUsagePeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  summary: AiUsageSummary;
+  trend: AiUsageTrendPoint[];
+  users: AiUserUsageRankItem[];
+  topPrompts: AiTopPromptStat[];
+  mockLogCount: number;
+}
+
+export interface AiUserPeriodStat {
+  period: AiUsagePeriod;
+  periodLabel: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostCny: number;
+}
+
+export interface AiUserDetailResponse {
+  user: {
+    userId: string;
+    nickname: string;
+    account: string;
+    jerseyNumber: string;
+    avatarBg?: string;
+    role: UserRole;
+    disabled: boolean;
+  };
+  allTime: AiUsageSummary;
+  periods: Record<AiUsagePeriod, AiUserPeriodStat>;
+  recentLogs: AiUsageLogRecord[];
+}
+
+export interface AiLogsResponse {
+  total: number;
+  page: number;
+  pageSize: number;
+  logs: AiUsageLogRecord[];
+}
+
 export interface BootstrapResponse {
   currentDate: string;
   msUntilReset: number;
@@ -201,4 +356,6 @@ export interface BootstrapResponse {
   commentsByPlayer: Record<string, CommentRecord[]>;
   rooms: MatchRoom[];
   roomHistory: MatchRoom[];
+  aiStatus: AiPublicStatus;
 }
+

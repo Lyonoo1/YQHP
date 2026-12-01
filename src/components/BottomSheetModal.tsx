@@ -41,7 +41,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   onClose,
   children,
   zIndexClass = 'z-50',
-  panelClassName = 'w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-6 shadow-2xl flex flex-col',
+  panelClassName = 'w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-6 shadow-2xl flex flex-col overflow-hidden',
   showHandle = true,
   dismissDisabled = false,
 }) => {

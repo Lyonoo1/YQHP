@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
+import OpenAI from 'openai';
 import {
   LoginRateLimiter,
   buildClearSessionCookieHeader,
@@ -9,9 +10,14 @@ import {
   isSameOriginOrCustomHeader,
   parseCookieValue,
 } from './server/session';
+import { buildParkScoutSystemPrompt } from './server/aiContext';
+import { aiStore } from './server/aiStore';
 import { store } from './server/store';
+import { estimateTokenCount } from './src/shared/aiAnalytics';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import type {
+  AiCallStatus,
+  AiUsagePeriod,
   PublicPlayer,
   RoomMode,
   RoomStatus,
@@ -104,6 +110,37 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
     return;
   }
   next();
+}
+
+function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.user || req.user.role !== 'super_admin') {
+    res.status(403).json({ error: '仅系统超级管理员可执行此操作' });
+    return;
+  }
+  next();
+}
+
+function sanitizeAiErrorMessage(err: unknown): string {
+  const status =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+  const raw = err instanceof Error ? err.message : String(err ?? '模型服务调用异常');
+  // Never echo potential bearer/API keys back to clients
+  const redacted = raw.replace(/sk-[A-Za-z0-9._-]+/gi, 'sk-****');
+  if (status === 401 || status === 403 || /401|403|unauthorized|invalid.*api.?key|authentication|incorrect api key/i.test(redacted)) {
+    return '模型 API Key 无效或无权访问该模型，请联系超管在「AI 中心与监控」核对密钥';
+  }
+  if (status === 404 || /404|model.*not found|not_found/i.test(redacted)) {
+    return '模型名称或接口地址不存在，请联系超管核对 Base URL 与模型名称';
+  }
+  if (status === 429 || /429|rate.?limit|quota|insufficient_quota|arrearage/i.test(redacted)) {
+    return '模型接口调用频次或账户额度受限，请稍后再试';
+  }
+  if (/timeout|timed out|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|Connection error/i.test(redacted)) {
+    return '连接模型接口超时或网络不可达，请检查接口地址配置';
+  }
+  return redacted.slice(0, 140) || '模型服务暂时不可用，请稍后重试';
 }
 
 function normalizeBasePath(raw?: string): string {
@@ -551,6 +588,427 @@ async function startServer() {
         return;
       }
       res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  // =====================================================================
+  // AI Basketball Scout Streaming Chat (Logged-in Users Only + Key Gated)
+  // =====================================================================
+  router.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const gate = aiStore.checkUserCanChat(user);
+    if (!gate.ok) {
+      res.status(gate.status).json({ error: gate.error });
+      return;
+    }
+
+    const creds = aiStore.getRuntimeCredentials();
+    if (!creds) {
+      res.status(503).json({ error: '系统超管尚未配置 AI 模型密钥，AI 助手暂未启用' });
+      return;
+    }
+
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const enableThinking = req.body?.enableThinking !== false;
+    const presetTag =
+      typeof req.body?.presetTag === 'string' ? req.body.presetTag.trim().slice(0, 24) : undefined;
+
+    const cleanMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const item of rawMessages.slice(-16)) {
+      if (!item || (item.role !== 'user' && item.role !== 'assistant')) continue;
+      const content = typeof item.content === 'string' ? item.content.trim() : '';
+      if (!content) continue;
+      cleanMessages.push({
+        role: item.role,
+        content: content.slice(0, item.role === 'user' ? 1200 : 3000),
+      });
+    }
+
+    if (cleanMessages.length === 0 || cleanMessages[cleanMessages.length - 1].role !== 'user') {
+      res.status(400).json({ error: '请输入要咨询的问题' });
+      return;
+    }
+
+    const bootstrapSnapshot = store.getBootstrap(user);
+    const systemPrompt = buildParkScoutSystemPrompt(bootstrapSnapshot, user);
+
+    const requestMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
+      ...cleanMessages,
+    ];
+
+    const estimatedPromptTokens = requestMessages.reduce(
+      (sum, m) => sum + estimateTokenCount(m.content) + 4,
+      0,
+    );
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (event: string, payload: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const abortController = new AbortController();
+    let clientClosed = false;
+    // IMPORTANT: In Node.js 16+, req 'close' fires immediately once express.json() finishes
+    // consuming the POST body. Watch res 'close' (while !res.writableEnded) & req 'aborted'
+    // to detect real client disconnects mid-SSE stream.
+    const handleClientDisconnect = () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
+    };
+    req.on('aborted', handleClientDisconnect);
+    res.on('close', handleClientDisconnect);
+
+    aiStore.beginStream(user.id);
+    const startedAtMs = Date.now();
+    let ttftMs = 0;
+    let reasoningAcc = '';
+    let contentAcc = '';
+    let exactPromptTokens: number | null = null;
+    let exactCompletionTokens: number | null = null;
+    let exactReasoningTokens: number | null = null;
+    let exactTotalTokens: number | null = null;
+    let callStatus: AiCallStatus = 'completed';
+    let callError: string | undefined;
+
+    try {
+      const openai = new OpenAI({
+        apiKey: creds.apiKey,
+        baseURL: creds.baseUrl,
+        timeout: 90_000,
+        maxRetries: 0,
+      });
+
+      writeEvent('meta', { model: creds.model, enableThinking });
+
+      const baseParams: Record<string, unknown> = {
+        model: creds.model,
+        messages: requestMessages,
+        stream: true,
+        stream_options: { include_usage: true },
+        enable_thinking: enableThinking,
+      };
+
+      type AiStreamChunk = {
+        choices?: Array<{
+          delta?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+          };
+        }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+          completion_tokens_details?: { reasoning_tokens?: number };
+        } | null;
+      };
+
+      let stream: AsyncIterable<AiStreamChunk>;
+      try {
+        stream = (await openai.chat.completions.create(
+          baseParams as unknown as Parameters<typeof openai.chat.completions.create>[0],
+          { signal: abortController.signal },
+        )) as unknown as AsyncIterable<AiStreamChunk>;
+      } catch (firstErr) {
+        const status =
+          firstErr && typeof firstErr === 'object' && 'status' in firstErr
+            ? (firstErr as { status?: unknown }).status
+            : undefined;
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr ?? '');
+        // Some OpenAI-compatible gateways reject stream_options; retry cleanly without it
+        if (status === 400 && /stream_options|include_usage/i.test(msg) && !clientClosed) {
+          const fallbackParams = { ...baseParams };
+          delete fallbackParams.stream_options;
+          stream = (await openai.chat.completions.create(
+            fallbackParams as unknown as Parameters<typeof openai.chat.completions.create>[0],
+            { signal: abortController.signal },
+          )) as unknown as AsyncIterable<AiStreamChunk>;
+        } else {
+          throw firstErr;
+        }
+      }
+
+      for await (const chunk of stream) {
+        if (clientClosed || abortController.signal.aborted) {
+          callStatus = 'aborted';
+          break;
+        }
+
+        if (chunk.usage) {
+          if (typeof chunk.usage.prompt_tokens === 'number') {
+            exactPromptTokens = chunk.usage.prompt_tokens;
+          }
+          if (typeof chunk.usage.completion_tokens === 'number') {
+            exactCompletionTokens = chunk.usage.completion_tokens;
+          }
+          if (typeof chunk.usage.total_tokens === 'number') {
+            exactTotalTokens = chunk.usage.total_tokens;
+          }
+          if (typeof chunk.usage.completion_tokens_details?.reasoning_tokens === 'number') {
+            exactReasoningTokens = chunk.usage.completion_tokens_details.reasoning_tokens;
+          }
+        }
+
+        const delta = chunk.choices?.[0]?.delta;
+        if (!delta) continue;
+
+        const reasoningPiece =
+          typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0
+            ? delta.reasoning_content
+            : typeof delta.reasoning === 'string' && delta.reasoning.length > 0
+              ? delta.reasoning
+              : '';
+        if (reasoningPiece) {
+          if (ttftMs === 0) ttftMs = Date.now() - startedAtMs;
+          reasoningAcc += reasoningPiece;
+          writeEvent('thinking', { text: reasoningPiece });
+        }
+
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          if (ttftMs === 0) ttftMs = Date.now() - startedAtMs;
+          contentAcc += delta.content;
+          writeEvent('content', { text: delta.content });
+        }
+      }
+
+      if (!clientClosed) {
+        if (callStatus === 'completed' && !contentAcc.trim() && !reasoningAcc.trim()) {
+          callStatus = 'error';
+          callError = '模型未返回回复内容，请超管检查模型名称或接口配置是否正确';
+          writeEvent('error', { error: callError });
+        } else {
+          writeEvent('done', {
+            status: callStatus,
+            durationMs: Date.now() - startedAtMs,
+            ttftMs,
+          });
+        }
+      }
+    } catch (err) {
+      if (clientClosed || abortController.signal.aborted) {
+        callStatus = 'aborted';
+      } else {
+        callStatus = 'error';
+        callError = sanitizeAiErrorMessage(err);
+        writeEvent('error', { error: callError });
+      }
+    } finally {
+      req.off('aborted', handleClientDisconnect);
+      res.off('close', handleClientDisconnect);
+      aiStore.endStream(user.id);
+      const durationMs = Date.now() - startedAtMs;
+      const estReasoningTokens = reasoningAcc ? estimateTokenCount(reasoningAcc) : 0;
+      const estAnswerTokens = contentAcc ? estimateTokenCount(contentAcc) : 0;
+      const estCompletionTotal = estReasoningTokens + estAnswerTokens;
+
+      const hasExact =
+        exactPromptTokens !== null &&
+        exactCompletionTokens !== null &&
+        (exactTotalTokens !== null || exactPromptTokens + exactCompletionTokens > 0);
+
+      const finalPromptTokens = hasExact
+        ? exactPromptTokens!
+        : callStatus === 'error' && !contentAcc && !reasoningAcc
+          ? 0
+          : estimatedPromptTokens;
+      const finalCompletionTokens = hasExact ? exactCompletionTokens! : estCompletionTotal;
+      const finalReasoningTokens =
+        exactReasoningTokens !== null ? exactReasoningTokens : estReasoningTokens;
+      const finalTotalTokens =
+        hasExact && exactTotalTokens !== null
+          ? exactTotalTokens
+          : finalPromptTokens + finalCompletionTokens;
+
+      aiStore.recordUsage({
+        user,
+        model: creds.model,
+        enableThinking,
+        promptTokens: finalPromptTokens,
+        completionTokens: finalCompletionTokens,
+        reasoningTokens: finalReasoningTokens,
+        totalTokens: finalTotalTokens,
+        usageSource: hasExact ? 'exact' : 'estimated',
+        ttftMs,
+        durationMs,
+        status: callStatus,
+        errorMessage: callError,
+        presetTag,
+      });
+
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // =====================================================================
+  // Super Admin Exclusive AI Configuration & 5-Dimension Usage Analytics
+  // =====================================================================
+  router.get('/api/admin/ai/config', requireAuth, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json(aiStore.getAdminConfig());
+  });
+
+  router.patch('/api/admin/ai/config', requireAuth, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const body = req.body ?? {};
+    const result = aiStore.updateAdminConfig({
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      clearApiKey: body.clearApiKey === true,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      model: typeof body.model === 'string' ? body.model : undefined,
+      dailyRequestLimitPerUser:
+        body.dailyRequestLimitPerUser !== undefined ? Number(body.dailyRequestLimitPerUser) : undefined,
+      dailyTokenLimitPerUser:
+        body.dailyTokenLimitPerUser !== undefined ? Number(body.dailyTokenLimitPerUser) : undefined,
+      inputPricePerMillionCny:
+        body.inputPricePerMillionCny !== undefined ? Number(body.inputPricePerMillionCny) : undefined,
+      outputPricePerMillionCny:
+        body.outputPricePerMillionCny !== undefined ? Number(body.outputPricePerMillionCny) : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      config: result.config,
+      bootstrap: store.getBootstrap(req.user!),
+    });
+  });
+
+  router.post('/api/admin/ai/test', requireAuth, requireSuperAdmin, async (_req: AuthedRequest, res: Response) => {
+    const creds = aiStore.getRuntimeCredentials();
+    if (!creds) {
+      res.status(400).json({ error: '请先保存 API Key 后再测试连通性' });
+      return;
+    }
+    const startedAt = Date.now();
+    try {
+      const openai = new OpenAI({
+        apiKey: creds.apiKey,
+        baseURL: creds.baseUrl,
+        timeout: 20_000,
+        maxRetries: 0,
+      });
+      const response = await openai.chat.completions.create({
+        model: creds.model,
+        messages: [{ role: 'user', content: '请只回复“连通正常”四个字。' }],
+        max_tokens: 24,
+      });
+      const reply = response.choices?.[0]?.message?.content?.trim() || '连接成功';
+      res.json({
+        ok: true,
+        latencyMs: Date.now() - startedAt,
+        model: creds.model,
+        reply: reply.slice(0, 80),
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: sanitizeAiErrorMessage(err),
+      });
+    }
+  });
+
+  router.get('/api/admin/ai/analytics', requireAuth, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const rawPeriod = String(req.query.period ?? 'daily');
+    const period: AiUsagePeriod =
+      rawPeriod === 'weekly' || rawPeriod === 'monthly' || rawPeriod === 'yearly'
+        ? rawPeriod
+        : 'daily';
+    const offset = Number.isFinite(Number(req.query.offset)) ? Number(req.query.offset) : 0;
+    const rawSort = String(req.query.sortBy ?? 'tokens');
+    const sortBy = rawSort === 'calls' || rawSort === 'recent' ? rawSort : 'tokens';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const includeMock = req.query.includeMock !== 'false';
+
+    res.json(
+      aiStore.getAnalytics({
+        period,
+        offset,
+        sortBy,
+        search,
+        includeMock,
+      }),
+    );
+  });
+
+  router.get('/api/admin/ai/logs', requireAuth, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const page = Number.isFinite(Number(req.query.page)) ? Number(req.query.page) : 1;
+    const pageSize = Number.isFinite(Number(req.query.pageSize)) ? Number(req.query.pageSize) : 25;
+    const userId = typeof req.query.userId === 'string' && req.query.userId ? req.query.userId : undefined;
+    const rawStatus = String(req.query.status ?? 'all');
+    const status =
+      rawStatus === 'completed' || rawStatus === 'aborted' || rawStatus === 'error'
+        ? rawStatus
+        : 'all';
+    const rawThinking = String(req.query.thinking ?? 'all');
+    const thinking = rawThinking === 'on' || rawThinking === 'off' ? rawThinking : 'all';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const includeMock = req.query.includeMock !== 'false';
+
+    res.json(
+      aiStore.getLogs({
+        page,
+        pageSize,
+        userId,
+        status,
+        thinking,
+        search,
+        includeMock,
+      }),
+    );
+  });
+
+  router.get(
+    '/api/admin/ai/users/:userId',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const targetId = String(req.params.userId);
+      const includeMock = req.query.includeMock !== 'false';
+      const fallback = store.getUserPublicById(targetId);
+      const detail = aiStore.getUserDetail(targetId, fallback, includeMock);
+      if (!detail) {
+        res.status(404).json({ error: '未找到该用户的 AI 使用记录' });
+        return;
+      }
+      res.json(detail);
+    },
+  );
+
+  router.patch(
+    '/api/admin/ai/users/:userId/access',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const targetId = String(req.params.userId);
+      const disabled = Boolean(req.body?.disabled);
+      const target = store.getUserPublicById(targetId);
+      const result = aiStore.setUserAiDisabled(targetId, target?.role, disabled);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, userId: targetId, disabled: result.disabled });
+    },
+  );
+
+  router.delete(
+    '/api/admin/ai/mock-logs',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      const result = aiStore.clearMockLogs();
+      res.json({ ok: true, removedCount: result.removedCount });
     },
   );
 

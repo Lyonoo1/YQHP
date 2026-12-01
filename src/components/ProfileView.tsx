@@ -4,6 +4,7 @@ import {
   Clock,
   LogIn,
   LogOut,
+  MessageSquare,
   Pencil,
   Shield,
   ShieldCheck,
@@ -12,11 +13,13 @@ import {
 } from 'lucide-react';
 import { sortLeaderboard, starsToHupuScore } from '../shared/scoring';
 import type {
+  AiPublicStatus,
   BootstrapResponse,
   MatchRoom,
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
+import { AdminAiDashboard } from './AdminAiDashboard';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { EditProfileModal } from './EditProfileModal';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -25,12 +28,16 @@ interface ProfileViewProps {
   currentUser: PublicPlayer | null;
   players: PlayerSummary[];
   rooms: MatchRoom[];
+  aiStatus: AiPublicStatus;
+  aiFloatingVisible: boolean;
   countdownText: string;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onLogout: () => void;
   onSelectPlayer: (playerId: string) => void;
   onSelectRoom: (roomId: string) => void;
   onViewActivity: (playerId: string) => void;
+  onToggleAiFloatingVisible: (next: boolean) => void;
+  onOpenAiChat: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
 }
@@ -39,17 +46,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   currentUser,
   players,
   rooms,
+  aiStatus,
+  aiFloatingVisible,
   countdownText,
   onOpenAuth,
   onLogout,
   onSelectPlayer,
   onSelectRoom,
   onViewActivity,
+  onToggleAiFloatingVisible,
+  onOpenAiChat,
   onDataUpdate,
   onToast,
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
+  const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
 
   const isHiddenSuperAdmin = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.hiddenFromRoster),
@@ -161,13 +173,98 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </section>
 
-          {/* Direct Inline Full Account Management Panel */}
-          <AdminUsersPanel
-            currentUser={currentUser}
-            onDataUpdate={onDataUpdate}
-            onToast={onToast}
-            onSelectRoom={onSelectRoom}
-          />
+          {/* Super Admin Workbench Mode Switcher */}
+          <div
+            role="tablist"
+            aria-label="超管后台模块"
+            className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-white border border-[#E6E8EC]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={superAdminTab === 'users'}
+              onClick={() => setSuperAdminTab('users')}
+              className={`min-h-[40px] rounded-xl text-xs font-bold transition-colors ${
+                superAdminTab === 'users'
+                  ? 'bg-[#141518] text-white'
+                  : 'text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              账号管理
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={superAdminTab === 'ai'}
+              onClick={() => setSuperAdminTab('ai')}
+              className={`min-h-[40px] rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1.5 ${
+                superAdminTab === 'ai'
+                  ? 'bg-[#C60100] text-white'
+                  : 'text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              <span>AI 中心与监控</span>
+              <span
+                className={`text-[10px] font-semibold ${
+                  superAdminTab === 'ai'
+                    ? 'text-white/85'
+                    : aiStatus.configured
+                      ? 'text-[#16A34A]'
+                      : 'text-[#C60100]'
+                }`}
+              >
+                {aiStatus.configured ? '已启用' : '未配置'}
+              </span>
+            </button>
+          </div>
+
+          {/* Floating Ball Settings Card (Hidden for everyone including super admin when API key is not configured) */}
+          {aiStatus.configured && (
+            <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  在页面边缘展示可左右收起的 AI 对话气泡
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenAiChat}
+                  className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
+                >
+                  打开对话
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={aiFloatingVisible}
+                  aria-label="显示 AI 悬浮球"
+                  onClick={() => onToggleAiFloatingVisible(!aiFloatingVisible)}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                    aiFloatingVisible ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                      aiFloatingVisible ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                    }`}
+                  />
+                </button>
+              </div>
+            </section>
+          )}
+
+          {superAdminTab === 'users' ? (
+            <AdminUsersPanel
+              currentUser={currentUser}
+              onDataUpdate={onDataUpdate}
+              onToast={onToast}
+              onSelectRoom={onSelectRoom}
+            />
+          ) : (
+            <AdminAiDashboard onDataUpdate={onDataUpdate} onToast={onToast} />
+          )}
         </>
       ) : (
         <>
@@ -272,6 +369,53 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
               <ChevronRight className="w-5 h-5 text-[#9CA3AF] shrink-0" aria-hidden="true" />
             </button>
+          )}
+
+          {/* AI Floating Bubble Preference Card (Strictly hidden if Super Admin has not configured API Key) */}
+          {aiStatus.configured && (
+            <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4 text-[#FCA5A5]" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>
+                  <p className="text-xs text-[#6B7280] mt-0.5 truncate">
+                    {aiStatus.userDisabled
+                      ? '权限已被超管暂停'
+                      : '在页面边缘显示可左右收起的 AI 对话气泡'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {!aiStatus.userDisabled && (
+                  <button
+                    type="button"
+                    onClick={onOpenAiChat}
+                    className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
+                  >
+                    对话
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={aiFloatingVisible}
+                  aria-label="显示 AI 悬浮球"
+                  onClick={() => onToggleAiFloatingVisible(!aiFloatingVisible)}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                    aiFloatingVisible ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                      aiFloatingVisible ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                    }`}
+                  />
+                </button>
+              </div>
+            </section>
           )}
 
           {/* My Today's Ratings */}

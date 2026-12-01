@@ -1,8 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, ShieldCheck, Star, Swords, User } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
+import {
+  DEFAULT_AI_PREFERENCES,
+  loadAiPreferences,
+  saveAiPreferences,
+  type AiUserPreferences,
+} from './lib/aiDock';
 import { isAdminRole, parseRoomInviteSearch, type ParsedRoomInviteLink } from './shared/scoring';
-import type { BootstrapResponse, PublicPlayer } from './shared/types';
+import type { AiPublicStatus, BootstrapResponse, PublicPlayer } from './shared/types';
+import { AiChatSheet } from './components/AiChatSheet';
+import { AiFloatingBall } from './components/AiFloatingBall';
 import { AuthModal } from './components/AuthModal';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
 import { LeaderboardView } from './components/LeaderboardView';
@@ -13,6 +21,12 @@ import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
+
+const DEFAULT_AI_STATUS: AiPublicStatus = {
+  configured: false,
+  userDisabled: false,
+  model: 'qwen3.7-flash',
+};
 
 const EMBLEM_URL = `${import.meta.env.BASE_URL}src/assets/images/hupu_basketball_emblem_1795745583644.jpg`;
 
@@ -48,7 +62,10 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [msLeft, setMsLeft] = useState<number>(0);
   const [emblemFailed, setEmblemFailed] = useState(false);
+  const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
+  const [aiChatOpen, setAiChatOpen] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const skipNextScrollTopRef = useRef(false);
 
@@ -194,6 +211,37 @@ export default function App() {
 
   const countdownText = formatCountdown(msLeft);
 
+  const aiStatus = data?.aiStatus ?? DEFAULT_AI_STATUS;
+  const currentUserId = data?.currentUser?.id ?? null;
+
+  useEffect(() => {
+    if (!currentUserId) {
+      setAiChatOpen(false);
+      setAiPrefs({ ...DEFAULT_AI_PREFERENCES });
+      return;
+    }
+    setAiPrefs(loadAiPreferences(currentUserId));
+  }, [currentUserId]);
+
+  useEffect(() => {
+    if (!aiStatus.configured && aiChatOpen) {
+      setAiChatOpen(false);
+    }
+  }, [aiChatOpen, aiStatus.configured]);
+
+  const updateAiPrefs = useCallback(
+    (updater: (prev: AiUserPreferences) => AiUserPreferences) => {
+      setAiPrefs((prev) => {
+        const next = updater(prev);
+        if (currentUserId) {
+          saveAiPreferences(currentUserId, next);
+        }
+        return next;
+      });
+    },
+    [currentUserId],
+  );
+
   // Sync status bar / top-edge color when toggling white detail sheet vs red main shell
   useEffect(() => {
     const color = selectedPlayer ? '#FFFFFF' : '#C60100';
@@ -268,7 +316,10 @@ export default function App() {
       </header>
 
       {/* Mobile-First App Shell (Edge-to-Edge on all phones, clean centered phone viewport on desktop) */}
-      <div className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col relative shadow-xl overflow-hidden">
+      <div
+        ref={shellRef}
+        className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col relative shadow-xl overflow-hidden"
+      >
         {/* In-flow spacer matching fixed header height so scroll container & scrollbar stay cleanly below header */}
         <div className="header-spacer-main shrink-0" aria-hidden="true" />
 
@@ -337,12 +388,23 @@ export default function App() {
                   currentUser={data.currentUser}
                   players={data.players}
                   rooms={data.rooms}
+                  aiStatus={aiStatus}
+                  aiFloatingVisible={aiPrefs.visible}
                   countdownText={countdownText}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onSelectRoom={handleJumpToRoom}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  onToggleAiFloatingVisible={(next) => {
+                    updateAiPrefs((prev) => ({
+                      ...prev,
+                      visible: next,
+                      collapsed: next ? false : prev.collapsed,
+                    }));
+                    showToast(next ? '已显示 AI 悬浮球' : '已隐藏 AI 悬浮球');
+                  }}
+                  onOpenAiChat={() => setAiChatOpen(true)}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
                 />
@@ -455,6 +517,33 @@ export default function App() {
           onClose={() => setAuthModalOpen(false)}
           onSuccess={handleAuthSuccess}
         />
+
+        {/* Compact Edge-Dockable AI Floating Ball (Strictly Logged-In + Configured + User Enabled) */}
+        {data?.currentUser && aiStatus.configured && aiPrefs.visible && (
+          <AiFloatingBall
+            prefs={aiPrefs}
+            containerRef={shellRef}
+            onUpdatePrefs={updateAiPrefs}
+            onOpenChat={() => setAiChatOpen(true)}
+          />
+        )}
+
+        {/* AI Basketball Scout Chat Drawer */}
+        {data?.currentUser && aiStatus.configured && (
+          <AiChatSheet
+            open={aiChatOpen}
+            currentUser={data.currentUser}
+            aiStatus={aiStatus}
+            onlineCount={data.onlineCount}
+            activeRoomsCount={data.rooms.length}
+            enableThinking={aiPrefs.enableThinking}
+            onToggleThinking={(next) =>
+              updateAiPrefs((prev) => ({ ...prev, enableThinking: next }))
+            }
+            onClose={() => setAiChatOpen(false)}
+            onToast={showToast}
+          />
+        )}
 
         {/* Shared Invite Link Landing Dialog */}
         {pendingLinkInvite && data && (

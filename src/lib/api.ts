@@ -2,6 +2,13 @@ import type {
   AdminUserAccount,
   AdminUserActivityResponse,
   AdminUsersResponse,
+  AiAdminConfigResponse,
+  AiAnalyticsResponse,
+  AiCallStatus,
+  AiChatMessagePayload,
+  AiLogsResponse,
+  AiUsagePeriod,
+  AiUserDetailResponse,
   BootstrapResponse,
   PublicPlayer,
   PublicUserActivityResponse,
@@ -333,4 +340,210 @@ export const api = {
       method: 'DELETE',
     });
   },
+
+  adminGetAiConfig(): Promise<AiAdminConfigResponse> {
+    return request<AiAdminConfigResponse>('/api/admin/ai/config');
+  },
+
+  adminUpdateAiConfig(payload: {
+    apiKey?: string;
+    clearApiKey?: boolean;
+    baseUrl?: string;
+    model?: string;
+    dailyRequestLimitPerUser?: number;
+    dailyTokenLimitPerUser?: number;
+    inputPricePerMillionCny?: number;
+    outputPricePerMillionCny?: number;
+  }): Promise<{ config: AiAdminConfigResponse; bootstrap: BootstrapResponse }> {
+    return request('/api/admin/ai/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  adminTestAiConfig(): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    model: string;
+    reply: string;
+  }> {
+    return request('/api/admin/ai/test', { method: 'POST' });
+  },
+
+  adminGetAiAnalytics(params: {
+    period: AiUsagePeriod;
+    offset: number;
+    sortBy?: 'tokens' | 'calls' | 'recent';
+    search?: string;
+    includeMock?: boolean;
+  }): Promise<AiAnalyticsResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      sortBy: params.sortBy ?? 'tokens',
+      includeMock: String(params.includeMock !== false),
+    });
+    if (params.search?.trim()) {
+      qs.set('search', params.search.trim());
+    }
+    return request<AiAnalyticsResponse>(`/api/admin/ai/analytics?${qs.toString()}`);
+  },
+
+  adminGetAiLogs(params: {
+    page?: number;
+    pageSize?: number;
+    userId?: string;
+    status?: AiCallStatus | 'all';
+    thinking?: 'all' | 'on' | 'off';
+    search?: string;
+    includeMock?: boolean;
+  }): Promise<AiLogsResponse> {
+    const qs = new URLSearchParams({
+      page: String(params.page ?? 1),
+      pageSize: String(params.pageSize ?? 25),
+      status: params.status ?? 'all',
+      thinking: params.thinking ?? 'all',
+      includeMock: String(params.includeMock !== false),
+    });
+    if (params.userId) qs.set('userId', params.userId);
+    if (params.search?.trim()) qs.set('search', params.search.trim());
+    return request<AiLogsResponse>(`/api/admin/ai/logs?${qs.toString()}`);
+  },
+
+  adminGetAiUserDetail(userId: string, includeMock = true): Promise<AiUserDetailResponse> {
+    return request<AiUserDetailResponse>(
+      `/api/admin/ai/users/${encodeURIComponent(userId)}?includeMock=${String(includeMock)}`,
+    );
+  },
+
+  adminSetUserAiAccess(
+    userId: string,
+    disabled: boolean,
+  ): Promise<{ ok: boolean; userId: string; disabled: boolean }> {
+    return request(`/api/admin/ai/users/${encodeURIComponent(userId)}/access`, {
+      method: 'PATCH',
+      body: JSON.stringify({ disabled }),
+    });
+  },
+
+  adminClearAiMockLogs(): Promise<{ ok: boolean; removedCount: number }> {
+    return request('/api/admin/ai/mock-logs', { method: 'DELETE' });
+  },
 };
+
+export async function streamAiChat(params: {
+  messages: AiChatMessagePayload[];
+  enableThinking: boolean;
+  presetTag?: string;
+  signal: AbortSignal;
+  onThinking: (delta: string) => void;
+  onContent: (delta: string) => void;
+  onDone: (meta: { status?: string; durationMs?: number; ttftMs?: number }) => void;
+  onError: (message: string) => void;
+}): Promise<void> {
+  const fullUrl = `${BASE_PATH}/api/ai/chat`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    'X-Client-Id': CLIENT_ID,
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (inMemoryToken) {
+    headers.Authorization = `Bearer ${inMemoryToken}`;
+  }
+
+  const res = await fetch(fullUrl, {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    signal: params.signal,
+    body: JSON.stringify({
+      messages: params.messages,
+      enableThinking: params.enableThinking,
+      presetTag: params.presetTag,
+    }),
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const msg = typeof data.error === 'string' ? data.error : 'AI 服务调用失败，请稍后重试';
+    params.onError(msg);
+    return;
+  }
+
+  if (!res.body) {
+    params.onError('当前浏览器不支持流式响应');
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let receivedTerminal = false;
+  let receivedAnyDelta = false;
+
+  const dispatchBlock = (rawBlock: string) => {
+    const lines = rawBlock.split('\n');
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === 'thinking' && typeof parsed.text === 'string') {
+      receivedAnyDelta = true;
+      params.onThinking(parsed.text);
+    } else if (eventName === 'content' && typeof parsed.text === 'string') {
+      receivedAnyDelta = true;
+      params.onContent(parsed.text);
+    } else if (eventName === 'done') {
+      receivedTerminal = true;
+      params.onDone({
+        status: typeof parsed.status === 'string' ? parsed.status : 'completed',
+        durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : undefined,
+        ttftMs: typeof parsed.ttftMs === 'number' ? parsed.ttftMs : undefined,
+      });
+    } else if (eventName === 'error') {
+      receivedTerminal = true;
+      params.onError(typeof parsed.error === 'string' ? parsed.error : '模型响应异常');
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let sepIndex = buffer.indexOf('\n\n');
+    while (sepIndex !== -1) {
+      const block = buffer.slice(0, sepIndex).trim();
+      buffer = buffer.slice(sepIndex + 2);
+      if (block) dispatchBlock(block);
+      sepIndex = buffer.indexOf('\n\n');
+    }
+  }
+
+  const tail = buffer.trim();
+  if (tail) dispatchBlock(tail);
+
+  if (!receivedTerminal && !params.signal.aborted) {
+    if (receivedAnyDelta) {
+      params.onDone({ status: 'completed' });
+    } else {
+      params.onError('与模型服务的连接意外中断，请检查网络或配置后重试');
+    }
+  }
+}
+

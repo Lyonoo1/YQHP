@@ -1437,11 +1437,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         <BottomSheetModal
           ariaLabel="创建自定义比赛房间"
           onClose={() => setCreateOpen(false)}
-          panelClassName="w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
+          panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden"
         >
             <div
               data-sheet-drag-zone="true"
-              className="flex items-center justify-between mb-4 cursor-grab active:cursor-grabbing touch-none select-none"
+              className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
             >
               <h2 className="text-lg font-bold text-[#141518]">创建比赛房间</h2>
               <button
@@ -1454,7 +1454,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleCreateRoom} className="space-y-4">
+            <form
+              onSubmit={handleCreateRoom}
+              className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+            >
               {/* Half vs Full Court Switch */}
               <div>
                 <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
@@ -1633,11 +1636,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           <BottomSheetModal
             ariaLabel="编辑房间信息"
             onClose={() => setEditingRoom(null)}
-            panelClassName="w-full max-w-[460px] max-h-[88dvh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
+            panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden"
           >
               <div
                 data-sheet-drag-zone="true"
-                className="flex items-center justify-between mb-4 cursor-grab active:cursor-grabbing touch-none select-none"
+                className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
               >
                 <div>
                   <h2 className="text-lg font-bold text-[#141518]">编辑房间信息</h2>
@@ -1652,7 +1655,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={handleUpdateRoom} className="space-y-4">
+              <form
+                onSubmit={handleUpdateRoom}
+                className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+              >
                 <div>
                   <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
                     比赛赛制

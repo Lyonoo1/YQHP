@@ -5,6 +5,7 @@ import {
   createSignedSessionToken,
   verifySignedSessionToken,
 } from './session';
+import { aiStore } from './aiStore';
 import {
   ANONYMOUS_DISPLAY_NAME,
   DEFAULT_INITIAL_PASSWORD,
@@ -1599,7 +1600,13 @@ export class ParkHupuStore {
             a.endedAt ?? a.scheduledAt ?? a.createdAt,
           ),
         ),
+      aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
     };
+  }
+
+  public getUserPublicById(userId: string): PublicPlayer | null {
+    const found = this.db.users.find((u) => u.id === userId);
+    return found ? toPublicPlayer(found) : null;
   }
 
   public ratePlayer(
