@@ -30,8 +30,17 @@ export const DEFAULT_AI_PREFERENCES: AiUserPreferences = {
 
 export const AI_DRAG_THRESHOLD_PX = 6;
 export const AI_EDGE_COLLAPSE_OVERSHOOT_PX = 24;
+export const AI_EDGE_COLLAPSE_PROXIMITY_PX = 16;
+export const AI_FLICK_COLLAPSE_VELOCITY_PX_MS = 0.45;
+export const AI_FLICK_MIN_DX_PX = 16;
+export const AI_EXPAND_PULL_PX = 24;
 export const AI_VERTICAL_MIN_RATIO = 0.16;
 export const AI_VERTICAL_MAX_RATIO = 0.84;
+
+export interface PointerSample {
+  x: number;
+  t: number;
+}
 
 export function clampVerticalRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return DEFAULT_AI_PREFERENCES.verticalRatio;
@@ -49,6 +58,55 @@ export function isDragMovement(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) >= AI_DRAG_THRESHOLD_PX;
 }
 
+export function computeHorizontalVelocityPxMs(
+  samples: PointerSample[],
+  nowMs?: number,
+): number {
+  if (samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  if (nowMs !== undefined && nowMs - last.t > 120) {
+    return 0;
+  }
+  let anchor = samples[samples.length - 2];
+  for (let i = samples.length - 2; i >= 0; i--) {
+    const candidate = samples[i];
+    const dt = last.t - candidate.t;
+    if (dt >= 25) {
+      anchor = candidate;
+      if (dt <= 110) break;
+    }
+  }
+  const dt = last.t - anchor.t;
+  if (dt < 8) return 0;
+  return (last.x - anchor.x) / dt;
+}
+
+export function shouldPreviewEdgeCollapse(params: {
+  centerX: number;
+  dx: number;
+  containerWidth: number;
+}): AiDockSide | null {
+  const { centerX, dx, containerWidth } = params;
+  if (!Number.isFinite(centerX) || !Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return null;
+  }
+  if (centerX >= containerWidth - AI_EDGE_COLLAPSE_PROXIMITY_PX && dx > 4) {
+    return 'right';
+  }
+  if (centerX <= AI_EDGE_COLLAPSE_PROXIMITY_PX && dx < -4) {
+    return 'left';
+  }
+  return null;
+}
+
+export function shouldPreviewPullExpand(params: {
+  dockSide: AiDockSide;
+  dx: number;
+}): boolean {
+  const { dockSide, dx } = params;
+  return dockSide === 'right' ? dx <= -AI_EXPAND_PULL_PX : dx >= AI_EXPAND_PULL_PX;
+}
+
 export function shouldCollapseOnEdgeDrag(params: {
   dockSide: AiDockSide;
   dx: number;
@@ -57,9 +115,88 @@ export function shouldCollapseOnEdgeDrag(params: {
 }): boolean {
   const { dockSide, dx, pointerRelativeX, containerWidth } = params;
   if (dockSide === 'right') {
-    return dx >= AI_EDGE_COLLAPSE_OVERSHOOT_PX && pointerRelativeX >= containerWidth - 26;
+    return (
+      (dx >= AI_EDGE_COLLAPSE_OVERSHOOT_PX && pointerRelativeX >= containerWidth - 26) ||
+      (dx > 6 && pointerRelativeX >= containerWidth - AI_EDGE_COLLAPSE_PROXIMITY_PX)
+    );
   }
-  return dx <= -AI_EDGE_COLLAPSE_OVERSHOOT_PX && pointerRelativeX <= 26;
+  return (
+    (dx <= -AI_EDGE_COLLAPSE_OVERSHOOT_PX && pointerRelativeX <= 26) ||
+    (dx < -6 && pointerRelativeX <= AI_EDGE_COLLAPSE_PROXIMITY_PX)
+  );
+}
+
+export function resolveBallDropGesture(params: {
+  currentDockSide: AiDockSide;
+  wasCollapsed: boolean;
+  endCenterX: number;
+  dx: number;
+  dy: number;
+  velocityX: number;
+  containerWidth: number;
+}): { dockSide: AiDockSide; collapsed: boolean } {
+  const {
+    currentDockSide,
+    wasCollapsed,
+    endCenterX,
+    dx,
+    dy,
+    velocityX,
+    containerWidth,
+  } = params;
+
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return { dockSide: currentDockSide, collapsed: wasCollapsed };
+  }
+
+  if (wasCollapsed) {
+    const pulledInward = shouldPreviewPullExpand({ dockSide: currentDockSide, dx });
+    if (!pulledInward) {
+      return { dockSide: currentDockSide, collapsed: true };
+    }
+    // Pulled out from collapsed tab: expand unless dragged all the way into opposite wall
+    if (currentDockSide === 'right' && endCenterX <= AI_EDGE_COLLAPSE_PROXIMITY_PX) {
+      return { dockSide: 'left', collapsed: true };
+    }
+    if (currentDockSide === 'left' && endCenterX >= containerWidth - AI_EDGE_COLLAPSE_PROXIMITY_PX) {
+      return { dockSide: 'right', collapsed: true };
+    }
+    return {
+      dockSide: resolveDockSide(endCenterX, containerWidth),
+      collapsed: false,
+    };
+  }
+
+  // Channel 1: Dragged into or past left/right edge zone
+  if (endCenterX >= containerWidth - AI_EDGE_COLLAPSE_PROXIMITY_PX && dx > 6) {
+    return { dockSide: 'right', collapsed: true };
+  }
+  if (endCenterX <= AI_EDGE_COLLAPSE_PROXIMITY_PX && dx < -6) {
+    return { dockSide: 'left', collapsed: true };
+  }
+
+  // Channel 2: Fast horizontal flick toward left or right boundary
+  const isHorizontalFlick =
+    Math.abs(dx) >= AI_FLICK_MIN_DX_PX && Math.abs(dx) >= Math.abs(dy) * 1.15;
+
+  if (isHorizontalFlick && dx > 0 && velocityX >= AI_FLICK_COLLAPSE_VELOCITY_PX_MS) {
+    if (currentDockSide === 'right' || endCenterX >= containerWidth * 0.55) {
+      return { dockSide: 'right', collapsed: true };
+    }
+    return { dockSide: 'right', collapsed: false };
+  }
+
+  if (isHorizontalFlick && dx < 0 && velocityX <= -AI_FLICK_COLLAPSE_VELOCITY_PX_MS) {
+    if (currentDockSide === 'left' || endCenterX <= containerWidth * 0.45) {
+      return { dockSide: 'left', collapsed: true };
+    }
+    return { dockSide: 'left', collapsed: false };
+  }
+
+  return {
+    dockSide: resolveDockSide(endCenterX, containerWidth),
+    collapsed: false,
+  };
 }
 
 function prefStorageKey(userId: string): string {

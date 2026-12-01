@@ -420,10 +420,25 @@ export const api = {
   adminSetUserAiAccess(
     userId: string,
     disabled: boolean,
-  ): Promise<{ ok: boolean; userId: string; disabled: boolean }> {
+  ): Promise<{ ok: boolean; userId: string; disabled: boolean; disabledUserIds: string[] }> {
     return request(`/api/admin/ai/users/${encodeURIComponent(userId)}/access`, {
       method: 'PATCH',
       body: JSON.stringify({ disabled }),
+    });
+  },
+
+  adminSetUsersAiAccessBatch(
+    userIds: string[],
+    disabled: boolean,
+  ): Promise<{
+    ok: boolean;
+    disabled: boolean;
+    updatedCount: number;
+    disabledUserIds: string[];
+  }> {
+    return request('/api/admin/ai/users/access', {
+      method: 'PATCH',
+      body: JSON.stringify({ userIds, disabled }),
     });
   },
 

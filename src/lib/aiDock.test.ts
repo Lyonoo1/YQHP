@@ -4,9 +4,12 @@ import {
   AI_VERTICAL_MAX_RATIO,
   AI_VERTICAL_MIN_RATIO,
   clampVerticalRatio,
+  computeHorizontalVelocityPxMs,
   isDragMovement,
+  resolveBallDropGesture,
   resolveDockSide,
   shouldCollapseOnEdgeDrag,
+  shouldPreviewEdgeCollapse,
 } from './aiDock';
 
 test('clampVerticalRatio constrains floating ball within safe header and nav bounds', () => {
@@ -54,5 +57,155 @@ test('shouldCollapseOnEdgeDrag triggers collapse when pushed into left or right 
       containerWidth: 480,
     }),
     false,
+  );
+});
+
+test('computeHorizontalVelocityPxMs calculates recent flick velocity and resets after pause', () => {
+  const fastRight = computeHorizontalVelocityPxMs(
+    [
+      { x: 300, t: 100 },
+      { x: 330, t: 130 },
+      { x: 372, t: 160 },
+    ],
+    170,
+  );
+  assert.ok(fastRight > 0.8);
+
+  const pausedThenRelease = computeHorizontalVelocityPxMs(
+    [
+      { x: 300, t: 100 },
+      { x: 372, t: 150 },
+    ],
+    320,
+  );
+  assert.equal(pausedThenRelease, 0);
+});
+
+test('shouldPreviewEdgeCollapse detects right and left edge proximity during drag', () => {
+  assert.equal(
+    shouldPreviewEdgeCollapse({ centerX: 468, dx: 18, containerWidth: 480 }),
+    'right',
+  );
+  assert.equal(
+    shouldPreviewEdgeCollapse({ centerX: 12, dx: -18, containerWidth: 480 }),
+    'left',
+  );
+  assert.equal(
+    shouldPreviewEdgeCollapse({ centerX: 380, dx: 20, containerWidth: 480 }),
+    null,
+  );
+});
+
+test('resolveBallDropGesture supports fast flick collapse, slow edge collapse, dock switch, and pull-to-expand', () => {
+  // Fast flick right from right side -> collapses right
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: false,
+      endCenterX: 448,
+      dx: 24,
+      dy: 2,
+      velocityX: 0.72,
+      containerWidth: 480,
+    }),
+    { dockSide: 'right', collapsed: true },
+  );
+
+  // Fast flick left from left side -> collapses left
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'left',
+      wasCollapsed: false,
+      endCenterX: 28,
+      dx: -24,
+      dy: -4,
+      velocityX: -0.68,
+      containerWidth: 480,
+    }),
+    { dockSide: 'left', collapsed: true },
+  );
+
+  // Slow drag past right boundary -> collapses right
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: false,
+      endCenterX: 470,
+      dx: 22,
+      dy: 3,
+      velocityX: 0.05,
+      containerWidth: 480,
+    }),
+    { dockSide: 'right', collapsed: true },
+  );
+
+  // Slow drag past left boundary -> collapses left
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: false,
+      endCenterX: 10,
+      dx: -420,
+      dy: 5,
+      velocityX: -0.05,
+      containerWidth: 480,
+    }),
+    { dockSide: 'left', collapsed: true },
+  );
+
+  // Normal cross-screen drag to left half -> stays expanded docked on left
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: false,
+      endCenterX: 90,
+      dx: -350,
+      dy: 12,
+      velocityX: -0.1,
+      containerWidth: 480,
+    }),
+    { dockSide: 'left', collapsed: false },
+  );
+
+  // Collapsed right tab dragged vertically only -> stays collapsed right
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: true,
+      endCenterX: 470,
+      dx: -4,
+      dy: -60,
+      velocityX: 0,
+      containerWidth: 480,
+    }),
+    { dockSide: 'right', collapsed: true },
+  );
+
+  // Collapsed right tab pulled inward -> expands
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'right',
+      wasCollapsed: true,
+      endCenterX: 410,
+      dx: -55,
+      dy: 4,
+      velocityX: -0.3,
+      containerWidth: 480,
+    }),
+    { dockSide: 'right', collapsed: false },
+  );
+
+  // Collapsed left tab pulled inward -> expands
+  assert.deepEqual(
+    resolveBallDropGesture({
+      currentDockSide: 'left',
+      wasCollapsed: true,
+      endCenterX: 70,
+      dx: 55,
+      dy: 0,
+      velocityX: 0.3,
+      containerWidth: 480,
+    }),
+    { dockSide: 'left', collapsed: false },
   );
 });

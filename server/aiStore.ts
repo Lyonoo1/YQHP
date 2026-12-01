@@ -521,7 +521,9 @@ export class AiStore {
     targetUserId: string,
     targetRole: UserRole | undefined,
     disabled: boolean,
-  ): { ok: true; disabled: boolean } | { ok: false; error: string } {
+  ):
+    | { ok: true; disabled: boolean; disabledUserIds: string[] }
+    | { ok: false; error: string } {
     if (targetRole === 'super_admin' && disabled) {
       return { ok: false, error: '不能禁用系统超级管理员自身的 AI 使用权限' };
     }
@@ -533,7 +535,41 @@ export class AiStore {
     }
     this.state.governance.disabledUserIds = Array.from(set);
     this.saveToDisk();
-    return { ok: true, disabled };
+    return {
+      ok: true,
+      disabled,
+      disabledUserIds: [...this.state.governance.disabledUserIds],
+    };
+  }
+
+  public setUsersAiDisabledBatch(
+    targets: Array<{ userId: string; role?: UserRole }>,
+    disabled: boolean,
+  ): { ok: true; disabled: boolean; updatedCount: number; disabledUserIds: string[] } {
+    const set = new Set(this.state.governance.disabledUserIds);
+    let updatedCount = 0;
+
+    for (const target of targets) {
+      if (!target.userId) continue;
+      if (target.role === 'super_admin' && disabled) continue;
+      if (disabled) {
+        if (!set.has(target.userId)) {
+          set.add(target.userId);
+          updatedCount += 1;
+        }
+      } else if (set.delete(target.userId)) {
+        updatedCount += 1;
+      }
+    }
+
+    this.state.governance.disabledUserIds = Array.from(set);
+    this.saveToDisk();
+    return {
+      ok: true,
+      disabled,
+      updatedCount,
+      disabledUserIds: [...this.state.governance.disabledUserIds],
+    };
   }
 
   public checkUserCanChat(

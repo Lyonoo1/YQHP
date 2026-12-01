@@ -5,7 +5,6 @@ import {
   LogIn,
   LogOut,
   Pencil,
-  Shield,
   ShieldCheck,
   UserPlus,
   Users,
@@ -22,7 +21,7 @@ import { AdminAiDashboard } from './AdminAiDashboard';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { BasketballAiMark } from './AiFloatingBall';
 import { EditProfileModal } from './EditProfileModal';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 
 interface ProfileViewProps {
   currentUser: PublicPlayer | null;
@@ -133,9 +132,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-12 h-12 rounded-2xl bg-[#141518] text-white flex items-center justify-center shrink-0">
-                  <Shield className="w-6 h-6 text-[#F87171]" aria-hidden="true" />
-                </div>
+                <SuperAdminAvatar size="lg" />
                 <div className="min-w-0">
                   <h1 className="text-lg font-bold text-[#141518] truncate">
                     {currentUser.nickname}
@@ -334,8 +331,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           )}
 
-          {/* AI Floating Bubble Preference Card (Controlled globally by Super Admin switch) */}
-          {aiStatus.bubbleEnabled && (
+          {/* AI Floating Bubble Preference Card (Hidden when global switch is off or user is paused by Super Admin) */}
+          {aiStatus.bubbleEnabled && !aiStatus.userDisabled && (
             <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-full overflow-hidden shadow-[0_3px_10px_rgba(198,1,0,0.24)] ring-1 ring-[#E6E8EC] shrink-0">
@@ -344,23 +341,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>
                   <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-                    {aiStatus.userDisabled
-                      ? '权限已被超管暂停'
-                      : '在页面边缘显示可左右收起的 AI 对话气泡'}
+                    在页面边缘显示可左右滑动收起的 AI 对话气泡
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {!aiStatus.userDisabled && (
-                  <button
-                    type="button"
-                    onClick={onOpenAiChat}
-                    className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
-                  >
-                    对话
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={onOpenAiChat}
+                  className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
+                >
+                  对话
+                </button>
                 <button
                   type="button"
                   role="switch"

@@ -106,13 +106,48 @@ test('AiStore enforces user disable, concurrent stream guard, daily quotas, and 
     // Disable regular user -> 403
     const disableRes = store.setUserAiDisabled(samplePlayer.id, 'player', true);
     assert.equal(disableRes.ok, true);
+    if (disableRes.ok) {
+      assert.deepEqual(disableRes.disabledUserIds, [samplePlayer.id]);
+    }
     const checkDisabled = store.checkUserCanChat(samplePlayer);
     assert.equal(checkDisabled.ok, false);
     if (!checkDisabled.ok) assert.equal(checkDisabled.status, 403);
 
     // Re-enable user
-    store.setUserAiDisabled(samplePlayer.id, 'player', false);
+    const enableRes = store.setUserAiDisabled(samplePlayer.id, 'player', false);
+    assert.equal(enableRes.ok, true);
+    if (enableRes.ok) {
+      assert.deepEqual(enableRes.disabledUserIds, []);
+    }
     assert.equal(store.checkUserCanChat(samplePlayer).ok, true);
+
+    // Batch disable ignores super_admin and updates regular players atomically
+    const batchOff = store.setUsersAiDisabledBatch(
+      [
+        { userId: sampleSuperAdmin.id, role: 'super_admin' },
+        { userId: samplePlayer.id, role: 'player' },
+        { userId: 'player_yy02', role: 'player' },
+      ],
+      true,
+    );
+    assert.equal(batchOff.ok, true);
+    assert.equal(batchOff.updatedCount, 2);
+    assert.equal(batchOff.disabledUserIds.includes(sampleSuperAdmin.id), false);
+    assert.equal(batchOff.disabledUserIds.includes(samplePlayer.id), true);
+    assert.equal(batchOff.disabledUserIds.includes('player_yy02'), true);
+    assert.equal(store.getPublicStatus(samplePlayer.id).userDisabled, true);
+
+    const batchOn = store.setUsersAiDisabledBatch(
+      [
+        { userId: samplePlayer.id, role: 'player' },
+        { userId: 'player_yy02', role: 'player' },
+      ],
+      false,
+    );
+    assert.equal(batchOn.ok, true);
+    assert.equal(batchOn.updatedCount, 2);
+    assert.deepEqual(batchOn.disabledUserIds, []);
+    assert.equal(store.getPublicStatus(samplePlayer.id).userDisabled, false);
 
     // Concurrent stream guard
     store.beginStream(samplePlayer.id);

@@ -3,6 +3,7 @@ import {
   Activity,
   Ban,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -15,6 +16,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -26,6 +28,7 @@ import {
   getShanghaiDateParts,
 } from '../shared/aiAnalytics';
 import type {
+  AdminUserAccount,
   AiAdminConfigResponse,
   AiAnalyticsResponse,
   AiCallStatus,
@@ -109,12 +112,17 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   const [logThinkingFilter, setLogThinkingFilter] = useState<'all' | 'on' | 'off'>('all');
   const [logSearch, setLogSearch] = useState('');
 
-  // Per-user drill-down state
+  // Per-user drill-down & member bubble dropdown state
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [userDetail, setUserDetail] = useState<AiUserDetailResponse | null>(null);
   const [userDetailLoading, setUserDetailLoading] = useState(false);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
   const [confirmClearMock, setConfirmClearMock] = useState(false);
+  const [managedUsers, setManagedUsers] = useState<AdminUserAccount[]>([]);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [memberDropdownOpen, setMemberDropdownOpen] = useState(false);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [batchUpdating, setBatchUpdating] = useState(false);
 
   const fetchConfig = useCallback(async () => {
     try {
@@ -134,6 +142,18 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       onToast(err instanceof Error ? err.message : '读取 AI 配置失败');
     } finally {
       setConfigLoading(false);
+    }
+  }, [onToast]);
+
+  const fetchManagedUsers = useCallback(async () => {
+    try {
+      setUsersLoading(true);
+      const res = await api.adminListUsers();
+      setManagedUsers(res.users.filter((u) => !u.hiddenFromRoster && u.role !== 'super_admin'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '读取成员账号列表失败');
+    } finally {
+      setUsersLoading(false);
     }
   }, [onToast]);
 
@@ -180,6 +200,10 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   useEffect(() => {
     void fetchConfig();
   }, [fetchConfig]);
+
+  useEffect(() => {
+    void fetchManagedUsers();
+  }, [fetchManagedUsers]);
 
   useEffect(() => {
     void fetchAnalytics();
@@ -310,8 +334,23 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   const handleToggleUserAccess = async (userId: string, nextDisabled: boolean) => {
     try {
       setTogglingUserId(userId);
-      await api.adminSetUserAiAccess(userId, nextDisabled);
-      onToast(nextDisabled ? '已暂停该球手的 AI 使用权限' : '已恢复该球手的 AI 使用权限');
+      const res = await api.adminSetUserAiAccess(userId, nextDisabled);
+      setConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              governance: {
+                ...prev.governance,
+                disabledUserIds: res.disabledUserIds,
+              },
+            }
+          : prev,
+      );
+      onToast(
+        nextDisabled
+          ? '已隐藏该成员 AI 气泡并暂停其 AI 权限'
+          : '已打开该成员 AI 气泡并恢复其 AI 权限',
+      );
       void fetchAnalytics();
       if (selectedUserId === userId) {
         const refreshed = await api.adminGetAiUserDetail(userId, includeMock);
@@ -321,6 +360,40 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       onToast(err instanceof Error ? err.message : '更新权限失败');
     } finally {
       setTogglingUserId(null);
+    }
+  };
+
+  const handleBatchUserAccess = async (nextDisabled: boolean) => {
+    if (batchUpdating || managedUsers.length === 0) return;
+    try {
+      setBatchUpdating(true);
+      const ids = managedUsers.map((u) => u.id);
+      const res = await api.adminSetUsersAiAccessBatch(ids, nextDisabled);
+      setConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              governance: {
+                ...prev.governance,
+                disabledUserIds: res.disabledUserIds,
+              },
+            }
+          : prev,
+      );
+      onToast(
+        nextDisabled
+          ? `已隐藏全部 ${managedUsers.length} 位成员的 AI 气泡`
+          : `已为全部 ${managedUsers.length} 位成员打开 AI 气泡`,
+      );
+      void fetchAnalytics();
+      if (selectedUserId) {
+        const refreshed = await api.adminGetAiUserDetail(selectedUserId, includeMock);
+        setUserDetail(refreshed);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '批量更新成员 AI 气泡失败');
+    } finally {
+      setBatchUpdating(false);
     }
   };
 
@@ -367,6 +440,27 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
     }
   };
 
+  const disabledUserIdSet = useMemo(
+    () => new Set(config?.governance.disabledUserIds ?? []),
+    [config?.governance.disabledUserIds],
+  );
+
+  const enabledMemberCount = useMemo(
+    () => managedUsers.filter((u) => !disabledUserIdSet.has(u.id)).length,
+    [managedUsers, disabledUserIdSet],
+  );
+
+  const filteredManagedUsers = useMemo(() => {
+    const keyword = memberSearch.trim().toLowerCase();
+    if (!keyword) return managedUsers;
+    return managedUsers.filter(
+      (u) =>
+        u.nickname.toLowerCase().includes(keyword) ||
+        u.account.toLowerCase().includes(keyword) ||
+        u.jerseyNumber.includes(keyword),
+    );
+  }, [managedUsers, memberSearch]);
+
   const selectedTrendPoint = useMemo(() => {
     if (!analytics || analytics.trend.length === 0) return null;
     return (
@@ -393,35 +487,202 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 0. Super-Admin Global AI Bubble Visibility Master Switch */}
-      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-sm font-bold text-[#141518]">全站 AI 气泡展示开关</p>
-          <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
-            {configLoading
-              ? '正在读取全站开关状态...'
-              : config?.bubbleEnabled
-                ? '已对所有登录用户统一展示 AI 悬浮球'
-                : '已全局关闭 · 所有用户均隐藏 AI 悬浮球与气泡设置'}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={Boolean(config?.bubbleEnabled)}
-          aria-label="全站统一展示 AI 气泡"
-          disabled={configLoading || togglingBubble || !config}
-          onClick={() => void handleToggleGlobalBubble()}
-          className={`relative w-12 h-7 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
-            config?.bubbleEnabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
-          }`}
-        >
-          <span
-            className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-              config?.bubbleEnabled ? 'translate-x-[24px]' : 'translate-x-[4px]'
+      {/* 0. Super-Admin Global & Per-User AI Bubble Visibility Controls */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] overflow-hidden">
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-[#141518]">全站 AI 气泡展示开关</p>
+            <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
+              {configLoading
+                ? '正在读取全站开关状态...'
+                : config?.bubbleEnabled
+                  ? '全站已开启 · 可在下方下拉列表单独隐藏或打开某位成员的 AI 气泡'
+                  : '已全局关闭 · 所有用户均隐藏 AI 悬浮球与气泡设置'}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(config?.bubbleEnabled)}
+            aria-label="全站统一展示 AI 气泡"
+            disabled={configLoading || togglingBubble || !config}
+            onClick={() => void handleToggleGlobalBubble()}
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
+              config?.bubbleEnabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
             }`}
-          />
-        </button>
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                config?.bubbleEnabled ? 'translate-x-[24px]' : 'translate-x-[4px]'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Collapsible Per-Member AI Bubble Control Dropdown */}
+        <div className="border-t border-[#F0F2F5]">
+          <button
+            type="button"
+            aria-expanded={memberDropdownOpen}
+            aria-controls="admin-ai-member-dropdown-panel"
+            onClick={() => {
+              const nextOpen = !memberDropdownOpen;
+              setMemberDropdownOpen(nextOpen);
+              if (nextOpen && managedUsers.length === 0 && !usersLoading) {
+                void fetchManagedUsers();
+              }
+            }}
+            className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] active:bg-[#F3F4F6] transition-colors"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Users className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+              <span className="text-xs font-bold text-[#141518] truncate">
+                成员 AI 气泡单独管控
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold tabular-nums shrink-0 ${
+                  usersLoading || configLoading
+                    ? 'bg-[#F3F4F6] text-[#6B7280]'
+                    : enabledMemberCount === managedUsers.length
+                      ? 'bg-[#F0FDF4] text-[#15803D]'
+                      : 'bg-[#FEF2F2] text-[#C60100]'
+                }`}
+              >
+                {usersLoading || configLoading
+                  ? '加载中...'
+                  : `已开 ${enabledMemberCount}/${managedUsers.length}`}
+              </span>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-[#6B7280] shrink-0 transition-transform duration-200 ${
+                memberDropdownOpen ? 'rotate-180 text-[#141518]' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {memberDropdownOpen && (
+            <div
+              id="admin-ai-member-dropdown-panel"
+              data-testid="admin-ai-member-dropdown"
+              className="px-4 pb-3.5 pt-1 space-y-2.5 bg-[#FAFBFD] border-t border-[#F0F2F5]"
+            >
+              {!configLoading && config && !config.bubbleEnabled && (
+                <p className="text-[11px] text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-2.5 py-1.5 leading-relaxed">
+                  当前全站总开关已关闭，以下成员设置会保存并在开启全站开关后生效。
+                </p>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    placeholder="搜索球手昵称、账号或球号..."
+                    aria-label="搜索成员 AI 气泡权限"
+                    className="w-full h-9 pl-8 pr-2.5 rounded-xl border border-[#E6E8EC] bg-white focus:border-[#C60100] focus:outline-none text-xs text-[#141518]"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    batchUpdating ||
+                    usersLoading ||
+                    managedUsers.length === 0 ||
+                    enabledMemberCount === managedUsers.length
+                  }
+                  onClick={() => void handleBatchUserAccess(false)}
+                  className="h-9 px-2.5 rounded-xl border border-[#E6E8EC] bg-white hover:bg-[#F3F4F6] disabled:opacity-40 text-[11px] font-semibold text-[#141518] whitespace-nowrap shrink-0"
+                >
+                  全部打开
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    batchUpdating ||
+                    usersLoading ||
+                    managedUsers.length === 0 ||
+                    enabledMemberCount === 0
+                  }
+                  onClick={() => void handleBatchUserAccess(true)}
+                  className="h-9 px-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-40 text-[11px] font-semibold text-[#C60100] whitespace-nowrap shrink-0"
+                >
+                  全部隐藏
+                </button>
+              </div>
+
+              {usersLoading && managedUsers.length === 0 ? (
+                <p className="text-xs text-[#9CA3AF] text-center py-4">正在加载成员列表...</p>
+              ) : filteredManagedUsers.length === 0 ? (
+                <p className="text-xs text-[#9CA3AF] text-center py-4">未找到匹配的成员账号</p>
+              ) : (
+                <div className="max-h-[280px] overflow-y-auto overscroll-y-contain rounded-xl border border-[#ECEEF2] bg-white divide-y divide-[#F0F2F5]">
+                  {filteredManagedUsers.map((u) => {
+                    const isDisabled = disabledUserIdSet.has(u.id);
+                    const busy = batchUpdating || togglingUserId === u.id;
+                    return (
+                      <div
+                        key={u.id}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PlayerAvatar
+                            nickname={u.nickname}
+                            jerseyNumber={u.jerseyNumber}
+                            avatarBg={u.avatarBg}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-[#141518] truncate max-w-[120px]">
+                                {u.nickname}
+                              </span>
+                              {u.role === 'admin' && (
+                                <span className="px-1 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[9px] font-semibold leading-none shrink-0">
+                                  管理
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#6B7280] tabular-nums truncate mt-0.5">
+                              {u.account} · #{u.jerseyNumber} ·{' '}
+                              <span className={isDisabled ? 'text-[#C60100] font-medium' : 'text-[#15803D]'}>
+                                {isDisabled ? '已隐藏气泡' : '已开启'}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!isDisabled}
+                          aria-label={`${isDisabled ? '打开' : '隐藏'} ${u.nickname} 的 AI 气泡`}
+                          disabled={busy}
+                          onClick={() => void handleToggleUserAccess(u.id, !isDisabled)}
+                          className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
+                            !isDisabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+                          }`}
+                        >
+                          <span
+                            className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                              !isDisabled ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* 1. Super-Admin Exclusive Model & API Key Configuration Card */}

@@ -10,7 +10,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  Shield,
   ShieldCheck,
   Trash2,
   UserPlus,
@@ -31,7 +30,12 @@ import type {
 } from '../shared/types';
 import { UserActivityModal } from './UserActivityModal';
 import { BottomSheetModal } from './BottomSheetModal';
-import { AVATAR_BG_CLASS_MAP, getDefaultAvatarBgHex, PlayerAvatar } from './PlayerAvatar';
+import {
+  AVATAR_BG_CLASS_MAP,
+  getDefaultAvatarBgHex,
+  PlayerAvatar,
+  SuperAdminAvatar,
+} from './PlayerAvatar';
 
 interface AdminUsersPanelProps {
   currentUser: PublicPlayer;
@@ -404,9 +408,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {u.hiddenFromRoster ? (
-                      <div className="w-11 h-11 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
-                        <Shield className="w-5 h-5 text-[#F87171]" aria-hidden="true" />
-                      </div>
+                      <SuperAdminAvatar size="md" />
                     ) : (
                       <PlayerAvatar
                         nickname={u.nickname}

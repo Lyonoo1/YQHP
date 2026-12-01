@@ -988,6 +988,33 @@ async function startServer() {
   );
 
   router.patch(
+    '/api/admin/ai/users/access',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const rawUserIds = req.body?.userIds;
+      const disabled = Boolean(req.body?.disabled);
+      if (!Array.isArray(rawUserIds)) {
+        res.status(400).json({ error: '缺少有效的目标用户列表' });
+        return;
+      }
+      const uniqueIds = Array.from(
+        new Set(
+          rawUserIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .map((id) => id.trim()),
+        ),
+      );
+      const targets = uniqueIds.map((userId) => {
+        const target = store.getUserPublicById(userId);
+        return { userId, role: target?.role };
+      });
+      const result = aiStore.setUsersAiDisabledBatch(targets, disabled);
+      res.json(result);
+    },
+  );
+
+  router.patch(
     '/api/admin/ai/users/:userId/access',
     requireAuth,
     requireSuperAdmin,
@@ -1000,7 +1027,12 @@ async function startServer() {
         res.status(400).json({ error: result.error });
         return;
       }
-      res.json({ ok: true, userId: targetId, disabled: result.disabled });
+      res.json({
+        ok: true,
+        userId: targetId,
+        disabled: result.disabled,
+        disabledUserIds: result.disabledUserIds,
+      });
     },
   );
 

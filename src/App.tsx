@@ -214,6 +214,13 @@ export default function App() {
 
   const aiStatus = data?.aiStatus ?? DEFAULT_AI_STATUS;
   const currentUserId = data?.currentUser?.id ?? null;
+  const isSuperAdminUser = Boolean(
+    data?.currentUser &&
+      (data.currentUser.role === 'super_admin' || data.currentUser.hiddenFromRoster),
+  );
+  const aiAvailableForCurrentUser = Boolean(
+    data?.currentUser && aiStatus.bubbleEnabled && (isSuperAdminUser || !aiStatus.userDisabled),
+  );
 
   useEffect(() => {
     if (!currentUserId) {
@@ -225,10 +232,10 @@ export default function App() {
   }, [currentUserId]);
 
   useEffect(() => {
-    if (!aiStatus.bubbleEnabled && aiChatOpen) {
+    if (!aiAvailableForCurrentUser && aiChatOpen) {
       setAiChatOpen(false);
     }
-  }, [aiChatOpen, aiStatus.bubbleEnabled]);
+  }, [aiAvailableForCurrentUser, aiChatOpen]);
 
   const updateAiPrefs = useCallback(
     (updater: (prev: AiUserPreferences) => AiUserPreferences) => {
@@ -519,12 +526,8 @@ export default function App() {
           onSuccess={handleAuthSuccess}
         />
 
-        {/* Compact Edge-Dockable AI Floating Ball (Controlled globally by Super Admin + Player Preference) */}
-        {data?.currentUser &&
-          aiStatus.bubbleEnabled &&
-          (data.currentUser.role === 'super_admin' ||
-            data.currentUser.hiddenFromRoster ||
-            aiPrefs.visible) && (
+        {/* Compact Edge-Dockable AI Floating Ball (Controlled by Super Admin global & per-user switches + Player Preference) */}
+        {aiAvailableForCurrentUser && (isSuperAdminUser || aiPrefs.visible) && (
           <AiFloatingBall
             prefs={aiPrefs}
             containerRef={shellRef}
@@ -534,7 +537,7 @@ export default function App() {
         )}
 
         {/* AI Basketball Scout Chat Drawer */}
-        {data?.currentUser && aiStatus.bubbleEnabled && (
+        {aiAvailableForCurrentUser && data?.currentUser && (
           <AiChatSheet
             open={aiChatOpen}
             currentUser={data.currentUser}

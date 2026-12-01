@@ -8,7 +8,6 @@ import {
   MessageSquare,
   RefreshCw,
   Search,
-  Shield,
   Star,
   Swords,
   ThumbsUp,
@@ -23,7 +22,7 @@ import type {
   PublicUserActivityResponse,
   UserRole,
 } from '../shared/types';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 
 export interface ActivityFallbackUser {
@@ -293,9 +292,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
         >
           <div className="flex items-center gap-2.5 min-w-0">
             {isHiddenAdmin ? (
-              <div className="w-10 h-10 rounded-xl bg-[#141518] text-white flex items-center justify-center shrink-0">
-                <Shield className="w-5 h-5 text-[#F87171]" aria-hidden="true" />
-              </div>
+              <SuperAdminAvatar size="sm" />
             ) : (
               <PlayerAvatar
                 nickname={displayNickname}
