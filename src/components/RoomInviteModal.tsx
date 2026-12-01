@@ -180,7 +180,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     <BottomSheetModal
       ariaLabel={`邀请球手加入 ${room.title}`}
       onClose={onClose}
-      panelClassName="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 sm:px-5 pt-2 pb-6 shadow-2xl flex flex-col"
+      panelClassName="w-full max-w-[460px] h-[78dvh] max-h-[620px] bg-white rounded-t-3xl sm:rounded-2xl px-4 sm:px-5 pt-2 pb-6 shadow-2xl flex flex-col"
     >
         <div
           data-sheet-drag-zone="true"

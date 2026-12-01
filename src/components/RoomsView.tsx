@@ -1123,7 +1123,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           ariaLabel="约球记录"
           onClose={() => setHistoryOpen(false)}
           showHandle={false}
-          panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
             <div
               data-sheet-drag-zone="true"

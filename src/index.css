@@ -141,9 +141,51 @@ html[data-ios-standalone="true"] #ios-top-edge {
   animation: upcomingBreathGold 1.85s ease-in-out infinite;
 }
 
+@keyframes sheetBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetPanelIn {
+  from {
+    opacity: 0.72;
+    transform: translate3d(0, 36px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.sheet-backdrop-enter {
+  animation: sheetBackdropIn 180ms ease-out both;
+}
+
+.sheet-panel-enter {
+  animation: sheetPanelIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-panel-gpu {
+  will-change: transform;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout style;
+}
+
+.sheet-scroll-layer {
+  contain: layout style;
+  -webkit-overflow-scrolling: touch;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .upcoming-breath-red,
-  .upcoming-breath-gold {
+  .upcoming-breath-gold,
+  .sheet-backdrop-enter,
+  .sheet-panel-enter {
     animation: none;
   }
 }

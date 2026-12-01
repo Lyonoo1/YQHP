@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronRight,
   Clock,
   Crown,
-  Lock,
   MapPin,
   MessageSquare,
   RefreshCw,
@@ -96,6 +95,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const [activity, setActivity] = useState<
     AdminUserActivityResponse | PublicUserActivityResponse | null
   >(null);
+  const [activityUserId, setActivityUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<ActivityTab>('all');
@@ -103,6 +103,10 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const [commentFilter, setCommentFilter] = useState<CommentDirectionFilter>('all');
   const [keyword, setKeyword] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const commitRafRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
   const loadActivity = useCallback(
     async (targetId: string) => {
@@ -113,7 +117,14 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
           mode === 'admin'
             ? await api.adminGetUserActivity(targetId)
             : await api.getPlayerActivity(targetId);
-        setActivity(res);
+        if (commitRafRef.current !== null) {
+          window.cancelAnimationFrame(commitRafRef.current);
+        }
+        commitRafRef.current = window.requestAnimationFrame(() => {
+          commitRafRef.current = null;
+          setActivity(res);
+          setActivityUserId(targetId);
+        });
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载个人活动记录失败');
       } finally {
@@ -124,8 +135,24 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   );
 
   useEffect(() => {
+    return () => {
+      if (commitRafRef.current !== null) {
+        window.cancelAnimationFrame(commitRafRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (commitRafRef.current !== null) {
+      window.cancelAnimationFrame(commitRafRef.current);
+      commitRafRef.current = null;
+    }
     if (!userId) {
       setActivity(null);
+      setActivityUserId(null);
       setError(null);
       setTab('all');
       setRatingFilter('all');
@@ -135,6 +162,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
       return;
     }
     setActivity(null);
+    setActivityUserId(null);
     setTab('all');
     setRatingFilter('all');
     setCommentFilter('all');
@@ -147,6 +175,13 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
     setTab(next);
     setKeyword('');
     setVisibleLimit(PAGE_SIZE);
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      scrollBodyRef.current?.scrollTo({ top: 0 });
+    });
   };
 
   const givenRatings = activity?.givenRatings ?? [];
@@ -242,12 +277,14 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const showCommentsSearch = tab === 'comments' && totalComments > 8;
   const showRoomsSearch = tab === 'rooms' && joinedRooms.length > 6;
 
+  const isInitialLoading = (loading || activityUserId !== userId) && !error;
+
   return (
     <BottomSheetModal
       ariaLabel={`${displayNickname} 的个人活动记录`}
       onClose={onClose}
       zIndexClass="z-[60]"
-      panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-4 pt-2 pb-6 shadow-2xl flex flex-col"
+      panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-white rounded-t-3xl sm:rounded-2xl px-4 pt-2 pb-6 shadow-2xl flex flex-col"
     >
         {/* Header */}
         <div
@@ -503,15 +540,11 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
         )}
 
         {/* Body Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto app-scroll mt-2.5 space-y-3 pr-0.5">
-          {mode === 'public' && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#ECEEF2] text-[11px] text-[#6B7280]">
-              <Lock className="w-3 h-3 text-[#9CA3AF] shrink-0" aria-hidden="true" />
-              <span>已自动隐藏登录账号及匿名评论等隐私信息</span>
-            </div>
-          )}
-
-          {loading && !activity ? (
+        <div
+          ref={scrollBodyRef}
+          className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer will-change-transform mt-2.5 space-y-3 pr-0.5"
+        >
+          {isInitialLoading ? (
             <div className="space-y-2.5 py-1">
               <div className="h-16 rounded-xl bg-[#F3F4F6] animate-pulse" />
               <div className="h-16 rounded-xl bg-[#F3F4F6] animate-pulse" />

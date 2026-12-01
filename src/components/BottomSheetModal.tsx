@@ -31,8 +31,10 @@ function hasScrolledAncestor(target: HTMLElement | null, boundary: HTMLElement |
 }
 
 /**
- * 通用底部弹窗容器：支持顶部把手/标题栏及内容滚到顶部时向下滑动关闭（兼容触屏与鼠标拖拽），
- * 同时支持点击遮罩层与按 ESC 关闭。
+ * 通用底部弹窗容器：
+ * - 通过双帧 requestAnimationFrame 调度进场过渡并缓存高度，消除挂载与高度变化时的布局抖动；
+ * - 下拉手势位移使用 requestAnimationFrame 节流直接写入 GPU transform（零中间 React 重渲染）；
+ * - 配合 CSS will-change: transform 提前提升合成层，保证触屏与鼠标拖拽全程顺滑。
  */
 export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   ariaLabel,
@@ -43,11 +45,15 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   showHandle = true,
   dismissDisabled = false,
 }) => {
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const sheetHeightRef = useRef<number>(480);
   const closeCalledRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingOffsetRef = useRef<number>(0);
 
-  const [offsetY, setOffsetY] = useState(0);
+  const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
 
@@ -69,23 +75,71 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     samples: [],
   });
 
+  // 双帧 requestAnimationFrame 进场 + 异步测量高度，避免挂载首帧同步 reflow 引起的抖动
+  useEffect(() => {
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      const measured = panelRef.current?.getBoundingClientRect().height;
+      if (measured && measured > 0) {
+        sheetHeightRef.current = measured;
+      }
+      raf2 = window.requestAnimationFrame(() => {
+        setIsEntered(true);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  // 使用 rAF 节流的 ResizeObserver 追踪内容高度变化，避免拖拽时同步测量抖动
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel || typeof ResizeObserver === 'undefined') return;
+    let measureRaf = 0;
+    const observer = new ResizeObserver(() => {
+      if (measureRaf) window.cancelAnimationFrame(measureRaf);
+      measureRaf = window.requestAnimationFrame(() => {
+        const h = panel.getBoundingClientRect().height;
+        if (h > 0) {
+          sheetHeightRef.current = h;
+        }
+      });
+    });
+    observer.observe(panel);
+    return () => {
+      observer.disconnect();
+      if (measureRaf) window.cancelAnimationFrame(measureRaf);
+    };
+  }, []);
+
+  const cancelPendingDragFrame = useCallback(() => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+  }, []);
+
   const triggerAnimatedClose = useCallback(() => {
     if (dismissDisabled || closeCalledRef.current) return;
     closeCalledRef.current = true;
+    cancelPendingDragFrame();
     setIsDragging(false);
     setIsClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
       onClose();
-    }, 175);
-  }, [dismissDisabled, onClose]);
+    }, 180);
+  }, [cancelPendingDragFrame, dismissDisabled, onClose]);
 
   useEffect(() => {
     return () => {
+      cancelPendingDragFrame();
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
       }
     };
-  }, []);
+  }, [cancelPendingDragFrame]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -98,6 +152,19 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   }, [dismissDisabled, triggerAnimatedClose]);
 
   useEffect(() => {
+    const applyDragFrame = () => {
+      dragRafRef.current = null;
+      const offset = pendingOffsetRef.current;
+      const panel = panelRef.current;
+      const backdrop = backdropRef.current;
+      if (panel) {
+        panel.style.transform = `translate3d(0, ${offset}px, 0)`;
+      }
+      if (backdrop) {
+        backdrop.style.opacity = String(computeBackdropOpacity(offset, sheetHeightRef.current));
+      }
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       const state = dragStateRef.current;
       if (!state.active || e.pointerId !== state.pointerId) return;
@@ -107,14 +174,16 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
       if (!state.engaged) {
         if (dy < -6) {
-          // 用户向上滑动（正常浏览内容），立即放弃下拉关闭追踪
           state.active = false;
           return;
         }
         if (!shouldActivateVerticalDrag(dx, dy)) {
           return;
         }
-        if (!state.fromHandle && hasScrolledAncestor(e.target as HTMLElement | null, panelRef.current)) {
+        if (
+          !state.fromHandle &&
+          hasScrolledAncestor(e.target as HTMLElement | null, panelRef.current)
+        ) {
           state.active = false;
           return;
         }
@@ -126,8 +195,10 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         e.preventDefault();
       }
 
-      const nextOffset = computeDragOffset(dy);
-      setOffsetY(nextOffset);
+      pendingOffsetRef.current = computeDragOffset(dy);
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(applyDragFrame);
+      }
 
       const now = performance.now();
       state.samples.push({ y: e.clientY, t: now });
@@ -147,6 +218,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       state.engaged = false;
       state.pointerId = -1;
       state.samples = [];
+      cancelPendingDragFrame();
 
       if (!wasEngaged) return;
 
@@ -160,12 +232,20 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         }
       }
 
-      const sheetHeight = panelRef.current?.getBoundingClientRect().height ?? 480;
+      const sheetHeight = sheetHeightRef.current || 480;
       if (shouldDismissSheet({ offsetY: finalOffset, sheetHeight, velocityY })) {
         triggerAnimatedClose();
       } else {
+        pendingOffsetRef.current = 0;
         setIsDragging(false);
-        setOffsetY(0);
+        window.requestAnimationFrame(() => {
+          if (panelRef.current) {
+            panelRef.current.style.transform = 'translate3d(0, 0, 0)';
+          }
+          if (backdropRef.current) {
+            backdropRef.current.style.opacity = '1';
+          }
+        });
       }
     };
 
@@ -177,7 +257,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', finishDrag);
     };
-  }, [triggerAnimatedClose]);
+  }, [cancelPendingDragFrame, triggerAnimatedClose]);
 
   const handlePanelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dismissDisabled || isClosing) return;
@@ -208,31 +288,35 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     };
   };
 
-  const sheetHeight = panelRef.current?.getBoundingClientRect().height ?? 480;
-  const backdropOpacity = isClosing ? 0 : computeBackdropOpacity(offsetY, sheetHeight);
+  const backdropStyle: React.CSSProperties = {
+    opacity: isClosing ? 0 : isEntered ? 1 : 0,
+    transition: isDragging ? 'none' : 'opacity 180ms ease-out',
+    willChange: 'opacity',
+  };
 
-  const panelTransform = isClosing
-    ? 'translate3d(0, 100%, 0)'
-    : offsetY > 0
-      ? `translate3d(0, ${offsetY}px, 0)`
-      : 'translate3d(0, 0, 0)';
-
-  const panelTransition = isDragging
-    ? 'none'
-    : isClosing
-      ? 'transform 175ms ease-out'
-      : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+  const panelStyle: React.CSSProperties = {
+    transform: isClosing
+      ? 'translate3d(0, 100%, 0)'
+      : isEntered
+        ? 'translate3d(0, 0, 0)'
+        : 'translate3d(0, 28px, 0)',
+    opacity: isEntered && !isClosing ? 1 : isClosing ? 0.92 : 0.72,
+    transition: isDragging
+      ? 'none'
+      : isClosing
+        ? 'transform 180ms ease-out, opacity 180ms ease-out'
+        : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
+    willChange: 'transform',
+  };
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px]`}
+      ref={backdropRef}
+      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      style={{
-        opacity: backdropOpacity,
-        transition: isDragging ? 'none' : 'opacity 180ms ease-out',
-      }}
+      style={backdropStyle}
       onClick={(e) => {
         if (e.target === e.currentTarget && !dismissDisabled) {
           triggerAnimatedClose();
@@ -243,12 +327,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ref={panelRef}
         onPointerDown={handlePanelPointerDown}
         data-sheet-panel="true"
-        className={panelClassName}
-        style={{
-          transform: panelTransform,
-          transition: panelTransition,
-          willChange: isDragging || isClosing ? 'transform' : undefined,
-        }}
+        className={`sheet-panel-gpu will-change-transform ${panelClassName}`}
+        style={panelStyle}
       >
         {showHandle && (
           <div

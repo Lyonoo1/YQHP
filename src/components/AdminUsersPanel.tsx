@@ -832,7 +832,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
         aria-modal="true"
         aria-label="账号管理后台"
       >
-        <div className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col shadow-xl">
+        <div className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col shadow-xl sheet-panel-gpu will-change-transform">
           <header className="shrink-0 bg-[#C60100] text-white pt-safe">
             <div className="h-[52px] px-3 flex items-center justify-between">
               <button
@@ -848,7 +848,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
               <span className="w-14" aria-hidden="true" />
             </div>
           </header>
-          <div className="flex-1 min-h-0 overflow-y-auto app-scroll px-3 pt-3 pb-8">
+          <div className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer will-change-transform px-3 pt-3 pb-8">
             {content}
           </div>
         </div>
