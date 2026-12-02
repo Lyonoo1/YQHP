@@ -816,35 +816,25 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   return (
     <div className="px-3 pt-3 pb-6 space-y-3">
       {/* Top Action Header */}
-      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-3.5 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-base font-bold text-[#141518]">园区自定义约球房</h1>
-            <button
-              type="button"
-              data-testid="rooms-records-btn"
-              onClick={() => setHistoryOpen(true)}
-              aria-label={`查看记录，共 ${roomHistory.length} 条`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4F5F7] hover:bg-[#E9ECEF] active:scale-[0.98] text-[11px] font-medium text-[#4B5563] hover:text-[#141518] transition-all tabular-nums shrink-0"
-            >
-              <History className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
-              <span>记录</span>
-              {roomHistory.length > 0 && (
-                <span className="text-[#6B7280]">{roomHistory.length}</span>
-              )}
-              <ChevronRight className="w-3 h-3 text-[#9CA3AF] -ml-0.5 shrink-0" aria-hidden="true" />
-            </button>
-          </div>
-          <p className="text-xs text-[#6B7280] mt-1 leading-snug">
-            半场 2v2-4v4 / 全场 5v5，点空位报名或邀好友
-          </p>
-        </div>
+      <section className="flex items-center justify-between gap-3">
+        <h1 className="sr-only">园区自定义约球房</h1>
+        <button
+          type="button"
+          data-testid="rooms-records-btn"
+          onClick={() => setHistoryOpen(true)}
+          aria-label="查看记录"
+          className="inline-flex items-center gap-1.5 min-h-[36px] pl-3 pr-2 rounded-xl bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] active:scale-[0.98] text-xs font-semibold text-[#B91C1C] transition-all tabular-nums shrink-0"
+        >
+          <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>记录</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[#B91C1C]/60 -ml-0.5 shrink-0" aria-hidden="true" />
+        </button>
         <button
           type="button"
           onClick={openCreateModal}
-          className="min-h-[44px] px-3.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-transform"
+          className="min-h-[36px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 whitespace-nowrap transition-transform"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-3.5 h-3.5" />
           <span>创建房间</span>
         </button>
       </section>
@@ -1564,7 +1554,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           }}
           zIndexClass="z-40"
           showHandle={false}
-          panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          panelClassName="w-full max-w-[460px] h-[90dvh] max-h-[90dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
             <div
               data-sheet-drag-zone="true"
