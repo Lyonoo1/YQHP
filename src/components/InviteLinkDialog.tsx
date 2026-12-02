@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Clock, Eye, EyeOff, Link2, Lock, Swords, UserCheck, Users, X } from 'lucide-react';
+import { Check, Clock, Eye, EyeOff, Link2, Lock, Swords, UserCheck, Users } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import {
   getAvailableSlotsForTeam,
@@ -115,14 +115,6 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               <Link2 className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
               <h2 className="text-base font-bold">邀请链接已失效</h2>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭提示"
-              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
           <p className="text-sm text-[#4B5563] leading-relaxed">
             该约球房间已结束归档，或已被房主/管理员删除。你可以直接查看当前园区里的其他约球房间。
@@ -153,14 +145,6 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
             <Lock className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
             <h2 className="text-base font-bold">约饭专属验证保护</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭提示"
-            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
         <p className="text-sm text-[#4B5563] leading-relaxed">
           「{room.title}」为房主集权管理的约饭局，不支持通过普通约球链接直接加入。请向房主获取本人专属邀请链接，或在房间列表中提交入局申请等待房主审批。
@@ -303,14 +287,6 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               收到约球邀请
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭邀请弹窗"
-            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {/* Room Summary Card */}

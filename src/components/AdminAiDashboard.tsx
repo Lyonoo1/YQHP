@@ -17,7 +17,6 @@ import {
   SlidersHorizontal,
   Trash2,
   Users,
-  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -1470,14 +1469,6 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedUserId(null)}
-              aria-label="关闭个人 AI 用量弹窗"
-              className="w-8 h-8 rounded-lg border border-[#E6E8EC] text-[#6B7280] flex items-center justify-center shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto sheet-scroll-layer pt-3 space-y-3">
@@ -1590,14 +1581,6 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
               <SlidersHorizontal className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
               <h3 className="text-sm font-bold text-[#141518]">配额与按量费用单价设置</h3>
             </div>
-            <button
-              type="button"
-              onClick={() => setGovModalOpen(false)}
-              aria-label="关闭配额设置"
-              className="w-8 h-8 rounded-lg border border-[#E6E8EC] text-[#6B7280] flex items-center justify-center"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
 
           <form

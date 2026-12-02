@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import type { PublicPlayer } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
@@ -113,14 +113,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <h2 className="text-lg font-bold text-[#141518]">
             {mode === 'login' ? '球手登录' : '新球手注册'}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭登录弹窗"
-            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518] rounded-full"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-4 shrink-0">

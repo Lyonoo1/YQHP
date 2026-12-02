@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Link2, Lock, Search, UserPlus, UtensilsCrossed, X } from 'lucide-react';
+import { Check, Link2, Lock, Search, UserPlus, UtensilsCrossed } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
@@ -263,14 +263,6 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             {dining ? `${room.title} · 剩余 ${remainingSlots} 席` : room.title}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭邀请弹窗"
-          className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518] rounded-full shrink-0"
-        >
-          <X className="w-5 h-5" />
-        </button>
       </div>
 
       {dining ? (

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, X } from 'lucide-react';
+import { AlertCircle, Check } from 'lucide-react';
 import { api } from '../lib/api';
 import { AVATAR_BG_PALETTE, formatJerseyNumber } from '../shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from '../shared/types';
@@ -127,14 +127,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           <h2 className="text-lg font-bold text-[#141518]">
             {isHiddenAdmin ? '修改超管账号与密码' : '修改个人信息'}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭编辑资料弹窗"
-            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto pr-0.5 flex-1">

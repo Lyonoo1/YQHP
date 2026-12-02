@@ -3,7 +3,6 @@ import {
   Plus,
   Trash2,
   Users,
-  X,
   LogOut,
   CheckCircle2,
   UserPlus,
@@ -1554,80 +1553,67 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           }}
           zIndexClass="z-40"
           showHandle={false}
-          panelClassName="w-full max-w-[460px] h-[90dvh] max-h-[90dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          panelClassName="w-full max-w-[460px] h-[90dvh] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
             <div
               data-sheet-drag-zone="true"
-              className="bg-white px-4 pt-2 pb-3 border-b border-[#E6E8EC] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+              className="bg-white px-4 pt-2 pb-2.5 border-b border-[#E6E8EC] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
             >
               <div
                 data-sheet-handle="true"
-                className="w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+                className="w-full pt-0.5 pb-1.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
                 title="向下滑动关闭"
               >
                 <div className="w-10 h-1 bg-[#D8DCE2] rounded-full" />
               </div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 shrink-0">
                   <History className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
-                  <h2 className="text-base font-bold text-[#141518] tabular-nums truncate">
-                    记录（{roomHistory.length}）
-                  </h2>
+                  <h2 className="text-base font-bold text-[#141518] whitespace-nowrap">记录</h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistoryOpen(false);
-                    setConfirmDeleteHistoryId(null);
-                  }}
-                  aria-label="关闭记录"
-                  className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
 
-              {/* Segmented Filter Tabs: All / Basketball / Dining */}
-              <div
-                role="tablist"
-                aria-label="筛选记录类型"
-                className="grid grid-cols-3 gap-1 p-1 bg-[#F2F4F7] rounded-xl mt-2.5"
-              >
-                {(
-                  [
-                    { key: 'all', label: `全部 ${historyCounts.all}` },
-                    { key: 'basketball', label: `约球 ${historyCounts.basketball}` },
-                    { key: 'dining', label: `约饭 ${historyCounts.dining}` },
-                  ] as const
-                ).map((tab) => {
-                  const active = historyFilter === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      data-testid={`records-tab-${tab.key}`}
-                      aria-selected={active}
-                      onClick={() => {
-                        setHistoryFilter(tab.key);
-                        setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
-                      }}
-                      className={`min-h-[34px] rounded-lg text-xs font-semibold tabular-nums transition-colors ${
-                        active
-                          ? 'bg-white text-[#C60100] shadow-xs'
-                          : 'text-[#6B7280] hover:text-[#141518]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
+                {/* Segmented Filter Tabs: All / Basketball / Dining */}
+                <div
+                  role="tablist"
+                  aria-label="筛选记录类型"
+                  className="flex-1 min-w-0 max-w-[230px] ml-auto grid grid-cols-3 gap-0.5 p-0.5 bg-[#F2F4F7] rounded-lg"
+                >
+                  {(
+                    [
+                      { key: 'all', label: `全部 ${historyCounts.all}` },
+                      { key: 'basketball', label: `约球 ${historyCounts.basketball}` },
+                      { key: 'dining', label: `约饭 ${historyCounts.dining}` },
+                    ] as const
+                  ).map((tab) => {
+                    const active = historyFilter === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        data-testid={`records-tab-${tab.key}`}
+                        aria-selected={active}
+                        onClick={() => {
+                          setHistoryFilter(tab.key);
+                          setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
+                        }}
+                        className={`min-h-[26px] px-1 rounded-md text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors ${
+                          active
+                            ? 'bg-white text-[#C60100] shadow-xs'
+                            : 'text-[#6B7280] hover:text-[#141518]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {roomHistory.length > 4 && (
-                <div className="relative mt-2.5">
+                <div className="relative mt-2">
                   <Search
-                    className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -1639,7 +1625,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     }}
                     aria-label="搜索记录"
                     placeholder="搜索房间名、场地/餐厅或成员..."
-                    className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-xs text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                    className="w-full h-8 pl-8 pr-3 rounded-lg border border-[#E6E8EC] bg-[#FAFBFD] text-xs text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                   />
                 </div>
               )}
@@ -2086,14 +2072,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             <h2 className="text-lg font-bold text-[#141518]">
               {courtType === 'dining' ? '发起约饭局' : '创建比赛房间'}
             </h2>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(false)}
-              aria-label="关闭创建房间弹窗"
-              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
           <form
@@ -2389,14 +2367,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <UtensilsCrossed className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
                   <h2 className="text-lg font-bold text-[#141518]">编辑约饭局信息</h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingRoom(null)}
-                  aria-label="关闭编辑约饭弹窗"
-                  className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
 
               <form
@@ -2571,14 +2541,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 <div>
                   <h2 className="text-lg font-bold text-[#141518]">编辑房间信息</h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingRoom(null)}
-                  aria-label="关闭编辑房间弹窗"
-                  className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
 
               <form
@@ -2740,14 +2702,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
           >
             <h2 className="text-base font-bold text-[#141518]">{pendingActionCopy.title}</h2>
-            <button
-              type="button"
-              onClick={() => setPendingRoomAction(null)}
-              aria-label="关闭确认弹窗"
-              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
           <p className="text-xs text-[#6B7280] truncate">「{pendingRoomAction.room.title}」</p>
@@ -2792,15 +2746,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             <h2 className="text-base font-bold text-[#141518]">
               {kickTarget.isDining ? '请离约饭成员' : '移出房间成员'}
             </h2>
-            <button
-              type="button"
-              disabled={kicking}
-              onClick={() => setKickTarget(null)}
-              aria-label="关闭移出确认弹窗"
-              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] disabled:opacity-45"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
           <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3">

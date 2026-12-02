@@ -14,7 +14,6 @@ import {
   Trash2,
   UserPlus,
   UtensilsCrossed,
-  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -574,14 +573,6 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
               <h3 className="text-lg font-bold text-[#141518]">
                 {formMode === 'create' ? '新增球手账号' : '编辑账号 / 重置密码'}
               </h3>
-              <button
-                type="button"
-                onClick={closeFormModal}
-                aria-label="关闭账号编辑弹窗"
-                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
 
             <form onSubmit={handleFormSubmit} className="flex flex-col min-h-0 flex-1">

@@ -165,6 +165,18 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
               <h2 className="text-[15px] font-bold text-[#141518] truncate max-w-[195px]">
                 {room.title}
               </h2>
+              {canManage && room.status !== 'ended' && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onOpenEdit(room)}
+                  aria-label={`编辑约饭 ${room.title}`}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100] hover:text-[#C60100] text-[11px] font-medium text-[#4B5563] shrink-0 transition-colors"
+                >
+                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                  <span>编辑</span>
+                </button>
+              )}
               {isLocked && (
                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#F3F4F6] text-[#4B5563] text-[10px] font-semibold leading-none shrink-0">
                   <Lock className="w-2.5 h-2.5" aria-hidden="true" />
@@ -375,9 +387,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                       disabled={isBusy || isFull}
                       onClick={() => onRespondJoinRequest(room.id, req, 'approve')}
                       aria-label={`同意 ${req.nickname} 加入约饭`}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[11px] font-semibold flex items-center gap-0.5 disabled:opacity-45 whitespace-nowrap"
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[11px] font-semibold flex items-center justify-center disabled:opacity-45 whitespace-nowrap"
                     >
-                      <Check className="w-3 h-3" />
                       <span>同意</span>
                     </button>
                     <button
@@ -569,25 +580,25 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
 
       {/* Manager Control Footer (Host or Super Admin) */}
       {canManage && (
-        <div className="px-3.5 py-2.5 bg-white border-t border-[#F5E6C8] space-y-2 text-xs">
-          <button
-            type="button"
-            disabled={isBusy || isFull}
-            onClick={() => onOpenInvite(room.id)}
-            aria-label={`邀请好友加入约饭 ${room.title}`}
-            className="w-full min-h-[38px] px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>邀请好友</span>
-          </button>
+        <div className="px-3.5 py-2.5 bg-white border-t border-[#F5E6C8] text-xs">
+          <div className="flex items-center justify-end gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={isBusy || isFull}
+              onClick={() => onOpenInvite(room.id)}
+              aria-label={`邀请好友加入约饭 ${room.title}`}
+              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#D97706]/45 text-[#B45309] hover:bg-[#FFFBEB] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors"
+            >
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>邀请</span>
+            </button>
 
-          <div className="grid grid-cols-4 gap-1.5">
             <button
               type="button"
               disabled={isBusy}
               onClick={() => onToggleLock(room)}
               aria-label={isLocked ? `开放外部申请 ${room.title}` : `锁定外部申请 ${room.title}`}
-              className={`min-h-[36px] px-1.5 rounded-lg border font-medium flex items-center justify-center gap-1 whitespace-nowrap ${
+              className={`min-h-[36px] px-3 rounded-lg border font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
                 isLocked
                   ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309]'
                   : 'border-[#E6E8EC] bg-[#FAFBFD] text-[#374151]'
@@ -609,20 +620,9 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => onOpenEdit(room)}
-              aria-label={`编辑约饭 ${room.title}`}
-              className="min-h-[36px] px-1.5 rounded-lg border border-[#E6E8EC] bg-[#FAFBFD] text-[#374151] hover:text-[#141518] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
-            >
-              <Pencil className="w-3.5 h-3.5 shrink-0" />
-              <span>编辑</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isBusy}
               onClick={() => onEndDining(room)}
               aria-label={`结束约饭 ${room.title}`}
-              className="min-h-[36px] px-1.5 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap"
+              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>结束</span>
@@ -633,7 +633,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
               disabled={isBusy}
               onClick={() => onDeleteDining(room)}
               aria-label={`解散约饭 ${room.title}`}
-              className="min-h-[36px] px-1.5 rounded-lg border border-[#FEE2E2] bg-[#FEF2F2]/60 text-[#B91C1C] hover:bg-[#FEE2E2] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
+              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#FEE2E2] bg-[#FEF2F2]/60 text-[#B91C1C] hover:bg-[#FEE2E2] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>解散</span>

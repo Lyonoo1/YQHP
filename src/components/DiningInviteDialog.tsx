@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   Users,
   UtensilsCrossed,
-  X,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import {
@@ -166,14 +165,6 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
             {isOpenInvite ? '约饭邀请' : '约饭本人专属邀请'}
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭约饭邀请验证弹窗"
-          className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-        >
-          <X className="w-5 h-5" />
-        </button>
       </div>
 
       <div className="space-y-3 overflow-y-auto flex-1 pr-0.5">

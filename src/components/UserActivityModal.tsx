@@ -11,7 +11,6 @@ import {
   Star,
   Swords,
   ThumbsUp,
-  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { ROOM_MODE_CONFIGS } from '../shared/scoring';
@@ -343,50 +342,25 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭活动记录弹窗"
-              className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518] rounded-full"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
         </div>
 
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-4 gap-2 py-2.5 border-b border-[#F0F2F5] text-center shrink-0">
-          <div className="rounded-xl bg-[#FAFBFD] border border-[#EEF0F4] py-2">
-            <p className="font-score text-lg font-extrabold text-[#C60100] leading-none tabular-nums">
-              {givenRatings.length}
-            </p>
-            <p className="text-[10px] text-[#6B7280] mt-1">发出打分</p>
-          </div>
-          <div className="rounded-xl bg-[#FAFBFD] border border-[#EEF0F4] py-2">
-            <p className="font-score text-lg font-extrabold text-[#D97706] leading-none tabular-nums">
-              {receivedRatings.length}
-            </p>
-            <p className="text-[10px] text-[#6B7280] mt-1">收到打分</p>
-          </div>
-          <div className="rounded-xl bg-[#FAFBFD] border border-[#EEF0F4] py-2">
-            <p className="font-score text-lg font-extrabold text-[#141518] leading-none tabular-nums">
-              {authoredComments.length}
-            </p>
-            <p className="text-[10px] text-[#6B7280] mt-1">
-              {mode === 'public' ? '公开评论' : '发表评论'}
-            </p>
-          </div>
-          <div className="rounded-xl bg-[#FAFBFD] border border-[#EEF0F4] py-2">
-            <p className="font-score text-lg font-extrabold text-[#15803D] leading-none tabular-nums">
-              {joinedRooms.length}
-            </p>
-            <p className="text-[10px] text-[#6B7280] mt-1">参与约球</p>
-          </div>
-        </div>
+        {/* Summary KPI Line */}
+        <p className="py-2 border-b border-[#F0F2F5] text-[11px] text-[#6B7280] tabular-nums shrink-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span>发出打分 {givenRatings.length}</span>
+          <span aria-hidden="true">·</span>
+          <span>收到打分 {receivedRatings.length}</span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {mode === 'public' ? '公开评论' : '发表评论'} {authoredComments.length}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>参与约球 {joinedRooms.length}</span>
+        </p>
 
         {/* Category Filter Tabs */}
         <div
-          className="grid grid-cols-4 gap-1 p-1 mt-2.5 rounded-xl bg-[#F2F4F7] shrink-0"
+          className="grid grid-cols-4 gap-0.5 p-0.5 mt-2 rounded-lg bg-[#F2F4F7] shrink-0"
           role="tablist"
           aria-label="个人活动分类"
         >
@@ -404,7 +378,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
               role="tab"
               aria-selected={tab === item.key}
               onClick={() => switchTab(item.key)}
-              className={`min-h-[34px] rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+              className={`min-h-[26px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
                 tab === item.key
                   ? 'bg-white text-[#C60100] shadow-xs'
                   : 'text-[#6B7280] hover:text-[#141518]'
