@@ -7,7 +7,12 @@ import {
   saveAiPreferences,
   type AiUserPreferences,
 } from './lib/aiDock';
-import { isAdminRole, parseRoomInviteSearch, type ParsedRoomInviteLink } from './shared/scoring';
+import {
+  isAdminRole,
+  isValidBootstrapResponse,
+  parseRoomInviteSearch,
+  type ParsedRoomInviteLink,
+} from './shared/scoring';
 import type { AiPublicStatus, BootstrapResponse, PublicPlayer } from './shared/types';
 import { AiChatSheet } from './components/AiChatSheet';
 import { AiFloatingBall } from './components/AiFloatingBall';
@@ -107,6 +112,9 @@ export default function App() {
     try {
       if (!silent) setError(null);
       const payload = await api.bootstrap();
+      if (!isValidBootstrapResponse(payload)) {
+        throw new Error('园区数据格式异常，请稍后重试');
+      }
       setData(payload);
       setMsLeft(payload.msUntilReset);
     } catch (err) {
@@ -170,10 +178,17 @@ export default function App() {
     showToast('已退出登录');
   }, [fetchBootstrap, showToast]);
 
-  const handleDataUpdate = useCallback((next: BootstrapResponse) => {
-    setData(next);
-    setMsLeft(next.msUntilReset);
-  }, []);
+  const handleDataUpdate = useCallback(
+    (next: BootstrapResponse) => {
+      if (!isValidBootstrapResponse(next)) {
+        void fetchBootstrap(true);
+        return;
+      }
+      setData(next);
+      setMsLeft(next.msUntilReset);
+    },
+    [fetchBootstrap],
+  );
 
   const selectedPlayer = useMemo(() => {
     if (!selectedPlayerId || !data) return null;
@@ -572,7 +587,7 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-[340px] px-4 py-2.5 rounded-xl bg-[#141518]/92 text-white text-xs font-medium shadow-lg text-center"
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-[340px] px-4 py-2.5 rounded-xl bg-[#141518]/92 text-white text-xs font-medium shadow-lg text-center"
           >
             {toast}
           </div>

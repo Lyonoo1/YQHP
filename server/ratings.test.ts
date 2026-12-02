@@ -1,0 +1,184 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ParkHupuStore } from './store';
+
+function createTempStore(): { dir: string; store: ParkHupuStore; cleanup: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-ratings-test-'));
+  const store = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+  return {
+    dir,
+    store,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('ParkHupuStore supports same-day edit, next-day append, frozen prior-day comment stars, and weekly Monday reset', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const raterReg = store.register({
+      nickname: '每日评委',
+      account: 'RATER1',
+      password: 'password123',
+    });
+    const targetReg = store.register({
+      nickname: '园区射手',
+      account: 'SHOOT1',
+      password: 'password123',
+    });
+    assert.equal(raterReg.ok && targetReg.ok, true);
+    if (!raterReg.ok || !targetReg.ok) return;
+
+    const rater = raterReg.user;
+    const target = targetReg.user;
+
+    // Day 1: Tuesday 2026-12-01 (Asia/Shanghai)
+    const day1Morning = new Date('2026-12-01T10:00:00+08:00');
+    const day1Evening = new Date('2026-12-01T20:00:00+08:00');
+    // Day 2: Wednesday 2026-12-02 (same week)
+    const day2Morning = new Date('2026-12-02T09:00:00+08:00');
+    const day2Afternoon = new Date('2026-12-02T15:00:00+08:00');
+    // Next Monday: 2026-12-07 00:01+08:00 (new week -> resets ratings & comments)
+    const nextMonday = new Date('2026-12-07T00:01:00+08:00');
+
+    // Sync store week to Day 1
+    store.ensureDailyFreshness(day1Morning);
+
+    // 1. Day 1 morning: rate 4 stars (8分) + public comment
+    assert.equal(store.ratePlayer(rater, target.id, 4, '第一天手感不错', false, day1Morning).ok, true);
+    let boot = store.getBootstrap(rater, day1Morning);
+    let targetSummary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(targetSummary.ratingCount, 1);
+    assert.equal(targetSummary.averageScore, 8);
+    assert.equal(targetSummary.myStars, 4);
+    assert.equal(targetSummary.myWeeklyRatingCount, 1);
+    assert.equal(boot.commentsByPlayer[target.id][0]?.authorStars, 4);
+
+    // 2. Day 1 evening: re-rate to 5 stars (10分) -> updates Day 1 in place & updates Day 1 comment star
+    assert.equal(store.ratePlayer(rater, target.id, 5, undefined, false, day1Evening).ok, true);
+    boot = store.getBootstrap(rater, day1Evening);
+    targetSummary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(targetSummary.ratingCount, 1);
+    assert.equal(targetSummary.averageScore, 10);
+    assert.equal(targetSummary.myStars, 5);
+    assert.equal(targetSummary.myWeeklyRatingCount, 1);
+    assert.equal(boot.commentsByPlayer[target.id][0]?.authorStars, 5);
+
+    // 3. Day 2 morning BEFORE rating: myStars resets to null, myWeeklyRatingCount stays 1, Day 1 rating preserved
+    boot = store.getBootstrap(rater, day2Morning);
+    assert.equal(boot.currentDate, '2026-12-02');
+    targetSummary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(targetSummary.ratingCount, 1);
+    assert.equal(targetSummary.averageScore, 10);
+    assert.equal(targetSummary.myStars, null);
+    assert.equal(targetSummary.myWeeklyRatingCount, 1);
+
+    // 4. Comment on Day 2 before rating Day 2 -> authorStars must be null (does NOT inherit Day 1's 5 stars)
+    const day2CommentBeforeRate = store.addComment(
+      rater,
+      target.id,
+      '第二天先发一条未打分评论',
+      false,
+      day2Morning,
+    );
+    assert.equal(day2CommentBeforeRate.ok, true);
+    if (!day2CommentBeforeRate.ok) return;
+    assert.equal(day2CommentBeforeRate.comment.authorStars, null);
+
+    // 5. Day 2 afternoon: rate 3 stars (6分) -> appends a 2nd record!
+    // Weekly average = (10 + 6) / 2 = 8.0, ratingCount = 2, myWeeklyRatingCount = 2
+    // Day 2 comment gets updated to 3 stars, Day 1 comment stays frozen at 5 stars!
+    assert.equal(store.ratePlayer(rater, target.id, 3, undefined, false, day2Afternoon).ok, true);
+    boot = store.getBootstrap(rater, day2Afternoon);
+    targetSummary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(targetSummary.ratingCount, 2);
+    assert.equal(targetSummary.averageScore, 8);
+    assert.equal(targetSummary.myStars, 3);
+    assert.equal(targetSummary.myWeeklyRatingCount, 2);
+
+    const comments = boot.commentsByPlayer[target.id];
+    const day1Comment = comments.find((c) => c.content === '第一天手感不错');
+    const day2Comment = comments.find((c) => c.content === '第二天先发一条未打分评论');
+    assert.equal(day1Comment?.authorStars, 5);
+    assert.equal(day2Comment?.authorStars, 3);
+
+    // Public activity includes both daily ratings with distinct ratingDate values
+    const pubAct = store.getPublicPlayerActivity(rater.id);
+    assert.equal(pubAct.ok, true);
+    if (!pubAct.ok) return;
+    const givenToTarget = pubAct.activity.givenRatings.filter(
+      (item) => item.counterpartyId === target.id,
+    );
+    assert.equal(givenToTarget.length, 2);
+    assert.deepEqual(
+      givenToTarget.map((item) => item.ratingDate).sort(),
+      ['2026-12-01', '2026-12-02'],
+    );
+
+    // 6. Next Monday 00:01 -> weekly reset clears accumulated daily ratings and comments
+    boot = store.getBootstrap(rater, nextMonday);
+    assert.equal(boot.currentDate, '2026-12-07');
+    targetSummary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(targetSummary.ratingCount, 0);
+    assert.equal(targetSummary.averageScore, null);
+    assert.equal(targetSummary.myStars, null);
+    assert.equal(targetSummary.myWeeklyRatingCount, 0);
+    assert.equal(boot.commentsByPlayer[target.id].length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ParkHupuStore backfills ratingDate on legacy persisted ratings without overwriting them on later days', () => {
+  const { dir, store, cleanup } = createTempStore();
+  try {
+    const raterReg = store.register({
+      nickname: '老用户评委',
+      account: 'LEG01',
+      password: 'password123',
+    });
+    const targetReg = store.register({
+      nickname: '老用户目标',
+      account: 'LEG02',
+      password: 'password123',
+    });
+    assert.equal(raterReg.ok && targetReg.ok, true);
+    if (!raterReg.ok || !targetReg.ok) return;
+
+    const dbPath = path.join(dir, 'park-hupu-db.json');
+    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    raw.currentDate = '2026-12-01';
+    raw.ratings = [
+      {
+        id: 'legacy_r1',
+        playerId: targetReg.user.id,
+        authorId: raterReg.user.id,
+        stars: 4,
+        updatedAt: '2026-12-01T14:00:00+08:00',
+        // intentionally omitted ratingDate
+      },
+    ];
+    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+
+    // Reload store -> should backfill ratingDate='2026-12-01'
+    const reloaded = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+    const reloadedDisk = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    const legacyRow = reloadedDisk.ratings.find((r: { id: string }) => r.id === 'legacy_r1');
+    assert.equal(legacyRow?.ratingDate, '2026-12-01');
+
+    // Rate on Day 2 (2026-12-02) -> appends rather than overwriting legacy_r1
+    const day2 = new Date('2026-12-02T11:00:00+08:00');
+    assert.equal(reloaded.ratePlayer(raterReg.user, targetReg.user.id, 2, undefined, false, day2).ok, true);
+
+    const boot = reloaded.getBootstrap(raterReg.user, day2);
+    const targetSummary = boot.players.find((p) => p.id === targetReg.user.id)!;
+    assert.equal(targetSummary.ratingCount, 2);
+    assert.equal(targetSummary.averageScore, 6); // (8 + 4) / 2
+    assert.equal(targetSummary.myStars, 2);
+    assert.equal(targetSummary.myWeeklyRatingCount, 2);
+  } finally {
+    cleanup();
+  }
+});

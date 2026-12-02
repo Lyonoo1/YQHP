@@ -32,7 +32,7 @@ export function buildParkScoutSystemPrompt(
     .slice(0, 5);
 
   const playerLines = topHeat.map((p, idx) => {
-    const scoreText = p.averageScore !== null ? `${p.averageScore.toFixed(1)}分(${p.ratingCount}评)` : '暂无评分';
+    const scoreText = p.averageScore !== null ? `${p.averageScore.toFixed(1)}分(${p.ratingCount}次评分)` : '暂无评分';
     const topCommentSnippet = p.topComment
       ? `；热评：「${p.topComment.content.replace(/\s+/g, ' ').slice(0, 36)}」`
       : '';
@@ -89,7 +89,7 @@ export function buildParkScoutSystemPrompt(
 
     personalSection = [
       `当前登录球手：${currentUser.nickname}（#${currentUser.jerseyNumber}）`,
-      `今日均分：${mySummary?.averageScore !== null && mySummary?.averageScore !== undefined ? `${mySummary.averageScore.toFixed(1)}分（${mySummary.ratingCount}人打分）` : '暂无评分'}`,
+      `本周均分：${mySummary?.averageScore !== null && mySummary?.averageScore !== undefined ? `${mySummary.averageScore.toFixed(1)}分（${mySummary.ratingCount}次评分）` : '暂无评分'}`,
       `实时热度排名：${myRank > 0 ? `第 ${myRank} 名 / 共 ${bootstrap.players.length} 人` : '未上榜'}（热度值 ${mySummary?.heatScore ?? 0}）`,
       `今日已给 ${myRatedCount} 位球友打分；当前已报名约球房：${myRooms.join('、') || '暂无'}；历史完赛约球场次：${myHistoryCount} 场`,
     ].join('；');

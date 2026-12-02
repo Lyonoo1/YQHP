@@ -69,21 +69,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     currentUser && currentUser.role === 'admin' && !currentUser.hiddenFromRoster,
   );
 
+  const safePlayers = Array.isArray(players) ? players : [];
+  const safeRooms = Array.isArray(rooms) ? rooms : [];
+
   const myProfile =
     currentUser && !isHiddenSuperAdmin
-      ? players.find((p) => p.id === currentUser.id) ?? null
+      ? safePlayers.find((p) => p.id === currentUser.id) ?? null
       : null;
 
-  const heatOrder = sortLeaderboard(players, 'heat');
+  const heatOrder = sortLeaderboard(safePlayers, 'heat');
   const myRank =
     currentUser && !isHiddenSuperAdmin
       ? heatOrder.findIndex((p) => p.id === currentUser.id) + 1
       : null;
 
-  const myRatedPlayers = players.filter((p) => p.myStars !== null);
+  const myRatedPlayers = safePlayers.filter((p) => p.myStars !== null);
   const myRooms =
     currentUser && !isHiddenSuperAdmin
-      ? rooms.filter(
+      ? safeRooms.filter(
           (r) =>
             r.redTeam.some((s) => s?.userId === currentUser.id) ||
             r.blueTeam.some((s) => s?.userId === currentUser.id) ||
@@ -291,7 +294,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       ? myProfile.averageScore.toFixed(1)
                       : '--'}
                   </p>
-                  <p className="text-[11px] text-[#6B7280] mt-1">今日我的均分</p>
+                  <p className="text-[11px] text-[#6B7280] mt-1">本周我的均分</p>
                 </div>
                 <div>
                   <p className="font-score text-2xl font-extrabold text-[#141518] leading-none">
@@ -303,7 +306,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <p className="font-score text-2xl font-extrabold text-[#141518] leading-none">
                     {myProfile.heatScore}
                   </p>
-                  <p className="text-[11px] text-[#6B7280] mt-1">今日热度值</p>
+                  <p className="text-[11px] text-[#6B7280] mt-1">本周热度值</p>
                 </div>
               </div>
             )}
@@ -461,7 +464,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <span className="tabular-nums">每周一 00:00 清零评分评论 · 距重置 {countdownText}</span>
         </div>
         <p className="leading-relaxed text-[#6B7280]">
-          每周一零点仅清空上周的球员评分、热评回复与点赞数据；约球房间开打后锁定阵容，满 2 小时后自动结束并归档至「约球记录」；已注册球手账号永久保留。
+          每人每天可给每位球员打 1 次分，当天可修改、次日可再评，每次评分均独立计入本周均分；每周一零点清空上周的球员评分、热评回复与点赞数据；约球房间开打后锁定阵容，满 2 小时后自动结束并归档至「约球记录」；已注册球手账号永久保留。
         </p>
         <div className="flex items-center gap-2 pt-1 text-[#6B7280]">
           <ShieldCheck className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />

@@ -186,7 +186,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
-                    热度 {player.heatScore} · {player.ratingCount}人评分 · {player.commentCount}互动
+                    热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
                   </p>
                 </div>
 

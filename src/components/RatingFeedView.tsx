@@ -164,7 +164,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums whitespace-nowrap truncate">
-                      {player.ratingCount}人评 · {player.commentCount}热评 · 热度 {player.heatScore}
+                      {player.ratingCount}次评分 · {player.commentCount}热评 · 热度 {player.heatScore}
                     </p>
                   </div>
 
@@ -192,8 +192,8 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                       </div>
                       <p className="text-[11px] mt-0.5 font-medium text-[#C60100]">
                         {player.myStars !== null
-                          ? `我打${starsToHupuScore(player.myStars)}分`
-                          : '去打分'}
+                          ? `今日我打${starsToHupuScore(player.myStars)}分`
+                          : '今日去打分'}
                       </p>
                     </div>
                     <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />

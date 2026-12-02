@@ -73,9 +73,29 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     credentials: 'same-origin',
   });
 
-  const data = await res.json().catch(() => ({}));
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (res.ok) {
+        throw new Error('服务响应格式异常，请稍后重试');
+      }
+    }
+  }
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : '请求失败，请稍后重试');
+    const errMsg =
+      data &&
+      typeof data === 'object' &&
+      'error' in data &&
+      typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : '请求失败，请稍后重试';
+    throw new Error(errMsg);
+  }
+  if (data === null || typeof data !== 'object') {
+    throw new Error('服务响应数据为空，请稍后重试');
   }
   return data as T;
 }

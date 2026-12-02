@@ -106,12 +106,18 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       onRequireAuth();
       return;
     }
+    const wasRatedToday = player.myStars !== null;
     setSubmittingRate(true);
     try {
       // Ratings are strictly non-anonymous
       const nextData = await api.ratePlayer(player.id, stars, undefined, false);
       onDataUpdate(nextData);
-      onToast(`已给 ${player.nickname} 打出 ${starsToHupuScore(stars)} 分`);
+      const score = starsToHupuScore(stars);
+      onToast(
+        wasRatedToday
+          ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
+          : `已给 ${player.nickname} 打出今日 ${score} 分`,
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打分失败');
     } finally {
@@ -258,7 +264,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-center bg-black/45"
+      className="fixed inset-0 z-50 flex justify-center bg-black/45"
       role="dialog"
       aria-modal="true"
       aria-label={`${player.nickname} 虎扑评分详情`}
@@ -277,7 +283,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
         }}
       >
         {/* Fixed Detail Header anchored at top:0 of sheet container */}
-        <header className="absolute top-0 inset-x-0 z-[45] bg-white border-b border-[#F0F2F5] pt-safe">
+        <header className="absolute top-0 inset-x-0 z-[55] bg-white border-b border-[#F0F2F5] pt-safe">
           <div className="h-12 px-2 flex items-center justify-between">
             <button
               type="button"
@@ -351,7 +357,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
                     {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                   </div>
                   <p className="text-[11px] text-[#6B7280] mt-1.5 tabular-nums whitespace-nowrap">
-                    {player.ratingCount} 人评分
+                    {player.ratingCount} 次评分
                   </p>
                 </div>
 
@@ -386,19 +392,33 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
 
               {/* Bottom Instant Rating Strip (Strictly Non-Anonymous) */}
               <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]/80 flex items-center justify-between gap-2">
-                <div className="flex items-baseline gap-1.5 min-w-0">
+                <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
                   {player.myStars !== null ? (
                     <>
                       <span className="text-[13px] font-medium text-[#4B5563]">
-                        已评分
+                        今日已评
                       </span>
                       <span className="font-score text-sm font-extrabold text-[#C60100] tabular-nums">
                         {starsToHupuScore(player.myStars)}分
                       </span>
+                      {(player.myWeeklyRatingCount ?? 0) > 1 && (
+                        <span className="text-[11px] text-[#6B7280] tabular-nums">
+                          · 本周已评 {player.myWeeklyRatingCount} 次
+                        </span>
+                      )}
+                    </>
+                  ) : currentUser && (player.myWeeklyRatingCount ?? 0) > 0 ? (
+                    <>
+                      <span className="text-[13px] font-medium text-[#141518]">
+                        今日可再评
+                      </span>
+                      <span className="text-[11px] text-[#6B7280] tabular-nums">
+                        · 本周已评 {player.myWeeklyRatingCount} 次
+                      </span>
                     </>
                   ) : (
                     <span className="text-[13px] font-medium text-[#6B7280]">
-                      {currentUser ? '点击星星打分' : '登录后点击打分'}
+                      {currentUser ? '点击星星打今日分' : '登录后点击打分'}
                     </span>
                   )}
                 </div>

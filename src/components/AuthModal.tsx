@@ -103,6 +103,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     <BottomSheetModal
       ariaLabel={mode === 'login' ? '球手账号密码登录' : '注册并加入球员榜'}
       onClose={onClose}
+      zIndexClass="z-[65]"
       panelClassName="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl flex flex-col"
     >
         <div

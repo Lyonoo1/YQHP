@@ -1,4 +1,5 @@
 import type {
+  BootstrapResponse,
   CommentRecord,
   LeaderboardSort,
   MatchRoom,
@@ -414,11 +415,27 @@ function getStarDistributionBucket(stars: number): number {
   return 1; // 0-2 分
 }
 
+const SHANGHAI_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function getRatingDateKey(
+  rating: Pick<PlayerRatingRecord, 'ratingDate' | 'updatedAt'>,
+): string {
+  if (typeof rating.ratingDate === 'string' && SHANGHAI_DATE_KEY_RE.test(rating.ratingDate.trim())) {
+    return rating.ratingDate.trim();
+  }
+  const parsed = new Date(rating.updatedAt);
+  if (Number.isFinite(parsed.getTime())) {
+    return getShanghaiDateKey(parsed);
+  }
+  return getShanghaiDateKey(new Date());
+}
+
 export function computePlayerSummary(
   player: PublicPlayer,
   ratings: PlayerRatingRecord[],
   comments: CommentRecord[],
   currentUserId: string | null,
+  todayDateKey: string = getShanghaiDateKey(new Date()),
 ): PlayerSummary {
   const ratingCount = ratings.length;
   let averageScore: number | null = null;
@@ -426,13 +443,17 @@ export function computePlayerSummary(
   const countsByStar: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
   let totalScoreSum = 0;
   let myStars: number | null = null;
+  let myWeeklyRatingCount = 0;
 
   for (const r of ratings) {
     const s = normalizeStars(r.stars);
     countsByStar[getStarDistributionBucket(s)] += 1;
     totalScoreSum += starsToHupuScore(s);
     if (currentUserId && r.authorId === currentUserId) {
-      myStars = s;
+      myWeeklyRatingCount += 1;
+      if (getRatingDateKey(r) === todayDateKey) {
+        myStars = s;
+      }
     }
   }
 
@@ -478,6 +499,7 @@ export function computePlayerSummary(
     totalLikes,
     heatScore,
     myStars,
+    myWeeklyRatingCount,
     starDistribution,
     topComment: bestComment
       ? {
@@ -494,10 +516,10 @@ export function computePlayerSummary(
 }
 
 export function sortLeaderboard(
-  players: PlayerSummary[],
+  players: PlayerSummary[] | null | undefined,
   sortMode: LeaderboardSort,
 ): PlayerSummary[] {
-  const list = [...players];
+  const list = Array.isArray(players) ? [...players] : [];
   if (sortMode === 'heat') {
     return list.sort((a, b) => {
       if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
@@ -533,10 +555,10 @@ export function sortLeaderboard(
 export type CommentSortMode = 'bright' | 'latest' | 'earliest';
 
 export function sortPlayerComments(
-  comments: CommentRecord[],
+  comments: CommentRecord[] | null | undefined,
   sortBy: CommentSortMode,
 ): CommentRecord[] {
-  const list = [...comments];
+  const list = Array.isArray(comments) ? [...comments] : [];
   if (sortBy === 'bright') {
     return list.sort((a, b) => {
       if (b.likedBy.length !== a.likedBy.length) {
@@ -910,6 +932,20 @@ export function canKickRoomMember(
   if (actor.id === targetUserId) return false;
   if (isRoomStarted(room, now)) return false;
   return getMemberRoomTeam(room as MatchRoom, targetUserId) !== null;
+}
+
+export function isValidBootstrapResponse(value: unknown): value is BootstrapResponse {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    Array.isArray(candidate.players) &&
+    Array.isArray(candidate.rooms) &&
+    typeof candidate.commentsByPlayer === 'object' &&
+    candidate.commentsByPlayer !== null &&
+    typeof candidate.currentDate === 'string' &&
+    typeof candidate.msUntilReset === 'number' &&
+    Number.isFinite(candidate.msUntilReset)
+  );
 }
 
 export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>): number {

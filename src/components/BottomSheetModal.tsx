@@ -246,9 +246,20 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !dismissDisabled) {
-        triggerAnimatedClose();
+      if (e.key !== 'Escape' || dismissDisabled) return;
+      const selfEl = backdropRef.current;
+      if (selfEl) {
+        const selfZ = Number.parseInt(window.getComputedStyle(selfEl).zIndex, 10) || 0;
+        const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
+        const selfIdx = dialogs.indexOf(selfEl);
+        const hasModalAbove = dialogs.some((el, idx) => {
+          if (el === selfEl) return false;
+          const z = Number.parseInt(window.getComputedStyle(el).zIndex, 10) || 0;
+          return z > selfZ || (z === selfZ && idx > selfIdx);
+        });
+        if (hasModalAbove) return;
       }
+      triggerAnimatedClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);

@@ -23,6 +23,7 @@ import {
   getDefaultRoomScheduledAt,
   getMemberRoomTeam,
   getMsUntilShanghaiMondayMidnight,
+  getRatingDateKey,
   getShanghaiDateKey,
   isAdminRole,
   isRoomStarted,
@@ -1139,7 +1140,17 @@ export class ParkHupuStore {
           if (!Array.isArray(parsed.roomHistory)) {
             parsed.roomHistory = [];
           }
-          if (this.migrateJerseySeeds(parsed)) {
+          let migrated = this.migrateJerseySeeds(parsed);
+          if (Array.isArray(parsed.ratings)) {
+            for (const r of parsed.ratings) {
+              const resolvedDate = getRatingDateKey(r);
+              if (r.ratingDate !== resolvedDate) {
+                r.ratingDate = resolvedDate;
+                migrated = true;
+              }
+            }
+          }
+          if (migrated) {
             this.saveToDisk(parsed);
           }
           return parsed;
@@ -1264,11 +1275,15 @@ export class ParkHupuStore {
       this.db.roomHistory = [];
     }
 
+    const todayKey = getShanghaiDateKey(now);
     // 每周一 0 点仅清空评分、评论、回复与点赞，不清空约球房间与约球记录
     if (shouldResetWeeklyData(this.db.currentDate, now)) {
-      this.db.currentDate = getShanghaiDateKey(now);
+      this.db.currentDate = todayKey;
       this.db.ratings = [];
       this.db.comments = [];
+      changed = true;
+    } else if (this.db.currentDate !== todayKey) {
+      this.db.currentDate = todayKey;
       changed = true;
     }
 
@@ -1501,8 +1516,12 @@ export class ParkHupuStore {
     return { ok: true, user: toPublicPlayer(stored), token: rotatedToken };
   }
 
-  public getBootstrap(currentUser: PublicPlayer | null): BootstrapResponse {
-    this.ensureDailyFreshness();
+  public getBootstrap(
+    currentUser: PublicPlayer | null,
+    now: Date = new Date(),
+  ): BootstrapResponse {
+    this.ensureDailyFreshness(now);
+    const todayKey = getShanghaiDateKey(now);
     const currentUserId = currentUser?.id ?? null;
     const latestCurrentUser = currentUserId
       ? this.db.users.find((u) => u.id === currentUserId) ?? null
@@ -1547,6 +1566,7 @@ export class ParkHupuStore {
         ratingsByPlayer.get(u.id) ?? [],
         commentsByPlayer[u.id] ?? [],
         currentUserId,
+        todayKey,
       ),
     );
 
@@ -1585,8 +1605,8 @@ export class ParkHupuStore {
     });
 
     return {
-      currentDate: this.db.currentDate,
-      msUntilReset: getMsUntilShanghaiMondayMidnight(),
+      currentDate: todayKey,
+      msUntilReset: getMsUntilShanghaiMondayMidnight(now),
       onlineCount: this.getOnlineCount(),
       currentUser: latestCurrentUser ? toPublicPlayer(latestCurrentUser) : null,
       players,
@@ -1616,8 +1636,9 @@ export class ParkHupuStore {
     stars: number,
     commentContent?: string,
     anonymous = false,
+    now: Date = new Date(),
   ): { ok: true } | { ok: false; error: string } {
-    this.ensureDailyFreshness();
+    this.ensureDailyFreshness(now);
     const target = this.db.users.find((u) => u.id === playerId);
     if (!target || target.hiddenFromRoster) {
       return { ok: false, error: '球员不存在' };
@@ -1626,13 +1647,20 @@ export class ParkHupuStore {
       return { ok: false, error: '请选择 0 至 10 分评分' };
     }
 
-    const nowIso = new Date().toISOString();
+    const trimmedComment = (commentContent ?? '').trim();
+    if (trimmedComment.length > 240) {
+      return { ok: false, error: '评论不能超过 240 字' };
+    }
+
+    const todayKey = getShanghaiDateKey(now);
+    const nowIso = now.toISOString();
     const existing = this.db.ratings.find(
-      (r) => r.playerId === playerId && r.authorId === author.id,
+      (r) => r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey,
     );
     if (existing) {
       existing.stars = stars;
       existing.anonymous = false;
+      existing.ratingDate = todayKey;
       existing.updatedAt = nowIso;
     } else {
       this.db.ratings.push({
@@ -1641,29 +1669,31 @@ export class ParkHupuStore {
         authorId: author.id,
         stars,
         anonymous: false,
+        ratingDate: todayKey,
         updatedAt: nowIso,
       });
     }
 
-    // Update authorStars on existing non-anonymous comments by this author for this player today
+    // Only sync authorStars on non-anonymous comments posted on the same Beijing calendar day
     for (const c of this.db.comments) {
-      if (c.playerId === playerId && c.authorId === author.id && !c.anonymous) {
+      if (
+        c.playerId === playerId &&
+        c.authorId === author.id &&
+        !c.anonymous &&
+        getShanghaiDateKey(new Date(c.createdAt)) === todayKey
+      ) {
         c.authorStars = stars;
       }
     }
 
-    const trimmedComment = (commentContent ?? '').trim();
     if (trimmedComment.length > 0) {
-      if (trimmedComment.length > 240) {
-        return { ok: false, error: '评论不能超过 240 字' };
-      }
       this.db.comments.unshift({
         id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
         playerId,
         authorId: author.id,
         authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
         anonymous: Boolean(anonymous),
-        authorStars: stars,
+        authorStars: anonymous ? null : stars,
         content: trimmedComment,
         likedBy: [],
         replies: [],
@@ -1680,8 +1710,9 @@ export class ParkHupuStore {
     playerId: string,
     contentInput: string,
     anonymous = false,
+    now: Date = new Date(),
   ): { ok: true; comment: CommentRecord } | { ok: false; error: string } {
-    this.ensureDailyFreshness();
+    this.ensureDailyFreshness(now);
     const target = this.db.users.find((u) => u.id === playerId);
     if (!target || target.hiddenFromRoster) {
       return { ok: false, error: '球员不存在' };
@@ -1691,8 +1722,9 @@ export class ParkHupuStore {
       return { ok: false, error: '评论需为 1-240 字' };
     }
 
+    const todayKey = getShanghaiDateKey(now);
     const authorRating = this.db.ratings.find(
-      (r) => r.playerId === playerId && r.authorId === author.id,
+      (r) => r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey,
     );
 
     const comment: CommentRecord = {
@@ -1705,7 +1737,7 @@ export class ParkHupuStore {
       content,
       likedBy: [],
       replies: [],
-      createdAt: new Date().toISOString(),
+      createdAt: now.toISOString(),
     };
 
     this.db.comments.unshift(comment);
@@ -2389,6 +2421,7 @@ export class ParkHupuStore {
     const givenRatings: AdminActivityRatingItem[] = [];
     const receivedRatings: AdminActivityRatingItem[] = [];
     for (const r of this.db.ratings) {
+      const ratingDate = getRatingDateKey(r);
       if (r.authorId === targetUserId) {
         const info = resolvePlayerInfo(r.playerId);
         givenRatings.push({
@@ -2398,6 +2431,7 @@ export class ParkHupuStore {
           counterpartyNickname: info.nickname,
           counterpartyJerseyNumber: info.jerseyNumber,
           stars: r.stars,
+          ratingDate,
           updatedAt: r.updatedAt,
         });
       }
@@ -2410,6 +2444,7 @@ export class ParkHupuStore {
           counterpartyNickname: info.nickname,
           counterpartyJerseyNumber: info.jerseyNumber,
           stars: r.stars,
+          ratingDate,
           updatedAt: r.updatedAt,
         });
       }
@@ -2535,6 +2570,7 @@ export class ParkHupuStore {
     const givenRatings: AdminActivityRatingItem[] = [];
     const receivedRatings: AdminActivityRatingItem[] = [];
     for (const r of this.db.ratings) {
+      const ratingDate = getRatingDateKey(r);
       if (r.authorId === targetUserId) {
         const targetPlayer = usersById.get(r.playerId);
         if (targetPlayer?.hiddenFromRoster) continue;
@@ -2546,6 +2582,7 @@ export class ParkHupuStore {
           counterpartyNickname: info.nickname,
           counterpartyJerseyNumber: info.jerseyNumber,
           stars: r.stars,
+          ratingDate,
           updatedAt: r.updatedAt,
         });
       }
@@ -2558,6 +2595,7 @@ export class ParkHupuStore {
           counterpartyNickname: info.nickname,
           counterpartyJerseyNumber: info.jerseyNumber,
           stars: r.stars,
+          ratingDate,
           updatedAt: r.updatedAt,
         });
       }

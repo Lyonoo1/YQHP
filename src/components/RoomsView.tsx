@@ -1244,6 +1244,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         <BottomSheetModal
           ariaLabel="约球记录"
           onClose={() => setHistoryOpen(false)}
+          zIndexClass="z-40"
           showHandle={false}
           panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
@@ -1379,33 +1380,46 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             redMembers.map((member, idx) => {
                               const isHost = member.userId === room.creatorId;
                               const isDeleted = member.userId === 'deleted';
-                              return (
-                                <div
-                                  key={`hist-red-${member.userId}-${idx}`}
-                                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
-                                >
-                                  {isDeleted ? (
+                              if (isDeleted) {
+                                return (
+                                  <div
+                                    key={`hist-red-${member.userId}-${idx}`}
+                                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                  >
                                     <PlayerAvatar
                                       nickname={member.nickname}
                                       jerseyNumber={member.jerseyNumber}
                                       avatarBg={member.avatarBg}
                                       size="sm"
                                     />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onViewActivity(member.userId)}
-                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-                                    >
-                                      <PlayerAvatar
-                                        nickname={member.nickname}
-                                        jerseyNumber={member.jerseyNumber}
-                                        avatarBg={member.avatarBg}
-                                        size="sm"
-                                      />
-                                    </button>
-                                  )}
+                                    <div className="min-w-0 flex-1 flex items-center gap-1">
+                                      <span className="text-xs font-semibold text-[#141518] truncate">
+                                        {member.nickname}
+                                      </span>
+                                      {isHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={`hist-red-${member.userId}-${idx}`}
+                                  type="button"
+                                  onClick={() => onViewActivity(member.userId)}
+                                  aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                  className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#C60100]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
+                                >
+                                  <PlayerAvatar
+                                    nickname={member.nickname}
+                                    jerseyNumber={member.jerseyNumber}
+                                    avatarBg={member.avatarBg}
+                                    size="sm"
+                                  />
                                   <div className="min-w-0 flex-1 flex items-center gap-1">
                                     <span className="text-xs font-semibold text-[#141518] truncate">
                                       {member.nickname}
@@ -1417,7 +1431,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       </span>
                                     )}
                                   </div>
-                                </div>
+                                </button>
                               );
                             })
                           )}
@@ -1436,33 +1450,46 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             blueMembers.map((member, idx) => {
                               const isHost = member.userId === room.creatorId;
                               const isDeleted = member.userId === 'deleted';
-                              return (
-                                <div
-                                  key={`hist-blue-${member.userId}-${idx}`}
-                                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
-                                >
-                                  {isDeleted ? (
+                              if (isDeleted) {
+                                return (
+                                  <div
+                                    key={`hist-blue-${member.userId}-${idx}`}
+                                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                  >
                                     <PlayerAvatar
                                       nickname={member.nickname}
                                       jerseyNumber={member.jerseyNumber}
                                       avatarBg={member.avatarBg}
                                       size="sm"
                                     />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onViewActivity(member.userId)}
-                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
-                                    >
-                                      <PlayerAvatar
-                                        nickname={member.nickname}
-                                        jerseyNumber={member.jerseyNumber}
-                                        avatarBg={member.avatarBg}
-                                        size="sm"
-                                      />
-                                    </button>
-                                  )}
+                                    <div className="min-w-0 flex-1 flex items-center gap-1">
+                                      <span className="text-xs font-semibold text-[#141518] truncate">
+                                        {member.nickname}
+                                      </span>
+                                      {isHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={`hist-blue-${member.userId}-${idx}`}
+                                  type="button"
+                                  onClick={() => onViewActivity(member.userId)}
+                                  aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                  className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#1D4ED8]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
+                                >
+                                  <PlayerAvatar
+                                    nickname={member.nickname}
+                                    jerseyNumber={member.jerseyNumber}
+                                    avatarBg={member.avatarBg}
+                                    size="sm"
+                                  />
                                   <div className="min-w-0 flex-1 flex items-center gap-1">
                                     <span className="text-xs font-semibold text-[#141518] truncate">
                                       {member.nickname}
@@ -1474,7 +1501,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       </span>
                                     )}
                                   </div>
-                                </div>
+                                </button>
                               );
                             })
                           )}
@@ -1490,33 +1517,46 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             {room.bench.map((sub, idx) => {
                               const isSubHost = sub.userId === room.creatorId;
                               const isDeleted = sub.userId === 'deleted';
-                              return (
-                                <div
-                                  key={`hist-bench-${sub.userId}-${idx}`}
-                                  className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
-                                >
-                                  {isDeleted ? (
+                              if (isDeleted) {
+                                return (
+                                  <div
+                                    key={`hist-bench-${sub.userId}-${idx}`}
+                                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                  >
                                     <PlayerAvatar
                                       nickname={sub.nickname}
                                       jerseyNumber={sub.jerseyNumber}
                                       avatarBg={sub.avatarBg}
                                       size="sm"
                                     />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onViewActivity(sub.userId)}
-                                      aria-label={`查看 ${sub.nickname} 的个人活动记录`}
-                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-                                    >
-                                      <PlayerAvatar
-                                        nickname={sub.nickname}
-                                        jerseyNumber={sub.jerseyNumber}
-                                        avatarBg={sub.avatarBg}
-                                        size="sm"
-                                      />
-                                    </button>
-                                  )}
+                                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                                      <span className="text-xs font-medium text-[#141518] truncate">
+                                        {sub.nickname}
+                                      </span>
+                                      {isSubHost && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                          房主
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={`hist-bench-${sub.userId}-${idx}`}
+                                  type="button"
+                                  onClick={() => onViewActivity(sub.userId)}
+                                  aria-label={`查看 ${sub.nickname} 的个人活动记录`}
+                                  className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#C60100]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
+                                >
+                                  <PlayerAvatar
+                                    nickname={sub.nickname}
+                                    jerseyNumber={sub.jerseyNumber}
+                                    avatarBg={sub.avatarBg}
+                                    size="sm"
+                                  />
                                   <div className="flex items-center gap-1 min-w-0 flex-1">
                                     <span className="text-xs font-medium text-[#141518] truncate">
                                       {sub.nickname}
@@ -1528,7 +1568,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       </span>
                                     )}
                                   </div>
-                                </div>
+                                </button>
                               );
                             })}
                           </div>

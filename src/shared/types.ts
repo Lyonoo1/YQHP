@@ -38,6 +38,7 @@ export interface AdminActivityRatingItem {
   counterpartyNickname: string;
   counterpartyJerseyNumber: string;
   stars: number;
+  ratingDate?: string;
   updatedAt: string;
 }
 
@@ -99,6 +100,7 @@ export interface PlayerRatingRecord {
   authorId: string;
   stars: number; // 0 to 5 in 0.5 steps (Hupu score = stars * 2)
   anonymous?: boolean;
+  ratingDate?: string; // YYYY-MM-DD in Asia/Shanghai
   updatedAt: string;
 }
 
@@ -136,12 +138,13 @@ export interface StarBreakdown {
 }
 
 export interface PlayerSummary extends PublicPlayer {
-  averageScore: number | null; // 0.0 - 10.0, null if unrated today
+  averageScore: number | null; // 0.0 - 10.0, null if unrated this week
   ratingCount: number;
   commentCount: number;
   totalLikes: number;
   heatScore: number;
-  myStars: number | null;
+  myStars: number | null; // Current user's rating for today (Asia/Shanghai)
+  myWeeklyRatingCount?: number; // Total ratings current user submitted for this player this week
   starDistribution: StarBreakdown[];
   topComment: {
     id: string;

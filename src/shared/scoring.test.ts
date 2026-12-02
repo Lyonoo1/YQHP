@@ -90,7 +90,7 @@ test('Hupu player scoring calculates 2-10 average, star distribution, and dynami
     },
   ];
 
-  const summary = computePlayerSummary(player, ratings, comments, 'u1');
+  const summary = computePlayerSummary(player, ratings, comments, 'u1', '2026-11-26');
   assert.equal(summary.averageScore, 9);
   assert.equal(summary.myStars, 5);
   assert.equal(summary.ratingCount, 2);
@@ -1057,3 +1057,59 @@ test('archiveExpiredRooms archives rooms 2 hours past startedAt and canManageRoo
   assert.equal(atEnd.archivedRooms[0].status, 'ended');
   assert.equal(atEnd.archivedRooms[0].endedAt, '2026-11-30T12:00:00.000Z');
 });
+
+test('getRatingDateKey and computePlayerSummary scope myStars to today while accumulating multi-day weekly ratings', async () => {
+  const { computePlayerSummary, getRatingDateKey } = await import('./scoring');
+
+  // Legacy record without ratingDate derives Asia/Shanghai date from updatedAt
+  assert.equal(
+    getRatingDateKey({ updatedAt: '2026-12-01T17:00:00.000Z' }), // 2026-12-02 01:00+08:00
+    '2026-12-02',
+  );
+  assert.equal(
+    getRatingDateKey({ ratingDate: '2026-12-01', updatedAt: '2026-12-01T17:00:00.000Z' }),
+    '2026-12-01',
+  );
+
+  const player = {
+    id: 'p_target',
+    account: 'YY08',
+    nickname: '科比',
+    jerseyNumber: '08',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  };
+
+  const ratings = [
+    {
+      id: 'r_day1',
+      playerId: 'p_target',
+      authorId: 'u_me',
+      stars: 5, // 10分
+      ratingDate: '2026-12-01',
+      updatedAt: '2026-12-01T12:00:00.000+08:00',
+    },
+    {
+      id: 'r_day2',
+      playerId: 'p_target',
+      authorId: 'u_me',
+      stars: 3, // 6分
+      ratingDate: '2026-12-02',
+      updatedAt: '2026-12-02T12:00:00.000+08:00',
+    },
+  ];
+
+  // Viewing on Day 2: averageScore = (10 + 6) / 2 = 8.0, ratingCount = 2, myStars = 3, myWeeklyRatingCount = 2
+  const day2Summary = computePlayerSummary(player, ratings, [], 'u_me', '2026-12-02');
+  assert.equal(day2Summary.ratingCount, 2);
+  assert.equal(day2Summary.averageScore, 8);
+  assert.equal(day2Summary.myStars, 3);
+  assert.equal(day2Summary.myWeeklyRatingCount, 2);
+
+  // Viewing on Day 3 before rating Day 3: myStars is null, myWeeklyRatingCount is still 2
+  const day3Summary = computePlayerSummary(player, ratings, [], 'u_me', '2026-12-03');
+  assert.equal(day3Summary.ratingCount, 2);
+  assert.equal(day3Summary.averageScore, 8);
+  assert.equal(day3Summary.myStars, null);
+  assert.equal(day3Summary.myWeeklyRatingCount, 2);
+});
+
