@@ -182,3 +182,83 @@ test('ParkHupuStore backfills ratingDate on legacy persisted ratings without ove
     cleanup();
   }
 });
+
+test('Only super_admin can delete comments and replies, preserving player ratings and rejecting players/admins', async () => {
+  const { canDeleteComment } = await import('../src/shared/scoring');
+  const { store, cleanup } = createTempStore();
+  try {
+    const superAdminLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superAdminLogin.ok, true);
+    if (!superAdminLogin.ok) return;
+    const superAdmin = superAdminLogin.user;
+
+    const p1Reg = store.register({ nickname: '普通评论员', account: 'CMT01', password: 'password123' });
+    const p2Reg = store.register({ nickname: '普通管理员', account: 'ADM01', password: 'password123' });
+    const targetReg = store.register({ nickname: '被评球手', account: 'TGT01', password: 'password123' });
+    assert.equal(p1Reg.ok && p2Reg.ok && targetReg.ok, true);
+    if (!p1Reg.ok || !p2Reg.ok || !targetReg.ok) return;
+
+    // Promote p2 to delegated admin
+    const promoted = store.adminUpdateUser(superAdmin, p2Reg.user.id, { role: 'admin' });
+    assert.equal(promoted.ok, true);
+    if (!promoted.ok) return;
+    const delegatedAdmin = promoted.user;
+
+    // Pure permission helper checks
+    assert.equal(canDeleteComment(superAdmin), true);
+    assert.equal(canDeleteComment(delegatedAdmin), false);
+    assert.equal(canDeleteComment(p1Reg.user), false);
+    assert.equal(canDeleteComment(null), false);
+
+    // Rate + comment + reply on target
+    assert.equal(store.ratePlayer(p1Reg.user, targetReg.user.id, 4.5, '需要审核的评论', false).ok, true);
+    const bootBefore = store.getBootstrap(superAdmin);
+    const createdComment = bootBefore.commentsByPlayer[targetReg.user.id][0];
+    assert.ok(createdComment);
+    const replyRes = store.addReply(p2Reg.user, createdComment.id, '楼下跟评一条');
+    assert.equal(replyRes.ok, true);
+    if (!replyRes.ok) return;
+
+    // Regular player & delegated admin cannot delete reply or comment
+    const playerDelReply = store.deleteReply(p1Reg.user, replyRes.reply.id);
+    assert.equal(playerDelReply.ok, false);
+    if (!playerDelReply.ok) assert.equal(playerDelReply.status, 403);
+
+    const adminDelReply = store.deleteReply(delegatedAdmin, replyRes.reply.id);
+    assert.equal(adminDelReply.ok, false);
+    if (!adminDelReply.ok) assert.equal(adminDelReply.status, 403);
+
+    const adminDelComment = store.deleteComment(delegatedAdmin, createdComment.id);
+    assert.equal(adminDelComment.ok, false);
+    if (!adminDelComment.ok) assert.equal(adminDelComment.status, 403);
+
+    // Even a spoofed role on a non-super_admin user object is blocked by server-side DB lookup
+    const spoofed = store.deleteComment({ ...p1Reg.user, role: 'super_admin' }, createdComment.id);
+    assert.equal(spoofed.ok, false);
+    if (!spoofed.ok) assert.equal(spoofed.status, 403);
+
+    // Super admin deletes nested reply -> parent comment remains, reply removed
+    const saDelReply = store.deleteReply(superAdmin, replyRes.reply.id);
+    assert.equal(saDelReply.ok, true);
+    let bootAfter = store.getBootstrap(superAdmin);
+    assert.equal(bootAfter.commentsByPlayer[targetReg.user.id].length, 1);
+    assert.equal(bootAfter.commentsByPlayer[targetReg.user.id][0].replies.length, 0);
+
+    // Deleting already-deleted reply returns 404
+    const missingReply = store.deleteReply(superAdmin, replyRes.reply.id);
+    assert.equal(missingReply.ok, false);
+    if (!missingReply.ok) assert.equal(missingReply.status, 404);
+
+    // Super admin deletes top-level comment -> comment removed, rating preserved!
+    const saDelComment = store.deleteComment(superAdmin, createdComment.id);
+    assert.equal(saDelComment.ok, true);
+    bootAfter = store.getBootstrap(superAdmin);
+    assert.equal(bootAfter.commentsByPlayer[targetReg.user.id].length, 0);
+    const targetSummary = bootAfter.players.find((p) => p.id === targetReg.user.id)!;
+    assert.equal(targetSummary.ratingCount, 1);
+    assert.equal(targetSummary.averageScore, 9);
+  } finally {
+    cleanup();
+  }
+});
+

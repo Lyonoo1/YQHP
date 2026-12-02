@@ -199,6 +199,18 @@ export const api = {
     });
   },
 
+  deleteComment(commentId: string): Promise<BootstrapResponse> {
+    return request(`/api/comments/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  deleteReply(replyId: string): Promise<BootstrapResponse> {
+    return request(`/api/replies/${encodeURIComponent(replyId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   createRoom(payload: {
     title: string;
     courtNote: string;

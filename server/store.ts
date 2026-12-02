@@ -1830,6 +1830,52 @@ export class ParkHupuStore {
     return { ok: false, error: '回复不存在或已于周一0点重置' };
   }
 
+  public deleteComment(
+    actor: PublicPlayer,
+    commentId: string,
+  ): { ok: true; deletedCommentId: string } | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness();
+    const storedActor = this.db.users.find((u) => u.id === actor.id);
+    if (!storedActor || storedActor.role !== 'super_admin') {
+      return { ok: false, status: 403, error: '仅系统超级管理员可删除评论' };
+    }
+    const cleanId = String(commentId ?? '').trim();
+    if (!cleanId) {
+      return { ok: false, status: 400, error: '无效的评论编号' };
+    }
+    const idx = this.db.comments.findIndex((c) => c.id === cleanId);
+    if (idx < 0) {
+      return { ok: false, status: 404, error: '评论不存在或已被删除' };
+    }
+    this.db.comments.splice(idx, 1);
+    this.saveToDisk();
+    return { ok: true, deletedCommentId: cleanId };
+  }
+
+  public deleteReply(
+    actor: PublicPlayer,
+    replyId: string,
+  ): { ok: true; deletedReplyId: string } | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness();
+    const storedActor = this.db.users.find((u) => u.id === actor.id);
+    if (!storedActor || storedActor.role !== 'super_admin') {
+      return { ok: false, status: 403, error: '仅系统超级管理员可删除回复' };
+    }
+    const cleanId = String(replyId ?? '').trim();
+    if (!cleanId) {
+      return { ok: false, status: 400, error: '无效的回复编号' };
+    }
+    for (const comment of this.db.comments) {
+      const idx = comment.replies.findIndex((r) => r.id === cleanId);
+      if (idx >= 0) {
+        comment.replies.splice(idx, 1);
+        this.saveToDisk();
+        return { ok: true, deletedReplyId: cleanId };
+      }
+    }
+    return { ok: false, status: 404, error: '回复不存在或已被删除' };
+  }
+
   public createRoom(
     creator: PublicPlayer,
     input: {

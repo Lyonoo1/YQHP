@@ -246,6 +246,16 @@ export function isAdminRole(role?: UserRole): boolean {
   return role === 'super_admin' || role === 'admin';
 }
 
+export function isSuperAdminRole(role?: UserRole): boolean {
+  return role === 'super_admin';
+}
+
+export function canDeleteComment(
+  actor: Pick<PublicPlayer, 'role'> | null | undefined,
+): boolean {
+  return Boolean(actor && isSuperAdminRole(actor.role));
+}
+
 export type AdminAccountAction = 'edit' | 'delete' | 'change_role';
 
 export function canManageTargetAccount(

@@ -449,6 +449,34 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
+  router.delete(
+    '/api/comments/:commentId',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.deleteComment(req.user!, String(req.params.commentId));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.delete(
+    '/api/replies/:replyId',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.deleteReply(req.user!, String(req.params.replyId));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
   // LoL-style Matchup Room routes (Auth required)
   router.post('/api/rooms', requireAuth, (req: AuthedRequest, res: Response) => {
     const { title, courtNote, mode, benchLimit, scheduledAt } = req.body ?? {};

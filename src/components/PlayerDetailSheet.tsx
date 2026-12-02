@@ -5,10 +5,12 @@ import {
   EyeOff,
   Lightbulb,
   Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  canDeleteComment,
   sortPlayerComments,
   starsToHupuScore,
   type CommentSortMode,
@@ -19,6 +21,7 @@ import type {
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
+import { BottomSheetModal } from './BottomSheetModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
 
@@ -83,12 +86,23 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     replyToNickname: string;
   } | null>(null);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: 'comment' | 'reply';
+    id: string;
+    authorNickname: string;
+    content: string;
+    replyCount?: number;
+  } | null>(null);
+  const [deletingComment, setDeletingComment] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const canModerateComments = canDeleteComment(currentUser);
 
   useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
     setExpandedThreads({});
+    setDeleteTarget(null);
   }, [player.id]);
 
   const playersById = useMemo(
@@ -135,6 +149,27 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       onDataUpdate(next);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingComment) return;
+    setDeletingComment(true);
+    try {
+      const next =
+        deleteTarget.kind === 'comment'
+          ? await api.deleteComment(deleteTarget.id)
+          : await api.deleteReply(deleteTarget.id);
+      onDataUpdate(next);
+      if (deleteTarget.kind === 'comment' && replyTarget?.commentId === deleteTarget.id) {
+        setReplyTarget(null);
+      }
+      onToast(deleteTarget.kind === 'comment' ? '已删除该评论' : '已删除该回复');
+      setDeleteTarget(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除失败');
+    } finally {
+      setDeletingComment(false);
     }
   };
 
@@ -532,6 +567,25 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
                               >
                                 回复
                               </button>
+                              {canModerateComments && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDeleteTarget({
+                                      kind: 'comment',
+                                      id: c.id,
+                                      authorNickname: c.authorNickname,
+                                      content: c.content,
+                                      replyCount: c.replies.length,
+                                    })
+                                  }
+                                  aria-label={`删除 ${c.authorNickname} 的评论`}
+                                  className="py-1 px-1 inline-flex items-center gap-0.5 text-xs font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
+                                >
+                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                  <span>删除</span>
+                                </button>
+                              )}
                             </div>
 
                             <button
@@ -604,6 +658,24 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
                                           >
                                             回复
                                           </button>
+                                          {canModerateComments && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setDeleteTarget({
+                                                  kind: 'reply',
+                                                  id: rep.id,
+                                                  authorNickname: rep.authorNickname,
+                                                  content: rep.content,
+                                                })
+                                              }
+                                              aria-label={`删除 ${rep.authorNickname} 的回复`}
+                                              className="py-0.5 px-1 inline-flex items-center gap-0.5 text-xs font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
+                                            >
+                                              <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                              <span>删除</span>
+                                            </button>
+                                          )}
                                         </div>
 
                                         <button
@@ -732,6 +804,65 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
           </form>
         </footer>
       </div>
+
+      {deleteTarget && (
+        <BottomSheetModal
+          ariaLabel={deleteTarget.kind === 'comment' ? '确认删除评论' : '确认删除回复'}
+          zIndexClass="z-[70]"
+          dismissDisabled={deletingComment}
+          onClose={() => {
+            if (!deletingComment) setDeleteTarget(null);
+          }}
+        >
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#141518]">
+                  {deleteTarget.kind === 'comment' ? '删除这条评论？' : '删除这条回复？'}
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-1">
+                  {deleteTarget.kind === 'comment' && (deleteTarget.replyCount ?? 0) > 0
+                    ? `删除后无法恢复，将同时清除其下的 ${deleteTarget.replyCount} 条回复，不影响球员已有评分。`
+                    : '删除后无法恢复，仅移除该条内容，不影响球员已有评分。'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingComment}
+                onClick={() => setDeleteTarget(null)}
+                aria-label="取消"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-[#6B7280] hover:bg-[#F3F4F6] shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#F7F8FA] border border-[#E6E8EC] px-3.5 py-2.5 text-xs text-[#374151] leading-relaxed">
+              <p className="font-semibold text-[#141518] mb-1">{deleteTarget.authorNickname}</p>
+              <p className="line-clamp-3 break-words">{deleteTarget.content}</p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={deletingComment}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[44px] rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8F9FB] text-sm font-semibold text-[#4B5563] transition-colors disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deletingComment}
+                onClick={handleConfirmDelete}
+                className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.99] text-sm font-semibold text-white transition-all disabled:opacity-50"
+              >
+                {deletingComment ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </BottomSheetModal>
+      )}
     </div>
   );
 };
