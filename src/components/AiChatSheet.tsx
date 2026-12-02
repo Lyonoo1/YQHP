@@ -1487,11 +1487,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Sparkles className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
                     <h3 className="text-[13px] font-bold text-[#141518] whitespace-nowrap">猜你想问</h3>
-                    {openingPage.totalPages > 1 && (
-                      <span className="text-[11px] font-medium text-[#9CA3AF] tabular-nums shrink-0">
-                        {openingPage.page}/{openingPage.totalPages}
-                      </span>
-                    )}
                     {openingLoading ? (
                       <span
                         role="status"
@@ -1728,11 +1723,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                       <div className="flex items-center gap-1.5 min-w-0">
                         <Sparkles className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
                         <span className="text-[12px] font-bold text-[#141518] whitespace-nowrap">猜你想问</span>
-                        {followUpPage.totalPages > 1 && (
-                          <span className="text-[11px] font-medium text-[#9CA3AF] tabular-nums shrink-0">
-                            {followUpPage.page}/{followUpPage.totalPages}
-                          </span>
-                        )}
                         {followUpLoading ? (
                           <span
                             role="status"
