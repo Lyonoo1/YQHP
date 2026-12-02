@@ -25,6 +25,7 @@ import {
   buildDiningInviteLink,
   buildRoomInviteLink,
   canCreateDiningRoom,
+  canDeleteRoomHistory,
   canKickRoomMember,
   canManageRoom,
   DINING_CAPACITY_PRESETS,
@@ -33,7 +34,6 @@ import {
   DINING_MAX_CAPACITY,
   DINING_MIN_CAPACITY,
   formatDiningInviteShareText,
-  formatDiningOpenInviteShareText,
   formatRoomInviteShareText,
   formatRoomScheduleLabel,
   getDefaultRoomScheduledAt,
@@ -156,8 +156,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     isDining?: boolean;
   } | null>(null);
   const [kicking, setKicking] = useState(false);
+  const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
 
   const allowCreateDining = canCreateDiningRoom(currentUser);
+  const allowDeleteHistory = canDeleteRoomHistory(currentUser);
   const isDiningOnlySuperAdmin = Boolean(
     currentUser?.role === 'super_admin' && currentUser.hiddenFromRoster,
   );
@@ -645,21 +647,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
-  const handleCopyDiningOpenLink = async (room: MatchRoom) => {
+  const handleDeleteRoomHistory = async (room: MatchRoom) => {
     if (!currentUser) return;
     setBusyRoomId(room.id);
     try {
-      const { token } = await api.getDiningOpenInviteLink(room.id);
-      const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
-      const shareText = formatDiningOpenInviteShareText(room, url);
-      const ok = await copyTextToClipboard(shareText);
-      onToast(
-        ok
-          ? '已复制公开邀请链接（所有人点击均可直接加入）'
-          : '公开邀请链接已生成，请手动复制',
-      );
+      const next = await api.deleteRoomHistory(room.id);
+      onDataUpdate(next);
+      setConfirmDeleteHistoryId(null);
+      onToast(`历史记录「${room.title}」已删除`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '生成公开邀请链接失败');
+      onToast(err instanceof Error ? err.message : '删除历史记录失败');
     } finally {
       setBusyRoomId(null);
     }
@@ -945,7 +942,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       onDeleteDining={handleDeleteDining}
                       onLeaveDining={handleLeaveRoom}
                       onKickMember={(r, m) => openKickConfirm(r, m, '约饭席位')}
-                      onCopyOpenInviteLink={handleCopyDiningOpenLink}
                       onCopyInviteLink={handleCopyDiningInviteLink}
                       onCancelInvite={handleCancelInvite}
                       onRespondInvite={handleRespondInvite}
@@ -1545,7 +1541,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       {historyOpen && (
         <BottomSheetModal
           ariaLabel="记录"
-          onClose={() => setHistoryOpen(false)}
+          onClose={() => {
+            setHistoryOpen(false);
+            setConfirmDeleteHistoryId(null);
+          }}
           zIndexClass="z-40"
           showHandle={false}
           panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
@@ -1570,7 +1569,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setHistoryOpen(false)}
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    setConfirmDeleteHistoryId(null);
+                  }}
                   aria-label="关闭记录"
                   className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
                 >
@@ -2006,6 +2008,44 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       )}
                     </div>
                     )}
+
+                    {allowDeleteHistory && (
+                      <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-1.5 text-xs">
+                        {confirmDeleteHistoryId === room.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyRoomId === room.id}
+                              onClick={() => setConfirmDeleteHistoryId(null)}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#4B5563] hover:text-[#141518] font-medium"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyRoomId === room.id}
+                              onClick={() => handleDeleteRoomHistory(room)}
+                              aria-label={`确认删除历史记录 ${room.title}`}
+                              className="min-h-[34px] px-3 rounded-lg bg-[#C60100] hover:bg-[#A80000] text-white font-semibold flex items-center gap-1 disabled:opacity-55"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{busyRoomId === room.id ? '删除中...' : '确认删除'}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyRoomId === room.id}
+                            onClick={() => setConfirmDeleteHistoryId(room.id)}
+                            aria-label={`删除历史记录 ${room.title}`}
+                            className="min-h-[34px] px-2.5 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] font-medium flex items-center gap-1 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>删除记录</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -2116,7 +2156,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             {courtType === 'dining' ? (
               <>
                 <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/80 px-3 py-2.5 text-[11px] text-[#78350F] leading-relaxed">
-                  约饭局由房主统一管理：仅房主可发送邀请、生成本人专属防篡改链接、审批加入申请、请离成员或锁单解散。
+                  约饭局由房主与系统超级管理员管理：支持发送邀请、生成防篡改专属链接、审批加入申请、请离成员及锁单解散。
                 </div>
 
                 {/* Dining Seat Capacity */}

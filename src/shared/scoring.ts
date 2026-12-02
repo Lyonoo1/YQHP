@@ -998,9 +998,15 @@ export function canManageRoom(
 ): boolean {
   if (!actor) return false;
   if (isDiningRoom(room)) {
-    return room.creatorId === actor.id;
+    return room.creatorId === actor.id || isSuperAdminRole(actor.role);
   }
   return room.creatorId === actor.id || isAdminRole(actor.role);
+}
+
+export function canDeleteRoomHistory(
+  actor: Pick<PublicPlayer, 'role'> | null | undefined,
+): boolean {
+  return Boolean(actor && isSuperAdminRole(actor.role));
 }
 
 export function canKickRoomMember(
@@ -1026,6 +1032,7 @@ export function canKickRoomMember(
   if (actor.id === targetUserId) return false;
   if (isDiningRoom(room)) {
     if (room.status === 'ended') return false;
+    if (targetUserId === room.creatorId) return false;
     return getDiningMembers(room).some((m) => m.userId === targetUserId);
   }
   if (isRoomStarted(room, now)) return false;

@@ -594,7 +594,7 @@ test('dining anti-tamper invite links bind strictly to target invitee, redact to
       }
     }
 
-    // 2. Only host can retrieve the single-recipient secret token
+    // 2. Only host or super_admin can retrieve the single-recipient secret token
     const targetLinkAttempt = store.getDiningInviteToken(targetReg.user, roomId, inviteId);
     assert.equal(targetLinkAttempt.ok, false);
     if (!targetLinkAttempt.ok) assert.equal(targetLinkAttempt.status, 403);
@@ -603,15 +603,15 @@ test('dining anti-tamper invite links bind strictly to target invitee, redact to
     assert.equal(attackerLinkAttempt.ok, false);
     if (!attackerLinkAttempt.ok) assert.equal(attackerLinkAttempt.status, 403);
 
-    const superLinkAttempt = store.getDiningInviteToken(superLogin.user, roomId, inviteId);
-    assert.equal(superLinkAttempt.ok, false);
-    if (!superLinkAttempt.ok) assert.equal(superLinkAttempt.status, 403);
-
     const hostLink = store.getDiningInviteToken(host, roomId, inviteId);
     assert.equal(hostLink.ok, true);
     if (!hostLink.ok) return;
     const token = hostLink.token;
     assert.ok(token.length >= 32);
+
+    const superLinkAttempt = store.getDiningInviteToken(superLogin.user, roomId, inviteId);
+    assert.equal(superLinkAttempt.ok, true);
+    if (superLinkAttempt.ok) assert.equal(superLinkAttempt.token, token);
 
     // 3. Resolution matrix:
     // Logged out -> auth_required (without leaking room details or invitee identity)
@@ -771,9 +771,9 @@ test('dining open invite link is host-only to generate, never leaks in bootstrap
     if (!created.ok) return;
     const roomId = created.room.id;
 
-    // 1. Only host can generate/fetch the open invite link token
-    for (const nonHost of [p1Reg.user, delegatedAdmin, superLogin.user]) {
-      const denied = store.getDiningOpenInviteToken(nonHost, roomId);
+    // 1. Only host or super_admin can generate/fetch the open invite link token (ordinary admin & players denied)
+    for (const nonManager of [p1Reg.user, delegatedAdmin]) {
+      const denied = store.getDiningOpenInviteToken(nonManager, roomId);
       assert.equal(denied.ok, false);
       if (!denied.ok) assert.equal(denied.status, 403);
     }
@@ -784,10 +784,14 @@ test('dining open invite link is host-only to generate, never leaks in bootstrap
     const openToken = hostOpenLink.token;
     assert.ok(openToken.length >= 32);
 
-    // Calling again returns the same persisted token
+    // Calling again (as host or super_admin) returns the same persisted token
     const hostOpenLink2 = store.getDiningOpenInviteToken(host, roomId);
     assert.equal(hostOpenLink2.ok, true);
     if (hostOpenLink2.ok) assert.equal(hostOpenLink2.token, openToken);
+
+    const superOpenLink = store.getDiningOpenInviteToken(superLogin.user, roomId);
+    assert.equal(superOpenLink.ok, true);
+    if (superOpenLink.ok) assert.equal(superOpenLink.token, openToken);
 
     // 2. diningOpenInviteToken NEVER leaks in getBootstrap for ANY viewer
     for (const viewer of [null, host, p1Reg.user, delegatedAdmin, superLogin.user]) {
@@ -933,5 +937,128 @@ test('dining rooms auto-archive into roomHistory 1 hour after start while basket
     cleanup();
   }
 });
+
+test('super_admin holds full control over others dining rooms (invites, approvals, kick non-host, lock, edit, end, dissolve) and roomHistory deletion', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+    const superAdmin = superLogin.user;
+
+    const hostReg = store.register({ nickname: '普通房主', account: 'SHOST', password: 'password123' });
+    const adminReg = store.register({ nickname: '普通管管', account: 'SADM', password: 'password123' });
+    const p1Reg = store.register({ nickname: '饭友一号', account: 'SP01', password: 'password123' });
+    const p2Reg = store.register({ nickname: '饭友二号', account: 'SP02', password: 'password123' });
+    assert.equal(hostReg.ok && adminReg.ok && p1Reg.ok && p2Reg.ok, true);
+    if (!hostReg.ok || !adminReg.ok || !p1Reg.ok || !p2Reg.ok) return;
+
+    const promoted = store.adminUpdateUser(superAdmin, adminReg.user.id, { role: 'admin' });
+    const granted = store.adminUpdateUser(superAdmin, hostReg.user.id, { canCreateDining: true });
+    assert.equal(promoted.ok && granted.ok, true);
+    if (!promoted.ok || !granted.ok) return;
+    const delegatedAdmin = promoted.user;
+    const host = granted.user;
+
+    const futureIso = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+    const created = store.createRoom(host, {
+      mode: 'dining',
+      title: '房主创建的饭局',
+      courtNote: '园区川菜',
+      scheduledAt: futureIso,
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    // 1. Visitor applies & host sends an invite; super_admin sees BOTH in bootstrap, ordinary admin sees NEITHER
+    assert.equal(store.requestJoinDining(p1Reg.user, roomId, '想一起吃').ok, true);
+    const hostInvite = store.inviteToRoom(host, roomId, p2Reg.user.id, 'dining');
+    assert.equal(hostInvite.ok, true);
+    if (!hostInvite.ok) return;
+
+    const superView = store.getBootstrap(superAdmin).rooms.find((r) => r.id === roomId)!;
+    assert.equal((superView.joinRequests ?? []).length, 1);
+    assert.equal((superView.invites ?? []).length, 1);
+    const adminView = store.getBootstrap(delegatedAdmin).rooms.find((r) => r.id === roomId)!;
+    assert.equal((adminView.joinRequests ?? []).length, 0);
+    assert.equal((adminView.invites ?? []).length, 0);
+
+    // 2. super_admin can copy exclusive/open invite links and cancel/delete any invite; ordinary admin cannot
+    assert.equal(store.getDiningInviteToken(superAdmin, roomId, hostInvite.inviteId).ok, true);
+    assert.equal(store.getDiningOpenInviteToken(superAdmin, roomId).ok, true);
+    assert.equal(store.getDiningInviteToken(delegatedAdmin, roomId, hostInvite.inviteId).ok, false);
+    assert.equal(store.cancelRoomInvite(delegatedAdmin, roomId, hostInvite.inviteId).ok, false);
+    const superCancelInv = store.cancelRoomInvite(superAdmin, roomId, hostInvite.inviteId);
+    assert.equal(superCancelInv.ok, true);
+    if (!superCancelInv.ok) return;
+    assert.equal((superCancelInv.room.invites ?? []).length, 0);
+
+    // 3. super_admin can send new dining invite & approve join request
+    const superInvite = store.inviteToRoom(superAdmin, roomId, p2Reg.user.id, 'dining');
+    assert.equal(superInvite.ok, true);
+    const reqId = superView.joinRequests![0].id;
+    const superApprove = store.respondDiningJoinRequest(superAdmin, roomId, reqId, 'approve');
+    assert.equal(superApprove.ok, true);
+    if (!superApprove.ok) return;
+    assert.equal(superApprove.room.diningMembers?.some((m) => m.userId === p1Reg.user.id), true);
+
+    // 4. super_admin can edit & toggle lock, kick non-host member, but CANNOT individually kick dining host
+    const superEdit = store.updateRoom(superAdmin, roomId, {
+      title: '超管调整后的饭局',
+      diningJoinLocked: true,
+    });
+    assert.equal(superEdit.ok, true);
+    if (!superEdit.ok) return;
+    assert.equal(superEdit.room.title, '超管调整后的饭局');
+    assert.equal(superEdit.room.diningJoinLocked, true);
+
+    const kickHostAttempt = store.kickRoomMember(superAdmin, roomId, host.id);
+    assert.equal(kickHostAttempt.ok, false);
+    if (!kickHostAttempt.ok) assert.equal(kickHostAttempt.status, 400);
+
+    const kickMemberRes = store.kickRoomMember(superAdmin, roomId, p1Reg.user.id);
+    assert.equal(kickMemberRes.ok, true);
+    if (!kickMemberRes.ok) return;
+    assert.equal(kickMemberRes.room?.diningMembers?.some((m) => m.userId === p1Reg.user.id), false);
+
+    // 5. Spoofed super_admin role on ordinary admin/player is blocked by server DB lookup
+    const spoofedAdmin = { ...delegatedAdmin, role: 'super_admin' as const };
+    const spoofEdit = store.updateRoom(spoofedAdmin, roomId, { title: '伪造超管' });
+    assert.equal(spoofEdit.ok, false);
+    if (!spoofEdit.ok) assert.equal(spoofEdit.status, 403);
+
+    // 6. super_admin can end dining room (archives to roomHistory) and then delete from roomHistory
+    const superEnd = store.updateRoomStatus(superAdmin, roomId, 'ended');
+    assert.equal(superEnd.ok, true);
+    assert.equal(store.getBootstrap(superAdmin).roomHistory.some((r) => r.id === roomId), true);
+
+    // Host, ordinary admin, and spoofed super_admin CANNOT delete roomHistory
+    const hostDelHist = store.deleteRoomHistory(host, roomId);
+    assert.equal(hostDelHist.ok, false);
+    if (!hostDelHist.ok) assert.equal(hostDelHist.status, 403);
+
+    const adminDelHist = store.deleteRoomHistory(delegatedAdmin, roomId);
+    assert.equal(adminDelHist.ok, false);
+    if (!adminDelHist.ok) assert.equal(adminDelHist.status, 403);
+
+    const spoofDelHist = store.deleteRoomHistory(spoofedAdmin, roomId);
+    assert.equal(spoofDelHist.ok, false);
+    if (!spoofDelHist.ok) assert.equal(spoofDelHist.status, 403);
+
+    // Real super_admin deletes archived history record
+    const superDelHist = store.deleteRoomHistory(superAdmin, roomId);
+    assert.equal(superDelHist.ok, true);
+    assert.equal(store.getBootstrap(superAdmin).roomHistory.some((r) => r.id === roomId), false);
+    const delAgain = store.deleteRoomHistory(superAdmin, roomId);
+    assert.equal(delAgain.ok, false);
+    if (!delAgain.ok) assert.equal(delAgain.status, 404);
+  } finally {
+    cleanup();
+  }
+});
+
 
 

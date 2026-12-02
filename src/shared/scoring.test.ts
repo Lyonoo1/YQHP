@@ -1134,3 +1134,56 @@ test('getRatingDateKey and computePlayerSummary scope myStars to today while acc
   assert.equal(day3Summary.myWeeklyRatingCount, 2);
 });
 
+test('super_admin has supreme room management authority while ordinary admin cannot manage others dining rooms', async () => {
+  const { canDeleteRoomHistory, canKickRoomMember, canManageRoom } = await import('./scoring');
+
+  const superAdmin = { id: 'system_super_admin', role: 'super_admin' as const };
+  const admin = { id: 'u_admin', role: 'admin' as const };
+  const host = { id: 'u_host', role: 'player' as const };
+  const member = { id: 'u_member', role: 'player' as const };
+
+  const diningRoom: MatchRoom = {
+    id: 'room_dining_perm',
+    roomKind: 'dining',
+    title: '烤肉局',
+    courtNote: '西街烤肉',
+    courtType: 'dining',
+    mode: 'dining',
+    teamSize: 0,
+    benchLimit: 0,
+    status: 'recruiting',
+    creatorId: host.id,
+    creatorNickname: '房主',
+    redTeam: [],
+    blueTeam: [],
+    bench: [],
+    diningCapacity: 6,
+    diningCostMode: 'aa',
+    diningMembers: [
+      { userId: host.id, nickname: '房主', jerseyNumber: '01', joinedAt: '2026-12-02T10:00:00Z' },
+      { userId: member.id, nickname: '饭友', jerseyNumber: '02', joinedAt: '2026-12-02T10:05:00Z' },
+    ],
+    createdAt: '2026-12-02T10:00:00Z',
+    scheduledAt: '2026-12-02T18:00:00Z',
+  };
+
+  assert.equal(canManageRoom(host, diningRoom), true);
+  assert.equal(canManageRoom(superAdmin, diningRoom), true);
+  assert.equal(canManageRoom(admin, diningRoom), false);
+  assert.equal(canManageRoom(member, diningRoom), false);
+
+  // super_admin can kick regular dining members, but cannot individually kick the dining host
+  assert.equal(canKickRoomMember(superAdmin, diningRoom, member.id), true);
+  assert.equal(canKickRoomMember(superAdmin, diningRoom, host.id), false);
+  assert.equal(canKickRoomMember(host, diningRoom, member.id), true);
+  assert.equal(canKickRoomMember(host, diningRoom, host.id), false);
+  assert.equal(canKickRoomMember(admin, diningRoom, member.id), false);
+
+  // Only super_admin can delete archived room history
+  assert.equal(canDeleteRoomHistory(superAdmin), true);
+  assert.equal(canDeleteRoomHistory(admin), false);
+  assert.equal(canDeleteRoomHistory(host), false);
+  assert.equal(canDeleteRoomHistory(null), false);
+});
+
+

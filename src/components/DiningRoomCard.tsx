@@ -10,7 +10,6 @@ import {
   MapPin,
   Pencil,
   Send,
-  ShieldCheck,
   Trash2,
   Unlock,
   UserCheck,
@@ -24,12 +23,12 @@ import {
 import {
   DINING_COST_MODE_LABELS,
   canKickRoomMember,
+  canManageRoom,
   formatRoomScheduleLabel,
   getDiningCapacity,
   getDiningMembers,
   getRoomDisplayState,
   getRoomMinutesUntilExpiry,
-  isDiningHost,
 } from '../shared/scoring';
 import type {
   DiningJoinRequest,
@@ -54,7 +53,6 @@ interface DiningRoomCardProps {
   onDeleteDining: (room: MatchRoom) => void;
   onLeaveDining: (roomId: string) => void;
   onKickMember: (room: MatchRoom, member: RoomSlotMember) => void;
-  onCopyOpenInviteLink: (room: MatchRoom) => Promise<void> | void;
   onCopyInviteLink: (room: MatchRoom, invite: RoomInviteRecord) => void;
   onCancelInvite: (roomId: string, inviteId: string, inviteeNickname: string) => void;
   onRespondInvite: (roomId: string, invite: RoomInviteRecord, action: 'accept' | 'decline') => void;
@@ -82,7 +80,6 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
   onDeleteDining,
   onLeaveDining,
   onKickMember,
-  onCopyOpenInviteLink,
   onCopyInviteLink,
   onCancelInvite,
   onRespondInvite,
@@ -93,11 +90,10 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
 }) => {
   const [applyFormOpen, setApplyFormOpen] = useState(false);
   const [applyNote, setApplyNote] = useState('');
-  const [copiedOpenLink, setCopiedOpenLink] = useState(false);
 
   const members = getDiningMembers(room);
   const capacity = getDiningCapacity(room);
-  const isHost = isDiningHost(currentUser, room);
+  const canManage = canManageRoom(currentUser, room);
   const inDining = Boolean(currentUser && members.some((m) => m.userId === currentUser.id));
   const isLocked = Boolean(room.diningJoinLocked);
   const isFull = members.length >= capacity;
@@ -114,6 +110,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
   const myJoinRequest = currentUser
     ? joinRequests.find((req) => req.userId === currentUser.id)
     : undefined;
+  const showNonManagerAction =
+    !canManage && Boolean(myPendingInvite || inDining || myJoinRequest || !isLocked);
 
   const statusBadge =
     displayState === 'playing'
@@ -335,8 +333,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
           </div>
         </div>
 
-        {/* Host-Only: Pending Join Requests */}
-        {isHost && joinRequests.length > 0 && (
+        {/* Manager-Only (Host or Super Admin): Pending Join Requests */}
+        {canManage && joinRequests.length > 0 && (
           <div className="pt-2.5 border-t border-[#F0E6D2] space-y-2">
             <div className="flex items-center justify-between px-0.5">
               <span className="text-[11px] font-bold text-[#B45309] flex items-center gap-1">
@@ -398,8 +396,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
           </div>
         )}
 
-        {/* Host-Only: Pending Exclusive Invites */}
-        {isHost && invites.length > 0 && (
+        {/* Manager-Only (Host or Super Admin): Pending Exclusive Invites */}
+        {canManage && invites.length > 0 && (
           <div className="pt-2.5 border-t border-[#F0E6D2] space-y-1.5">
             <span className="block text-[11px] font-semibold text-[#6B7280] px-0.5">
               待确认本人专属邀请（{invites.length}）
@@ -443,14 +441,15 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
           </div>
         )}
 
-        {/* Non-Host Actions inside Card */}
-        {!isHost && (
+        {/* Non-Manager Actions inside Card */}
+        {showNonManagerAction && (
           <div className="pt-2 border-t border-[#F0E6D2]">
             {myPendingInvite ? (
               <div className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-bold text-[#92400E]">
-                    房主 {myPendingInvite.inviterNickname} 专属邀请你入局
+                    {myPendingInvite.inviterId === room.creatorId ? '房主 ' : ''}
+                    {myPendingInvite.inviterNickname} 专属邀请你入局
                   </p>
                   <p className="text-[11px] text-[#78350F]/80 mt-0.5">
                     本人确认后直接入座，无需再次审批
@@ -477,11 +476,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                 </div>
               </div>
             ) : inDining ? (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] text-[#78716C]">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#D97706] shrink-0" aria-hidden="true" />
-                  <span>仅房主可发送邀请与管理席位</span>
-                </span>
+              <div className="flex items-center justify-end">
                 <button
                   type="button"
                   disabled={isBusy}
@@ -513,7 +508,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                   撤回申请
                 </button>
               </div>
-            ) : isLocked ? null : isFull ? (
+            ) : isFull ? (
               <div className="rounded-xl bg-[#F8F9FB] border border-[#E6E8EC] px-3 py-2.5 text-xs text-[#6B7280] text-center">
                 当前饭局席位已满
               </div>
@@ -572,46 +567,19 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
         )}
       </div>
 
-      {/* Host-Exclusive Control Footer */}
-      {isHost && (
+      {/* Manager Control Footer (Host or Super Admin) */}
+      {canManage && (
         <div className="px-3.5 py-2.5 bg-white border-t border-[#F5E6C8] space-y-2 text-xs">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isBusy || isFull}
-              onClick={() => onOpenInvite(room.id)}
-              aria-label={`邀请好友加入约饭 ${room.title}`}
-              className="min-h-[38px] px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>邀请好友</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="card-copy-dining-open-link"
-              disabled={isBusy || isFull}
-              onClick={async () => {
-                await onCopyOpenInviteLink(room);
-                setCopiedOpenLink(true);
-                window.setTimeout(() => setCopiedOpenLink(false), 1800);
-              }}
-              aria-label={`复制所有人可加入的约饭邀请链接 ${room.title}`}
-              className="min-h-[38px] px-3 rounded-xl border border-[#C60100]/35 bg-[#FEF2F2]/75 hover:bg-[#FEF2F2] text-[#C60100] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
-            >
-              {copiedOpenLink ? (
-                <>
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>已复制链接</span>
-                </>
-              ) : (
-                <>
-                  <Link2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>复制公开链接</span>
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={isBusy || isFull}
+            onClick={() => onOpenInvite(room.id)}
+            aria-label={`邀请好友加入约饭 ${room.title}`}
+            className="w-full min-h-[38px] px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>邀请好友</span>
+          </button>
 
           <div className="grid grid-cols-4 gap-1.5">
             <button

@@ -607,6 +607,19 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
+  router.delete(
+    '/api/rooms/history/:roomId',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.deleteRoomHistory(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
   router.delete('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const result = store.deleteRoom(req.user!, String(req.params.roomId));
     if (!result.ok) {

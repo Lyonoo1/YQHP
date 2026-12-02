@@ -283,6 +283,12 @@ export const api = {
     });
   },
 
+  deleteRoomHistory(roomId: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/history/${encodeURIComponent(roomId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   inviteToRoom(
     roomId: string,
     targetPlayerId: string,

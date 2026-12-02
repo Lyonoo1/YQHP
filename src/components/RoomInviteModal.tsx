@@ -5,12 +5,12 @@ import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
   buildDiningInviteLink,
   buildRoomInviteLink,
+  canManageRoom,
   formatDiningInviteShareText,
   formatDiningOpenInviteShareText,
   formatRoomInviteShareText,
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
-  isDiningHost,
   isDiningRoom,
 } from '../shared/scoring';
 import type {
@@ -103,7 +103,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   if (!room) return null;
 
   const dining = isDiningRoom(room);
-  if (dining && !isDiningHost(currentUser, room)) {
+  if (dining && !canManageRoom(currentUser, room)) {
     return null;
   }
 

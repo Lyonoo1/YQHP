@@ -32,9 +32,9 @@ import {
   getRatingDateKey,
   getShanghaiDateKey,
   isAdminRole,
-  isDiningHost,
   isDiningRoom,
   isRoomStarted,
+  isSuperAdminRole,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
@@ -1958,12 +1958,12 @@ export class ParkHupuStore {
 
     const enrichRoom = (r: MatchRoom): MatchRoom => {
       const dining = isDiningRoom(r);
-      const viewerIsHost = Boolean(currentUserId && r.creatorId === currentUserId);
+      const viewerCanManage = Boolean(latestCurrentUser && canManageRoom(latestCurrentUser, r));
       const visibleInvites = (r.invites ?? [])
         .filter((inv) => {
           if (!dining) return true;
           if (!currentUserId) return false;
-          return viewerIsHost || inv.inviteeId === currentUserId;
+          return viewerCanManage || inv.inviteeId === currentUserId;
         })
         .map((inv) => {
           const latest = usersById.get(inv.inviteeId);
@@ -1981,7 +1981,7 @@ export class ParkHupuStore {
         ? (r.joinRequests ?? [])
             .filter((req) => {
               if (!currentUserId) return false;
-              return viewerIsHost || req.userId === currentUserId;
+              return viewerCanManage || req.userId === currentUserId;
             })
             .map((req) => {
               const latest = usersById.get(req.userId);
@@ -2587,6 +2587,14 @@ export class ParkHupuStore {
     };
   }
 
+  private resolveRoomActor(actor: PublicPlayer): PublicPlayer {
+    const stored = this.db.users.find((u) => u.id === actor.id);
+    if (!stored) {
+      return { ...actor, role: 'player' };
+    }
+    return toPublicPlayer(stored);
+  }
+
   public kickRoomMember(
     actor: PublicPlayer,
     roomId: string,
@@ -2601,6 +2609,7 @@ export class ParkHupuStore {
       }
     | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
     const cleanTargetId = targetUserId.trim();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
@@ -2609,14 +2618,21 @@ export class ParkHupuStore {
     const room = this.db.rooms[idx];
 
     if (isDiningRoom(room)) {
-      if (!isDiningHost(actor, room)) {
-        return { ok: false, error: '约饭局仅房主本人可请离成员', status: 403 };
+      if (!canManageRoom(liveActor, room)) {
+        return { ok: false, error: '约饭局仅房主或超级管理员可请离成员', status: 403 };
       }
       if (room.status === 'ended') {
         return { ok: false, error: '该约饭局已结束', status: 400 };
       }
-      if (!cleanTargetId || cleanTargetId === actor.id) {
-        return { ok: false, error: '房主不能请离自己，请使用结束或解散饭局', status: 400 };
+      if (!cleanTargetId || cleanTargetId === liveActor.id) {
+        return { ok: false, error: '不能请离自己，请使用结束或解散饭局', status: 400 };
+      }
+      if (cleanTargetId === room.creatorId) {
+        return {
+          ok: false,
+          error: '约饭房主不可被单独请离，如需取消请使用结束或解散饭局',
+          status: 400,
+        };
       }
       const targetMember = getDiningMembers(room).find((m) => m.userId === cleanTargetId);
       if (!targetMember) {
@@ -2638,7 +2654,7 @@ export class ParkHupuStore {
       };
     }
 
-    if (!canManageRoom(actor, room)) {
+    if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可移出房间成员', status: 403 };
     }
     if (isRoomStarted(room)) {
@@ -2648,7 +2664,7 @@ export class ParkHupuStore {
         status: 400,
       };
     }
-    if (!cleanTargetId || cleanTargetId === actor.id) {
+    if (!cleanTargetId || cleanTargetId === liveActor.id) {
       return { ok: false, error: '不能移出自己，请使用退出房间', status: 400 };
     }
     if (getMemberRoomTeam(room, cleanTargetId) === null) {
@@ -2701,6 +2717,7 @@ export class ParkHupuStore {
     },
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(user);
     const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (roomIdx === -1) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
@@ -2708,8 +2725,8 @@ export class ParkHupuStore {
     const room = this.db.rooms[roomIdx];
 
     if (isDiningRoom(room)) {
-      if (!isDiningHost(user, room)) {
-        return { ok: false, error: '仅房主本人可编辑约饭局信息', status: 403 };
+      if (!canManageRoom(liveActor, room)) {
+        return { ok: false, error: '仅房主或超级管理员可编辑约饭局信息', status: 403 };
       }
       if (room.status === 'ended') {
         return { ok: false, error: '该约饭局已结束，不可再修改', status: 400 };
@@ -2807,7 +2824,7 @@ export class ParkHupuStore {
       return { ok: true, room: updatedRoom };
     }
 
-    if (!canManageRoom(user, room)) {
+    if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可编辑房间信息', status: 403 };
     }
     if (isRoomStarted(room)) {
@@ -2881,6 +2898,7 @@ export class ParkHupuStore {
     status: RoomStatus,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(user);
     const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (roomIdx === -1) {
       return { ok: false, error: '房间不存在', status: 400 };
@@ -2888,8 +2906,8 @@ export class ParkHupuStore {
     const room = this.db.rooms[roomIdx];
 
     if (isDiningRoom(room)) {
-      if (!isDiningHost(user, room)) {
-        return { ok: false, error: '仅房主本人可切换约饭局状态', status: 403 };
+      if (!canManageRoom(liveActor, room)) {
+        return { ok: false, error: '仅房主或超级管理员可切换约饭局状态', status: 403 };
       }
       if (status === 'ended') {
         const nowIso = new Date().toISOString();
@@ -2919,7 +2937,7 @@ export class ParkHupuStore {
       return { ok: false, error: '不支持的约饭状态变更', status: 400 };
     }
 
-    if (!canManageRoom(user, room)) {
+    if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可切换房间状态', status: 403 };
     }
     if (isRoomStarted(room)) {
@@ -2940,25 +2958,50 @@ export class ParkHupuStore {
     roomId: string,
   ): { ok: true } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(user);
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在', status: 400 };
     }
     const room = this.db.rooms[idx];
     if (isDiningRoom(room)) {
-      if (!isDiningHost(user, room) && user.role !== 'super_admin') {
-        return { ok: false, error: '仅房主本人可解散该约饭局', status: 403 };
+      if (!canManageRoom(liveActor, room)) {
+        return { ok: false, error: '仅房主或超级管理员可解散该约饭局', status: 403 };
       }
       this.db.rooms.splice(idx, 1);
       this.saveToDisk();
       return { ok: true };
     }
-    if (!canManageRoom(user, room)) {
+    if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可删除房间', status: 403 };
     }
     this.db.rooms.splice(idx, 1);
     this.saveToDisk();
     return { ok: true };
+  }
+
+  public deleteRoomHistory(
+    actor: PublicPlayer,
+    roomId: string,
+  ): { ok: true; deletedRoomId: string } | { ok: false; error: string; status: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    if (!isSuperAdminRole(liveActor.role)) {
+      return { ok: false, error: '仅系统超级管理员可删除历史房间记录', status: 403 };
+    }
+    const cleanId = String(roomId ?? '').trim();
+    if (!cleanId) {
+      return { ok: false, error: '无效的历史记录编号', status: 400 };
+    }
+    const history = this.db.roomHistory ?? [];
+    const idx = history.findIndex((r) => r.id === cleanId);
+    if (idx === -1) {
+      return { ok: false, error: '历史记录不存在或已被删除', status: 404 };
+    }
+    history.splice(idx, 1);
+    this.db.roomHistory = history;
+    this.saveToDisk();
+    return { ok: true, deletedRoomId: cleanId };
   }
 
   public inviteToRoom(
@@ -2968,6 +3011,7 @@ export class ParkHupuStore {
     team: RoomTeamSlot,
   ): { ok: true; room: MatchRoom; inviteId: string } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
+    const liveInviter = this.resolveRoomActor(inviter);
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
@@ -2979,13 +3023,13 @@ export class ParkHupuStore {
     }
 
     if (isDiningRoom(room)) {
-      if (!isDiningHost(inviter, room)) {
-        return { ok: false, error: '约饭局仅限房主本人发送邀请', status: 403 };
+      if (!canManageRoom(liveInviter, room)) {
+        return { ok: false, error: '约饭局仅限房主或超级管理员发送邀请', status: 403 };
       }
       if (room.status === 'ended') {
         return { ok: false, error: '该约饭局已结束，暂不支持发送邀请', status: 400 };
       }
-      if (targetUser.id === inviter.id) {
+      if (targetUser.id === liveInviter.id) {
         return { ok: false, error: '不能邀请自己', status: 400 };
       }
       if (getDiningMembers(room).some((m) => m.userId === targetUser.id)) {
@@ -3007,8 +3051,8 @@ export class ParkHupuStore {
       const nowIso = new Date().toISOString();
       const invite: RoomInviteRecord = {
         id: `inv_${crypto.randomUUID().slice(0, 10)}`,
-        inviterId: inviter.id,
-        inviterNickname: inviter.nickname,
+        inviterId: liveInviter.id,
+        inviterNickname: liveInviter.nickname,
         inviteeId: targetUser.id,
         inviteeNickname: targetUser.nickname,
         inviteeJerseyNumber: targetUser.jerseyNumber,
@@ -3036,8 +3080,8 @@ export class ParkHupuStore {
 
     const invite: RoomInviteRecord = {
       id: `inv_${crypto.randomUUID().slice(0, 10)}`,
-      inviterId: inviter.id,
-      inviterNickname: inviter.nickname,
+      inviterId: liveInviter.id,
+      inviterNickname: liveInviter.nickname,
       inviteeId: targetUser.id,
       inviteeNickname: targetUser.nickname,
       inviteeJerseyNumber: targetUser.jerseyNumber,
@@ -3063,6 +3107,7 @@ export class ParkHupuStore {
     | { ok: true; token: string; invite: RoomInviteRecord; room: MatchRoom }
     | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
     const room = this.db.rooms.find((r) => r.id === roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -3070,8 +3115,8 @@ export class ParkHupuStore {
     if (!isDiningRoom(room)) {
       return { ok: false, error: '仅约饭局支持防篡改专属链接', status: 400 };
     }
-    if (!isDiningHost(actor, room)) {
-      return { ok: false, error: '仅房主本人可生成和复制约饭专属邀请链接', status: 403 };
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或超级管理员可生成和复制约饭专属邀请链接', status: 403 };
     }
     if (room.status === 'ended') {
       return { ok: false, error: '该约饭局已结束', status: 400 };
@@ -3095,6 +3140,7 @@ export class ParkHupuStore {
     | { ok: true; token: string; room: MatchRoom }
     | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
     const room = this.db.rooms.find((r) => r.id === roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -3102,8 +3148,8 @@ export class ParkHupuStore {
     if (!isDiningRoom(room)) {
       return { ok: false, error: '仅约饭局支持该邀请链接', status: 400 };
     }
-    if (!isDiningHost(actor, room)) {
-      return { ok: false, error: '仅房主本人可生成和复制约饭邀请链接', status: 403 };
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或超级管理员可生成和复制约饭邀请链接', status: 403 };
     }
     if (room.status === 'ended') {
       return { ok: false, error: '该约饭局已结束', status: 400 };
@@ -3201,6 +3247,7 @@ export class ParkHupuStore {
     action: 'approve' | 'reject',
   ): { ok: true; room: MatchRoom; applicantNickname: string } | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -3209,8 +3256,8 @@ export class ParkHupuStore {
     if (!isDiningRoom(room)) {
       return { ok: false, error: '该房间不是约饭局', status: 400 };
     }
-    if (!isDiningHost(actor, room)) {
-      return { ok: false, error: '仅房主本人可审批约饭入局申请', status: 403 };
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或超级管理员可审批约饭入局申请', status: 403 };
     }
     const req = (room.joinRequests ?? []).find((r) => r.id === requestId);
     if (!req) {
@@ -3609,6 +3656,7 @@ export class ParkHupuStore {
     inviteId: string,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(user);
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
@@ -3620,13 +3668,13 @@ export class ParkHupuStore {
       return { ok: false, error: '邀请不存在或已处理', status: 400 };
     }
     if (isDiningRoom(room)) {
-      if (!isDiningHost(user, room) && invite.inviteeId !== user.id) {
-        return { ok: false, error: '约饭局仅房主本人可撤回邀请', status: 403 };
+      if (!canManageRoom(liveActor, room) && invite.inviteeId !== liveActor.id) {
+        return { ok: false, error: '约饭局仅房主或超级管理员可撤回邀请', status: 403 };
       }
     } else if (
-      invite.inviterId !== user.id &&
-      !canManageRoom(user, room) &&
-      invite.inviteeId !== user.id
+      invite.inviterId !== liveActor.id &&
+      !canManageRoom(liveActor, room) &&
+      invite.inviteeId !== liveActor.id
     ) {
       return { ok: false, error: '无权撤回该邀请', status: 403 };
     }
