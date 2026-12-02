@@ -2935,6 +2935,23 @@ export class ParkHupuStore {
     if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可切换房间状态', status: 403 };
     }
+    if (status === 'ended') {
+      if (!isRoomStarted(room)) {
+        return { ok: false, error: '房间尚未开打，无法结束（可直接删除）', status: 400 };
+      }
+      const nowIso = new Date().toISOString();
+      const archived: MatchRoom = {
+        ...room,
+        status: 'ended',
+        startedAt: room.startedAt ?? nowIso,
+        endedAt: nowIso,
+        invites: [],
+      };
+      this.db.rooms.splice(roomIdx, 1);
+      this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
+      this.saveToDisk();
+      return { ok: true, room: archived };
+    }
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，状态已锁定', status: 400 };
     }
@@ -2969,6 +2986,9 @@ export class ParkHupuStore {
     }
     if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或管理员可删除房间', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '进行中的球局不能删除，请先结束球局', status: 400 };
     }
     this.db.rooms.splice(idx, 1);
     this.saveToDisk();

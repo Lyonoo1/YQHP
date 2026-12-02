@@ -6,6 +6,7 @@ import {
   X,
   LogOut,
   Play,
+  CheckCircle2,
   UserPlus,
   UserMinus,
   Check,
@@ -157,6 +158,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   } | null>(null);
   const [kicking, setKicking] = useState(false);
   const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
+  const [pendingRoomAction, setPendingRoomAction] = useState<{
+    kind: 'start' | 'delete' | 'end' | 'end_dining' | 'delete_dining';
+    room: MatchRoom;
+  } | null>(null);
 
   const allowCreateDining = canCreateDiningRoom(currentUser);
   const allowDeleteHistory = canDeleteRoomHistory(currentUser);
@@ -527,6 +532,20 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
+  const handleEndRoom = async (room: MatchRoom) => {
+    if (!currentUser) return;
+    setBusyRoomId(room.id);
+    try {
+      const next = await api.updateRoomStatus(room.id, 'ended');
+      onDataUpdate(next);
+      onToast(`球局「${room.title}」已结束并归档`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '结束球局失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
   const handleDeleteRoom = async (roomId: string) => {
     if (!currentUser) return;
     setBusyRoomId(roomId);
@@ -639,6 +658,52 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setBusyRoomId(null);
     }
   };
+
+  const handleConfirmRoomAction = async () => {
+    if (!pendingRoomAction) return;
+    const { kind, room } = pendingRoomAction;
+    setPendingRoomAction(null);
+    if (kind === 'start') await handleStartRoom(room);
+    else if (kind === 'delete') await handleDeleteRoom(room.id);
+    else if (kind === 'end') await handleEndRoom(room);
+    else if (kind === 'end_dining') await handleEndDining(room);
+    else await handleDeleteDining(room);
+  };
+
+  const pendingActionCopy = pendingRoomAction
+    ? {
+        start: {
+          title: '确认开打？',
+          desc: '开打后阵容将被锁定，不能再加人、退出或移出成员，2 小时后自动结束并归档。',
+          confirm: '确认开打',
+          danger: false,
+        },
+        delete: {
+          title: '确认删除房间？',
+          desc: '房间将被立即解散，所有成员的报名都会作废，且无法恢复。',
+          confirm: '确认删除',
+          danger: true,
+        },
+        end: {
+          title: '确认结束球局？',
+          desc: '球局将立即结束并归档到记录里，之后不能再调整阵容。',
+          confirm: '确认结束',
+          danger: false,
+        },
+        end_dining: {
+          title: '确认结束饭局？',
+          desc: '饭局将立即结束并归档到记录里，之后不能再邀请或管理成员。',
+          confirm: '确认结束',
+          danger: false,
+        },
+        delete_dining: {
+          title: '确认解散饭局？',
+          desc: '饭局将被立即解散，所有成员席位与邀请都会作废，且无法恢复。',
+          confirm: '确认解散',
+          danger: true,
+        },
+      }[pendingRoomAction.kind]
+    : null;
 
   const handleDeleteRoomHistory = async (room: MatchRoom) => {
     if (!currentUser) return;
@@ -922,8 +987,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       onOpenEdit={openEditModal}
                       onOpenInvite={(roomId) => openInviteModal(roomId, 'dining')}
                       onToggleLock={handleToggleDiningLock}
-                      onEndDining={handleEndDining}
-                      onDeleteDining={handleDeleteDining}
+                      onEndDining={(r) => setPendingRoomAction({ kind: 'end_dining', room: r })}
+                      onDeleteDining={(r) => setPendingRoomAction({ kind: 'delete_dining', room: r })}
                       onLeaveDining={handleLeaveRoom}
                       onKickMember={(r, m) => openKickConfirm(r, m, '约饭席位')}
                       onCopyInviteLink={handleCopyDiningInviteLink}
@@ -1077,7 +1142,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       {member.nickname}
                                     </p>
                                     <div className="flex items-center gap-1 mt-0.5">
-                                      <p className="text-[10px] text-[#9CA3AF] leading-none">
+                                      <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap shrink-0">
                                         {isMe ? '我' : `${slotIdx + 1}号位`}
                                       </p>
                                       {isRoomHost && (
@@ -1188,7 +1253,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       {member.nickname}
                                     </p>
                                     <div className="flex items-center gap-1 mt-0.5">
-                                      <p className="text-[10px] text-[#9CA3AF] leading-none">
+                                      <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap shrink-0">
                                         {isMe ? '我' : `${slotIdx + 1}号位`}
                                       </p>
                                       {isRoomHost && (
@@ -1440,16 +1505,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     {/* Room Footer Controls */}
                     {isStarted ? (
                       canManage ? (
-                        <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end text-xs">
+                        <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-1.5 text-xs">
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleDeleteRoom(room.id)}
-                            aria-label={`删除房间 ${room.title}`}
-                            className="min-h-[34px] px-2.5 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] font-medium flex items-center gap-1 shrink-0"
+                            onClick={() => setPendingRoomAction({ kind: 'end', room })}
+                            aria-label={`结束球局 ${room.title}`}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>删除房间</span>
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>结束</span>
                           </button>
                         </div>
                       ) : null
@@ -1493,7 +1558,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => handleStartRoom(room)}
+                                onClick={() => setPendingRoomAction({ kind: 'start', room })}
                                 aria-label={`立即开打 ${room.title}`}
                                 className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#141518] font-medium flex items-center gap-1"
                               >
@@ -1503,7 +1568,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => handleDeleteRoom(room.id)}
+                                onClick={() => setPendingRoomAction({ kind: 'delete', room })}
                                 aria-label={`删除房间 ${room.title}`}
                                 className="min-h-[36px] px-2 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-1"
                               >
@@ -2704,6 +2769,54 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         onDataUpdate={onDataUpdate}
         onToast={onToast}
       />
+
+      {/* Room Action Confirmation Bottom Sheet (start / delete / end / dissolve) */}
+      {pendingRoomAction && pendingActionCopy && (
+        <BottomSheetModal
+          ariaLabel={pendingActionCopy.title}
+          onClose={() => setPendingRoomAction(null)}
+          panelClassName="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl flex flex-col overflow-hidden"
+        >
+          <div
+            data-sheet-drag-zone="true"
+            className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          >
+            <h2 className="text-base font-bold text-[#141518]">{pendingActionCopy.title}</h2>
+            <button
+              type="button"
+              onClick={() => setPendingRoomAction(null)}
+              aria-label="关闭确认弹窗"
+              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <p className="text-xs text-[#6B7280] truncate">「{pendingRoomAction.room.title}」</p>
+          <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">{pendingActionCopy.desc}</p>
+
+          <div className="grid grid-cols-2 gap-2.5 mt-5">
+            <button
+              type="button"
+              onClick={() => setPendingRoomAction(null)}
+              className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white hover:bg-[#F3F4F6] text-sm font-semibold text-[#374151] transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmRoomAction()}
+              className={`min-h-[44px] rounded-xl text-sm font-semibold text-white transition-colors ${
+                pendingActionCopy.danger
+                  ? 'bg-[#C60100] hover:bg-[#A00100]'
+                  : 'bg-[#141518] hover:bg-[#2A2C31]'
+              }`}
+            >
+              {pendingActionCopy.confirm}
+            </button>
+          </div>
+        </BottomSheetModal>
+      )}
 
       {/* Kick Member Confirmation Bottom Sheet */}
       {kickTarget && (

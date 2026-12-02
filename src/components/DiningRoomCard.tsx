@@ -411,7 +411,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                   <div className="min-w-0 flex-1">
                     <p className="text-[#374151] truncate">
                       <span className="font-semibold text-[#141518]">{inv.inviteeNickname}</span>
-                      <span className="text-[#9CA3AF] ml-1">受邀中（仅本人有效）</span>
+                      <span className="text-[#9CA3AF] ml-1">受邀中</span>
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">

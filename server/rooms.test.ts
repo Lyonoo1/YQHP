@@ -161,9 +161,10 @@ test('room lifecycle enforces host/admin pre-start edit, post-start lockout, hos
     assert.equal(store.updateRoom(hostReg.user, roomId, { title: '开打后再改' }).ok, false);
     assert.equal(store.updateRoom(delegatedAdmin, roomId, { title: '管理开打后改' }).ok, false);
 
-    // 3. Regular player cannot delete playing room; admin CAN delete playing room
+    // 3. Playing room cannot be deleted by anyone; admin must end it instead
     assert.equal(store.deleteRoom(playerReg.user, roomId).ok, false);
-    assert.equal(store.deleteRoom(delegatedAdmin, roomId).ok, true);
+    assert.equal(store.deleteRoom(delegatedAdmin, roomId).ok, false);
+    assert.equal(store.updateRoomStatus(delegatedAdmin, roomId, 'ended').ok, true);
     assert.equal(
       store.getBootstrap(hostReg.user).rooms.some((r) => r.id === roomId),
       false,
@@ -1060,3 +1061,41 @@ test('super_admin holds full control over others dining rooms (invites, approval
 
 
 
+
+test('basketball room: host can end a started room into history, but not an unstarted one', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '结束房主', account: 'ENDH1', password: 'password123' });
+    const otherReg = store.register({ nickname: '路人乙', account: 'ENDH2', password: 'password123' });
+    assert.equal(hostReg.ok && otherReg.ok, true);
+    if (!hostReg.ok || !otherReg.ok) return;
+
+    const created = store.createRoom(hostReg.user, {
+      mode: 'half_3v3',
+      title: '结束测试房',
+      courtNote: '西区1号场',
+      scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    // 未开打不可结束
+    assert.equal(store.updateRoomStatus(hostReg.user, roomId, 'ended').ok, false);
+
+    assert.equal(store.updateRoomStatus(hostReg.user, roomId, 'playing').ok, true);
+
+    // 非房主不可结束
+    assert.equal(store.updateRoomStatus(otherReg.user, roomId, 'ended').ok, false);
+
+    const ended = store.updateRoomStatus(hostReg.user, roomId, 'ended');
+    assert.equal(ended.ok, true);
+
+    const boot = store.getBootstrap(hostReg.user);
+    assert.equal(boot.rooms.some((r) => r.id === roomId), false);
+    const archived = boot.roomHistory?.find((r) => r.id === roomId);
+    assert.equal(archived?.status, 'ended');
+  } finally {
+    cleanup();
+  }
+});

@@ -1391,7 +1391,7 @@ export function formatDiningInviteShareText(
     `时间：${scheduleText} 开饭`,
     `餐厅：${room.courtNote || '待定餐厅'}`,
     `方式：${costLabel} · 已入席 ${joinedCount}/${capacity} 人（房主：${room.creatorNickname}）`,
-    `专属受邀：@${options.inviteeNickname}（此链接仅限受邀本人验证入席，转发或修改无效）`,
+    `专属受邀：@${options.inviteeNickname}`,
     `👉 点击专属链接直接入局：`,
     url,
   ].join('\n');
