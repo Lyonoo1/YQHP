@@ -686,15 +686,14 @@ test('super_admin can directly create and host dining rooms while remaining bloc
 
     const futureIso = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
 
-    // Super admin is still blocked from creating basketball court rooms
-    const bballBlocked = store.createRoom(superLogin.user, {
+    // Super admin can also create basketball court rooms
+    const bballCreated = store.createRoom(superLogin.user, {
       mode: 'half_3v3',
       title: '超管约球测试',
       courtNote: '西区1号场',
       scheduledAt: futureIso,
     });
-    assert.equal(bballBlocked.ok, false);
-    if (!bballBlocked.ok) assert.equal(bballBlocked.status, 403);
+    assert.equal(bballCreated.ok, true);
 
     // Super admin CAN directly create and host a dining room
     const diningCreated = store.createRoom(superLogin.user, {
@@ -838,10 +837,9 @@ test('dining open invite link is host-only to generate, never leaks in bootstrap
     if (!join2.ok) return;
     assert.equal(join2.room.diningMembers?.some((m) => m.userId === p2Reg.user.id), true);
 
-    // Hidden system admin cannot join via open link
+    // System admin can join via open link too
     const sysJoin = store.respondDiningInviteByToken(superLogin.user, openToken, 'accept');
-    assert.equal(sysJoin.ok, false);
-    if (!sysJoin.ok) assert.equal(sysJoin.status, 403);
+    assert.equal(sysJoin.ok, true);
 
     // 4. 1-to-1 personal anti-tamper link STILL rejects non-invitees strictly
     const personalInvite = store.inviteToRoom(host, roomId, p3Reg.user.id, 'dining');

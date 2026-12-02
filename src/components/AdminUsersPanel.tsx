@@ -493,19 +493,27 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 </button>
 
                 {/* Activity summary + actions */}
-                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#F3F4F6]">
+                <div className="pt-2.5 border-t border-[#F3F4F6] space-y-2.5">
                   {u.hiddenFromRoster ? (
-                    <span className="text-[11px] text-[#6B7280]">
-                      不参与评分榜、热度榜与约球
-                    </span>
+                    <p className="text-[11px] text-[#6B7280]">不参与评分榜、热度榜与约球</p>
                   ) : (
-                    <span className="text-[11px] text-[#6B7280] tabular-nums">
-                      本周收评 {u.receivedRatingsCount} · 发评 {u.authoredCommentsCount} · 房间{' '}
-                      {u.joinedRoomsCount}
-                    </span>
+                    <dl className="grid grid-cols-3 gap-2 text-center">
+                      {[
+                        ['本周收评', u.receivedRatingsCount],
+                        ['发评', u.authoredCommentsCount],
+                        ['房间', u.joinedRoomsCount],
+                      ].map(([label, value]) => (
+                        <div key={label} className="rounded-lg bg-[#F9FAFB] py-1.5">
+                          <dd className="text-sm font-bold text-[#141518] tabular-nums leading-tight">
+                            {value}
+                          </dd>
+                          <dt className="text-[10px] text-[#6B7280] leading-tight mt-0.5">{label}</dt>
+                        </div>
+                      ))}
+                    </dl>
                   )}
 
-                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end [&>button]:flex-1">
                     {isSuperAdmin && !u.hiddenFromRoster && (
                       <button
                         type="button"

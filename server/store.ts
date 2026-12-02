@@ -2336,8 +2336,6 @@ export class ParkHupuStore {
           status: 403,
         };
       }
-    } else if (creator.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与约球房间', status: 403 };
     }
 
     const cleanTitle =
@@ -2482,9 +2480,6 @@ export class ParkHupuStore {
     slotIndex?: number,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与约球', status: 403 };
-    }
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
@@ -3167,9 +3162,6 @@ export class ParkHupuStore {
     note?: string,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
-    if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号申请加入约饭局', status: 403 };
-    }
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -3383,13 +3375,6 @@ export class ParkHupuStore {
 
     if (found.kind === 'open') {
       const { room } = found;
-      if (currentUser.hiddenFromRoster) {
-        return {
-          status: 'forbidden',
-          openInvite: true,
-          error: '请使用球手账号加入约饭局',
-        };
-      }
       const sanitizedRoom = this.getBootstrap(currentUser).rooms.find((r) => r.id === room.id);
       if (room.status === 'ended') {
         return {
@@ -3471,9 +3456,6 @@ export class ParkHupuStore {
     action: 'accept' | 'decline',
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
-    if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号加入约饭局', status: 403 };
-    }
     const found = this.findDiningInviteByToken(rawToken);
     if (!found) {
       return {
@@ -3595,9 +3577,6 @@ export class ParkHupuStore {
       return { ok: true, room: this.db.rooms[idx] };
     }
 
-    if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与活动', status: 403 };
-    }
 
     if (isDiningRoom(room)) {
       if (room.status === 'ended') {

@@ -160,10 +160,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const allowCreateDining = canCreateDiningRoom(currentUser);
   const allowDeleteHistory = canDeleteRoomHistory(currentUser);
-  const isDiningOnlySuperAdmin = Boolean(
-    currentUser?.role === 'super_admin' && currentUser.hiddenFromRoster,
-  );
-
   const liveEditingRoom = useMemo(() => {
     if (!editingRoom) return null;
     return rooms.find((r) => r.id === editingRoom.id) ?? editingRoom;
@@ -361,10 +357,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
-    if (isDiningOnlySuperAdmin) {
-      setCourtType('dining');
-      setMode('dining');
-    } else if (!canCreateDiningRoom(currentUser) && courtType === 'dining') {
+    if (!canCreateDiningRoom(currentUser) && courtType === 'dining') {
       setCourtType('half');
       setMode('half_3v3');
     }
@@ -808,17 +801,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           onClick={openCreateModal}
           className="min-h-[44px] px-3.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-transform"
         >
-          {isDiningOnlySuperAdmin ? (
-            <>
-              <UtensilsCrossed className="w-4 h-4" />
-              <span>发起约饭</span>
-            </>
-          ) : (
-            <>
-              <Plus className="w-4 h-4" />
-              <span>创建房间</span>
-            </>
-          )}
+          <Plus className="w-4 h-4" />
+          <span>创建房间</span>
         </button>
       </section>
 
@@ -2094,18 +2078,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
           >
             {/* Room Type Selector (Shows Dining Option Only When Authorized; Super Admin Opens Dining Directly) */}
-            {isDiningOnlySuperAdmin ? (
-              <div className="flex items-center justify-between rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C60100]">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#C60100] text-white text-[11px]">
-                    <UtensilsCrossed className="w-3 h-3" aria-hidden="true" />
-                    约饭
-                  </span>
-                  <span>发起约饭局</span>
-                </span>
-                <span className="text-[11px] text-[#7F1D1D]">由你作为房主主理</span>
-              </div>
-            ) : (
+            {(
               <div>
                 <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
                   {allowCreateDining ? '房间类型 / 赛制' : '场地赛制'}
