@@ -5,7 +5,6 @@ import {
   Users,
   X,
   LogOut,
-  Play,
   CheckCircle2,
   UserPlus,
   UserMinus,
@@ -159,7 +158,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [kicking, setKicking] = useState(false);
   const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
   const [pendingRoomAction, setPendingRoomAction] = useState<{
-    kind: 'start' | 'delete' | 'end' | 'end_dining' | 'delete_dining';
+    kind: 'delete' | 'end' | 'end_dining' | 'delete_dining';
     room: MatchRoom;
   } | null>(null);
 
@@ -518,20 +517,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
-  const handleStartRoom = async (room: MatchRoom) => {
-    if (!currentUser) return;
-    setBusyRoomId(room.id);
-    try {
-      const next = await api.updateRoomStatus(room.id, 'playing');
-      onDataUpdate(next);
-      onToast('已开打！阵容已锁定，2小时后将自动结束并归档');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : '操作失败');
-    } finally {
-      setBusyRoomId(null);
-    }
-  };
-
   const handleEndRoom = async (room: MatchRoom) => {
     if (!currentUser) return;
     setBusyRoomId(room.id);
@@ -663,8 +648,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     if (!pendingRoomAction) return;
     const { kind, room } = pendingRoomAction;
     setPendingRoomAction(null);
-    if (kind === 'start') await handleStartRoom(room);
-    else if (kind === 'delete') await handleDeleteRoom(room.id);
+    if (kind === 'delete') await handleDeleteRoom(room.id);
     else if (kind === 'end') await handleEndRoom(room);
     else if (kind === 'end_dining') await handleEndDining(room);
     else await handleDeleteDining(room);
@@ -672,12 +656,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const pendingActionCopy = pendingRoomAction
     ? {
-        start: {
-          title: '确认开打？',
-          desc: '开打后阵容将被锁定，不能再加人、退出或移出成员，2 小时后自动结束并归档。',
-          confirm: '确认开打',
-          danger: false,
-        },
         delete: {
           title: '确认删除房间？',
           desc: '房间将被立即解散，所有成员的报名都会作废，且无法恢复。',
@@ -1555,16 +1533,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                           {canManage && (
                             <>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => setPendingRoomAction({ kind: 'start', room })}
-                                aria-label={`立即开打 ${room.title}`}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#141518] font-medium flex items-center gap-1"
-                              >
-                                <Play className="w-3.5 h-3.5" />
-                                <span>开打</span>
-                              </button>
                               <button
                                 type="button"
                                 disabled={isBusy}
