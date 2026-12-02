@@ -2054,7 +2054,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         <BottomSheetModal
           ariaLabel={courtType === 'dining' ? '发起约饭局' : '创建自定义比赛房间'}
           onClose={() => setCreateOpen(false)}
-          panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden"
+          panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden no-scrollbar"
         >
           <div
             data-sheet-drag-zone="true"
@@ -2075,7 +2075,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
           <form
             onSubmit={handleCreateRoom}
-            className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+            className="space-y-4 flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-contain no-scrollbar sheet-scroll-layer pb-1 [&_input]:max-w-full [&_input]:min-w-0 [&_select]:max-w-full [&_textarea]:max-w-full"
           >
             {/* Room Type Selector (Shows Dining Option Only When Authorized; Super Admin Opens Dining Directly) */}
             {(
