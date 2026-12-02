@@ -311,21 +311,20 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                     </button>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-[#141518] truncate">
-                      {member.nickname}
-                    </p>
-                    <div className="flex items-center gap-1 mt-0.5">
-                      {isRoomHost ? (
+                    <div className="flex items-center gap-1 min-w-0">
+                      <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
+                        {member.nickname}
+                      </p>
+                      {isRoomHost && (
                         <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[9px] font-bold leading-none shrink-0">
                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                           房主
                         </span>
-                      ) : (
-                        <span className="text-[10px] text-[#9CA3AF] leading-none">
-                          {isMe ? '我' : '已入局'}
-                        </span>
                       )}
                     </div>
+                    <span className="block text-[10px] text-[#9CA3AF] leading-none mt-0.5">
+                      {isMe ? '我' : '已入局'}
+                    </span>
                   </div>
                   {canKick && (
                     <button

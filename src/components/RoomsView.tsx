@@ -1105,12 +1105,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     />
                                   </button>
                                   <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-[#141518] truncate">
-                                      {member.nickname}
-                                    </p>
-                                    <div className="flex items-center gap-1 mt-0.5">
-                                      <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap shrink-0">
-                                        {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
+                                        {member.nickname}
                                       </p>
                                       {isRoomHost && (
                                         <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
@@ -1119,6 +1116,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         </span>
                                       )}
                                     </div>
+                                    <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
+                                      {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    </p>
                                   </div>
                                   {canKick && (
                                     <button
@@ -1216,12 +1216,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     />
                                   </button>
                                   <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-[#141518] truncate">
-                                      {member.nickname}
-                                    </p>
-                                    <div className="flex items-center gap-1 mt-0.5">
-                                      <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap shrink-0">
-                                        {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
+                                        {member.nickname}
                                       </p>
                                       {isRoomHost && (
                                         <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
@@ -1230,6 +1227,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         </span>
                                       )}
                                     </div>
+                                    <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
+                                      {isMe ? '我' : `${slotIdx + 1}号位`}
+                                    </p>
                                   </div>
                                   {canKick && (
                                     <button
