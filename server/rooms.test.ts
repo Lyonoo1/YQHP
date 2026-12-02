@@ -528,7 +528,18 @@ test('dining rooms enforce super_admin creation permission, strict host centrali
       assert.equal(kickRes.room?.diningMembers?.length, 1);
     }
 
-    // 9. Host ends dining room -> archived into roomHistory
+    // 9. Before dining starts, cannot end; after starting, invites/lock/edit/dissolve/apply are blocked and only ending is allowed
+    const earlyEnd = store.updateRoomStatus(diningHost, roomId, 'ended');
+    assert.equal(earlyEnd.ok, false);
+    if (!earlyEnd.ok) assert.equal(earlyEnd.status, 400);
+
+    const started = store.updateRoomStatus(diningHost, roomId, 'playing');
+    assert.equal(started.ok, true);
+    assert.equal(store.inviteToRoom(diningHost, roomId, outsiderReg.user.id, 'dining').ok, false);
+    assert.equal(store.updateRoom(diningHost, roomId, { diningJoinLocked: true }).ok, false);
+    assert.equal(store.requestJoinDining(outsiderReg.user, roomId).ok, false);
+    assert.equal(store.deleteRoom(diningHost, roomId).ok, false);
+
     const ended = store.updateRoomStatus(diningHost, roomId, 'ended');
     assert.equal(ended.ok, true);
     if (!ended.ok) return;
@@ -1029,7 +1040,9 @@ test('super_admin holds full control over others dining rooms (invites, approval
     assert.equal(spoofEdit.ok, false);
     if (!spoofEdit.ok) assert.equal(spoofEdit.status, 403);
 
-    // 6. super_admin can end dining room (archives to roomHistory) and then delete from roomHistory
+    // 6. super_admin cannot end before dining starts; after starting, super_admin can end (archives to roomHistory) and delete from roomHistory
+    assert.equal(store.updateRoomStatus(superAdmin, roomId, 'ended').ok, false);
+    assert.equal(store.updateRoomStatus(superAdmin, roomId, 'playing').ok, true);
     const superEnd = store.updateRoomStatus(superAdmin, roomId, 'ended');
     assert.equal(superEnd.ok, true);
     assert.equal(store.getBootstrap(superAdmin).roomHistory.some((r) => r.id === roomId), true);

@@ -138,6 +138,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [editDiningCostMode, setEditDiningCostMode] = useState<DiningCostMode>('aa');
   const [savingEdit, setSavingEdit] = useState(false);
   const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
+  const [cancelingInviteIds, setCancelingInviteIds] = useState<Set<string>>(() => new Set());
   const [creating, setCreating] = useState(false);
   const [now, setNow] = useState<Date>(() => new Date());
   const [highlightedRoomId, setHighlightedRoomId] = useState<string | null>(null);
@@ -338,14 +339,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const inviteTargetRoom = useMemo(() => {
     if (!inviteModalState) return null;
-    return rooms.find((r) => r.id === inviteModalState.roomId) ?? null;
-  }, [rooms, inviteModalState]);
+    const target = rooms.find((r) => r.id === inviteModalState.roomId) ?? null;
+    if (!target) return null;
+    const state = getRoomDisplayState(target, now);
+    if (state === 'playing' || state === 'ended') return null;
+    return target;
+  }, [rooms, inviteModalState, now]);
 
   const myIncomingInvites = useMemo(() => {
     if (!currentUser) return [];
     const list: { room: MatchRoom; invite: RoomInviteRecord }[] = [];
     for (const room of rooms) {
-      if (!isDiningRoom(room) && getRoomDisplayState(room, now) === 'playing') continue;
+      const state = getRoomDisplayState(room, now);
+      if (state === 'playing' || state === 'ended') continue;
       for (const invite of room.invites ?? []) {
         if (invite.inviteeId === currentUser.id) {
           list.push({ room, invite });
@@ -584,7 +590,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const handleCancelInvite = async (roomId: string, inviteId: string, inviteeNickname: string) => {
     if (!currentUser) return;
-    setBusyRoomId(roomId);
+    setCancelingInviteIds((prev) => {
+      if (prev.has(inviteId)) return prev;
+      const next = new Set(prev);
+      next.add(inviteId);
+      return next;
+    });
     try {
       const next = await api.cancelRoomInvite(roomId, inviteId);
       onDataUpdate(next);
@@ -592,7 +603,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '撤回失败');
     } finally {
-      setBusyRoomId(null);
+      setCancelingInviteIds((prev) => {
+        if (!prev.has(inviteId)) return prev;
+        const next = new Set(prev);
+        next.delete(inviteId);
+        return next;
+      });
     }
   };
 
@@ -697,9 +713,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
-  const handleCopyDiningInviteLink = async (room: MatchRoom, inv: RoomInviteRecord) => {
-    if (!currentUser) return;
-    setBusyRoomId(room.id);
+  const handleCopyDiningInviteLink = async (
+    room: MatchRoom,
+    inv: RoomInviteRecord,
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
     try {
       const { token } = await api.getDiningInviteLinkToken(room.id, inv.id);
       const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
@@ -713,10 +731,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           ? `已复制给 ${inv.inviteeNickname} 的一对一专属链接`
           : '专属邀请链接已生成，请手动复制',
       );
+      return ok;
     } catch (err) {
       onToast(err instanceof Error ? err.message : '获取专属链接失败');
-    } finally {
-      setBusyRoomId(null);
+      return false;
     }
   };
 
@@ -949,6 +967,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       currentUser={currentUser}
                       now={now}
                       isBusy={busyRoomId === room.id}
+                      cancelingInviteIds={cancelingInviteIds}
                       isHighlighted={highlightedRoomId === room.id}
                       onViewActivity={onViewActivity}
                       onOpenEdit={openEditModal}
@@ -1440,12 +1459,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        disabled={isBusy}
+                                        disabled={isBusy || cancelingInviteIds.has(inv.id)}
                                         onClick={() =>
                                           handleCancelInvite(room.id, inv.id, inv.inviteeNickname)
                                         }
                                         aria-label={`撤回对 ${inv.inviteeNickname} 的邀请`}
-                                        className="px-2 py-1 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0"
+                                        className="px-2 py-1 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0 disabled:opacity-45"
                                       >
                                         撤回
                                       </button>

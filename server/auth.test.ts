@@ -106,3 +106,45 @@ test('changing password requires currentPassword and immediately invalidates all
     cleanup();
   }
 });
+
+test('sliding session refreshes after 24h and revoking refreshed token invalidates prior tokens sharing jti', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const reg = store.register({
+      nickname: '滑动测试',
+      account: 'SLIDE07',
+      password: 'slide-password-1',
+    });
+    assert.equal(reg.ok, true);
+    if (!reg.ok) return;
+
+    const t0 = Date.parse('2026-12-01T00:00:00.000Z');
+    const initialToken = store.createSession(reg.user.id, 0, t0);
+
+    // 12 hours later: valid, no refresh yet
+    const withinThrottle = store.resolveSession(initialToken, t0 + 12 * 60 * 60 * 1000);
+    assert.equal(withinThrottle?.user.id, reg.user.id);
+    assert.equal(withinThrottle?.refreshedToken, undefined);
+
+    // 3 days later: triggers sliding refresh extending expiry by 7 days from t1
+    const t1 = t0 + 3 * 24 * 60 * 60 * 1000;
+    const after3Days = store.resolveSession(initialToken, t1);
+    assert.equal(after3Days?.user.id, reg.user.id);
+    assert.ok(after3Days?.refreshedToken);
+    const refreshedToken = after3Days!.refreshedToken!;
+
+    // 8 days after t0 (past initial 7-day expiry, within 7 days of t1):
+    // initial token is expired, refreshed token is still valid
+    const t2 = t0 + 8 * 24 * 60 * 60 * 1000;
+    assert.equal(store.resolveSession(initialToken, t2), null);
+    assert.equal(store.resolveSession(refreshedToken, t2)?.user.id, reg.user.id);
+
+    // Logging out with refreshed token revokes the shared jti, invalidating BOTH initial and refreshed tokens
+    const tLogout = t1 + 60_000;
+    store.deleteSession(refreshedToken, tLogout);
+    assert.equal(store.resolveSession(refreshedToken, tLogout), null);
+    assert.equal(store.resolveSession(initialToken, tLogout), null);
+  } finally {
+    cleanup();
+  }
+});

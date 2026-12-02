@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   ArrowUpRight,
   Brain,
@@ -12,19 +13,36 @@ import {
   RefreshCw,
   Sparkles,
   Square,
-  Trash2,
+  SquarePen,
 } from 'lucide-react';
-import { streamAiChat } from '../lib/api';
+import { api, streamAiChat } from '../lib/api';
 import {
   loadAiChatHistory,
   saveAiChatHistory,
   type AiLocalChatMessage,
 } from '../lib/aiDock';
+import {
+  applyChatScrollEvent,
+  canProgrammaticFollow,
+  createInitialChatScrollState,
+  detachAutoFollowOnUserIntent,
+  engageAutoFollow,
+  markPointerPressEnd,
+  markPointerPressStart,
+  recordProgrammaticBottomScroll,
+  shouldShowJumpToBottom,
+  type ChatScrollMetrics,
+  type ChatScrollState,
+} from '../lib/chatAutoScroll';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { countCodePoints, sliceByCodePoints, stepSmoothDrain } from '../lib/smoothStream';
+import { getShanghaiDateParts } from '../shared/aiAnalytics';
 import {
-  buildFollowUpSuggestions,
-  buildOpeningSuggestions,
+  MAX_AI_SUGGESTIONS,
+  buildFollowUpSuggestionPool,
+  buildOpeningSuggestionPool,
+  mergeSuggestionPools,
+  sliceSuggestionPage,
   type AiPromptSuggestion,
 } from '../shared/aiPrompts';
 import type { AiPublicStatus, MatchRoom, PlayerSummary, PublicPlayer } from '../shared/types';
@@ -63,13 +81,42 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
+  const [openingLlmItems, setOpeningLlmItems] = useState<AiPromptSuggestion[]>([]);
+  const [openingLoading, setOpeningLoading] = useState(false);
   const [followUpBatchIndex, setFollowUpBatchIndex] = useState(0);
+  const [followUpLlmByMsgId, setFollowUpLlmByMsgId] = useState<
+    Record<string, { items: AiPromptSuggestion[]; sharedItems: AiPromptSuggestion[] }>
+  >({});
+  const [followUpLoading, setFollowUpLoading] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const openingAbortRef = useRef<AbortController | null>(null);
+  const followUpAbortRef = useRef<AbortController | null>(null);
+  const openingAttemptedKeyRef = useRef<string | null>(null);
+  const attemptedFollowUpIdsRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const jumpButtonRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const isNearBottomRef = useRef<boolean>(true);
+  const hasMessagesRef = useRef<boolean>(messages.length > 0);
+  hasMessagesRef.current = messages.length > 0;
+  const scrollStateRef = useRef<ChatScrollState>(createInitialChatScrollState());
+  const scrollRafRef = useRef<number | null>(null);
+  const touchGestureRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    lastY: number;
+    movedTowardBottom: boolean;
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    lastY: 0,
+    movedTowardBottom: false,
+  });
   const prevUserIdRef = useRef<string>(currentUser.id);
   const thinkingStartRef = useRef<number>(0);
 
@@ -99,6 +146,32 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     rafId: null,
   });
 
+  const cancelScheduledScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  const readScrollMetrics = useCallback((): ChatScrollMetrics | null => {
+    const el = scrollRef.current;
+    if (!el) return null;
+    return {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+  }, []);
+
+  const syncJumpButtonVisibility = useCallback(() => {
+    const metrics = readScrollMetrics();
+    const shouldShow = metrics ? shouldShowJumpToBottom(scrollStateRef.current, metrics) : false;
+    if (!shouldShow && document.activeElement === jumpButtonRef.current) {
+      scrollRef.current?.focus({ preventScroll: true });
+    }
+    setShowJumpToBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+  }, [readScrollMetrics]);
+
   const cancelSmoothDrain = useCallback(() => {
     const s = smoothStateRef.current;
     if (s.rafId !== null) {
@@ -114,22 +187,206 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     s.networkDone = false;
   }, []);
 
-  const scrollToBottom = useCallback((force = false) => {
-    window.requestAnimationFrame(() => {
-      const el = scrollRef.current;
-      if (!el) return;
-      if (force || isNearBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
+  const scrollToBottom = useCallback(
+    (force = false) => {
+      if (force) {
+        touchGestureRef.current.active = false;
+        const metrics = readScrollMetrics();
+        scrollStateRef.current = engageAutoFollow(
+          scrollStateRef.current,
+          metrics ?? undefined,
+          performance.now(),
+        );
+        setShowJumpToBottom(false);
+      } else if (!canProgrammaticFollow(scrollStateRef.current)) {
+        syncJumpButtonVisibility();
+        return;
+      }
+
+      cancelScheduledScroll();
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const el = scrollRef.current;
+        if (!el) return;
+        if (!force && !canProgrammaticFollow(scrollStateRef.current)) {
+          syncJumpButtonVisibility();
+          return;
+        }
+        const metrics: ChatScrollMetrics = {
+          scrollTop: el.scrollTop,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+        };
+        const { nextState, targetScrollTop } = recordProgrammaticBottomScroll(
+          scrollStateRef.current,
+          metrics,
+          performance.now(),
+        );
+        scrollStateRef.current = nextState;
+        el.scrollTop = targetScrollTop;
+        scrollStateRef.current.lastScrollTop = el.scrollTop;
+        setShowJumpToBottom(false);
+      });
+    },
+    [cancelScheduledScroll, readScrollMetrics, syncJumpButtonVisibility],
+  );
+
+  // Follow async DOM height changes (e.g. Markdown tables, code blocks, follow-up cards)
+  // whenever auto-follow is engaged, without interfering once the user scrolls up.
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return;
+    const contentEl = contentRef.current;
+    if (!contentEl) return;
+
+    const observer = new ResizeObserver(() => {
+      if (!hasMessagesRef.current) return;
+      if (canProgrammaticFollow(scrollStateRef.current)) {
+        scrollToBottom(false);
+      } else {
+        syncJumpButtonVisibility();
       }
     });
-  }, []);
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [open, scrollToBottom, syncJumpButtonVisibility]);
+
+  const handleUserUpwardIntent = useCallback(() => {
+    cancelScheduledScroll();
+    scrollStateRef.current = detachAutoFollowOnUserIntent(scrollStateRef.current);
+  }, [cancelScheduledScroll]);
 
   const handleChatScroll = useCallback(() => {
+    const metrics = readScrollMetrics();
+    if (!metrics) return;
+    scrollStateRef.current = applyChatScrollEvent(
+      scrollStateRef.current,
+      metrics,
+      performance.now(),
+    );
+    if (!scrollStateRef.current.autoFollow) {
+      cancelScheduledScroll();
+    }
+    syncJumpButtonVisibility();
+  }, [cancelScheduledScroll, readScrollMetrics, syncJumpButtonVisibility]);
+
+  const handleChatWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      // Ignore horizontal wheel scrolling inside wide Markdown tables/code blocks
+      if (e.deltaY < -1 && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+        handleUserUpwardIntent();
+      }
+    },
+    [handleUserUpwardIntent],
+  );
+
+  const handleChatTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      cancelScheduledScroll();
+      touchGestureRef.current = {
+        active: true,
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastY: touch.clientY,
+        movedTowardBottom: false,
+      };
+      scrollStateRef.current = markPointerPressStart(scrollStateRef.current);
+    },
+    [cancelScheduledScroll],
+  );
+
+  const handleChatTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const touch = e.touches[0];
+      const gesture = touchGestureRef.current;
+      if (!touch || !gesture.active) return;
+      const totalDx = touch.clientX - gesture.startX;
+      const totalDy = touch.clientY - gesture.startY;
+      const stepDy = touch.clientY - gesture.lastY;
+      gesture.lastY = touch.clientY;
+
+      // Require clear vertical intent (>8px & steeper than horizontal) so tapping buttons
+      // or swiping wide Markdown tables horizontally never falsely detaches auto-follow.
+      if (totalDy > 8 && totalDy > Math.abs(totalDx)) {
+        gesture.movedTowardBottom = false;
+        handleUserUpwardIntent();
+      } else if (totalDy < -8 && Math.abs(totalDy) > Math.abs(totalDx) && stepDy < 0) {
+        // Swiping finger upward (dy < 0) scrolls DOWN toward latest messages
+        gesture.movedTowardBottom = true;
+      }
+    },
+    [handleUserUpwardIntent],
+  );
+
+  const handleChatTouchEnd = useCallback(() => {
+    const gesture = touchGestureRef.current;
+    const movedTowardBottom = gesture.movedTowardBottom;
+    gesture.active = false;
+    gesture.movedTowardBottom = false;
+    const metrics = readScrollMetrics();
+    scrollStateRef.current = markPointerPressEnd(
+      scrollStateRef.current,
+      metrics ?? undefined,
+      movedTowardBottom,
+    );
+    syncJumpButtonVisibility();
+  }, [readScrollMetrics, syncJumpButtonVisibility]);
+
+  const handleChatKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+        handleUserUpwardIntent();
+      }
+    },
+    [handleUserUpwardIntent],
+  );
+
+  const handleJumpToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    isNearBottomRef.current = distanceToBottom < 84;
-  }, []);
+    cancelScheduledScroll();
+    touchGestureRef.current.active = false;
+    touchGestureRef.current.movedTowardBottom = false;
+
+    const metrics: ChatScrollMetrics = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const useSmooth = !streamingId && !prefersReducedMotion;
+    const graceMs = useSmooth ? 550 : 240;
+
+    scrollStateRef.current = engageAutoFollow(
+      scrollStateRef.current,
+      metrics,
+      performance.now(),
+      graceMs,
+    );
+    setShowJumpToBottom(false);
+
+    if (useSmooth && typeof el.scrollTo === 'function') {
+      const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      const { nextState, targetScrollTop } = recordProgrammaticBottomScroll(
+        scrollStateRef.current,
+        metrics,
+        performance.now(),
+        graceMs,
+      );
+      scrollStateRef.current = nextState;
+      el.scrollTop = targetScrollTop;
+      scrollStateRef.current.lastScrollTop = el.scrollTop;
+      // Schedule one follow-up frame so any in-flight streaming render stays pinned
+      scrollToBottom(true);
+    }
+    // Keep keyboard focus inside the scrollable transcript when the floating control hides
+    el.focus({ preventScroll: true });
+  }, [cancelScheduledScroll, scrollToBottom, streamingId]);
 
   // Auto-resize composer textarea cleanly up to 112px
   useEffect(() => {
@@ -141,6 +398,9 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
 
   // Reset follow-up shuffle batch when conversation advances
   useEffect(() => {
+    followUpAbortRef.current?.abort();
+    followUpAbortRef.current = null;
+    setFollowUpLoading(false);
     setFollowUpBatchIndex(0);
   }, [messages.length]);
 
@@ -252,15 +512,29 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     if (prevUserIdRef.current !== currentUser.id) {
       abortRef.current?.abort();
       abortRef.current = null;
+      openingAbortRef.current?.abort();
+      openingAbortRef.current = null;
+      followUpAbortRef.current?.abort();
+      followUpAbortRef.current = null;
+      openingAttemptedKeyRef.current = null;
+      attemptedFollowUpIdsRef.current.clear();
       cancelSmoothDrain();
+      cancelScheduledScroll();
+      touchGestureRef.current.active = false;
+      scrollStateRef.current = createInitialChatScrollState();
+      setShowJumpToBottom(false);
       setStreamingId(null);
+      setOpeningLoading(false);
+      setFollowUpLoading(false);
+      setOpeningLlmItems([]);
+      setFollowUpLlmByMsgId({});
       prevUserIdRef.current = currentUser.id;
       setMessages(loadAiChatHistory(currentUser.id));
       setExpandedThinkingIds({});
       setOpeningBatchIndex(0);
       setFollowUpBatchIndex(0);
     }
-  }, [cancelSmoothDrain, currentUser.id]);
+  }, [cancelScheduledScroll, cancelSmoothDrain, currentUser.id]);
 
   // Persist finished messages per user
   useEffect(() => {
@@ -275,29 +549,50 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       setIsFullscreen(false);
       setIsKeyboardOpen(false);
       cancelSmoothDrain();
+      cancelScheduledScroll();
+      touchGestureRef.current.active = false;
+      scrollStateRef.current = createInitialChatScrollState();
+      setShowJumpToBottom(false);
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
         setStreamingId(null);
       }
+      if (openingAbortRef.current) {
+        openingAbortRef.current.abort();
+        openingAbortRef.current = null;
+        setOpeningLoading(false);
+      }
+      if (followUpAbortRef.current) {
+        followUpAbortRef.current.abort();
+        followUpAbortRef.current = null;
+        setFollowUpLoading(false);
+      }
     }
-  }, [cancelSmoothDrain, open]);
+  }, [cancelScheduledScroll, cancelSmoothDrain, open]);
 
   useEffect(() => {
     return () => {
       cancelSmoothDrain();
+      cancelScheduledScroll();
       abortRef.current?.abort();
+      openingAbortRef.current?.abort();
+      followUpAbortRef.current?.abort();
     };
-  }, [cancelSmoothDrain]);
+  }, [cancelScheduledScroll, cancelSmoothDrain]);
 
   useEffect(() => {
     if (open && messages.length > 0) {
-      isNearBottomRef.current = true;
       scrollToBottom(true);
-    } else if (open && messages.length === 0 && scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
+    } else if (open && messages.length === 0) {
+      cancelScheduledScroll();
+      scrollStateRef.current = createInitialChatScrollState();
+      setShowJumpToBottom(false);
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
     }
-  }, [open, messages.length, scrollToBottom]);
+  }, [cancelScheduledScroll, open, messages.length, scrollToBottom]);
 
   const stopGeneration = useCallback(() => {
     cancelSmoothDrain();
@@ -387,7 +682,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         setExpandedThinkingIds((prev) => ({ ...prev, [assistantId]: true }));
       }
       thinkingStartRef.current = Date.now();
-      isNearBottomRef.current = true;
       scrollToBottom(true);
 
       const controller = new AbortController();
@@ -502,6 +796,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
 
   const handleClear = () => {
     if (streamingId) stopGeneration();
+    followUpAbortRef.current?.abort();
+    followUpAbortRef.current = null;
+    attemptedFollowUpIdsRef.current.clear();
+    setFollowUpLoading(false);
+    setFollowUpLlmByMsgId({});
     setMessages([]);
     setExpandedThinkingIds({});
     setOpeningBatchIndex(0);
@@ -520,15 +819,31 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     [scrollToBottom],
   );
 
-  // Instant data-aware "猜你想问" suggestions
+  // Instant data-aware "猜你想问" suggestions (hard-capped at 30 unique items)
   const suggestionCtx = useMemo(
     () => ({ players, rooms, currentUser }),
     [players, rooms, currentUser],
   );
 
-  const openingSuggestions = useMemo(
-    () => buildOpeningSuggestions(suggestionCtx, openingBatchIndex, 4),
-    [suggestionCtx, openingBatchIndex],
+  const localOpeningPool = useMemo(
+    () => buildOpeningSuggestionPool(suggestionCtx, MAX_AI_SUGGESTIONS),
+    [suggestionCtx],
+  );
+
+  const openingPool = useMemo(
+    () =>
+      openingLlmItems.length > 0
+        ? mergeSuggestionPools(
+            [localOpeningPool.slice(0, 4), openingLlmItems, localOpeningPool.slice(4)],
+            { maxCount: MAX_AI_SUGGESTIONS },
+          )
+        : localOpeningPool,
+    [localOpeningPool, openingLlmItems],
+  );
+
+  const openingPage = useMemo(
+    () => sliceSuggestionPage(openingPool, openingBatchIndex, 4),
+    [openingBatchIndex, openingPool],
   );
 
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
@@ -542,8 +857,10 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       lastMessage.content.trim().length > 0,
   );
 
-  const followUpSuggestions = useMemo(() => {
-    if (!canShowFollowUps || !lastMessage) return [];
+  const followUpContext = useMemo(() => {
+    if (!canShowFollowUps || !lastMessage) {
+      return { lastUserText: '', askedPrompts: [] as string[] };
+    }
     let lastUserText = '';
     for (let i = messages.length - 2; i >= 0; i -= 1) {
       if (messages[i].role === 'user') {
@@ -552,16 +869,167 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       }
     }
     const askedPrompts = messages.filter((m) => m.role === 'user').map((m) => m.content);
-    return buildFollowUpSuggestions({
-      lastUserText,
+    return { lastUserText, askedPrompts };
+  }, [canShowFollowUps, lastMessage, messages]);
+
+  const followUpPool = useMemo(() => {
+    if (!canShowFollowUps || !lastMessage) return [];
+    const localFollowUps = buildFollowUpSuggestionPool({
+      lastUserText: followUpContext.lastUserText,
       lastAssistantText: lastMessage.content,
       presetTag: lastMessage.presetTag,
-      askedPrompts,
+      askedPrompts: followUpContext.askedPrompts,
       ctx: suggestionCtx,
-      batchIndex: followUpBatchIndex,
-      count: 3,
+      maxCount: MAX_AI_SUGGESTIONS,
     });
-  }, [canShowFollowUps, followUpBatchIndex, lastMessage, messages, suggestionCtx]);
+    const extras = followUpLlmByMsgId[lastMessage.id];
+    if (!extras && openingLlmItems.length === 0) {
+      return localFollowUps;
+    }
+    return mergeSuggestionPools(
+      [
+        localFollowUps.slice(0, 3),
+        extras?.items ?? [],
+        localFollowUps.slice(3),
+        extras?.sharedItems ?? [],
+        openingLlmItems,
+      ],
+      {
+        excludePrompts: followUpContext.askedPrompts,
+        maxCount: MAX_AI_SUGGESTIONS,
+      },
+    );
+  }, [
+    canShowFollowUps,
+    followUpContext.askedPrompts,
+    followUpContext.lastUserText,
+    followUpLlmByMsgId,
+    lastMessage,
+    openingLlmItems,
+    suggestionCtx,
+  ]);
+
+  const followUpPage = useMemo(
+    () => sliceSuggestionPage(followUpPool, followUpBatchIndex, 3),
+    [followUpBatchIndex, followUpPool],
+  );
+
+  const handleShuffleOpening = useCallback(async () => {
+    if (openingLoading) return;
+
+    const attemptKey = `${currentUser.id}:${getShanghaiDateParts().dateKey}:${aiStatus.model}`;
+    const canFetchLlm =
+      aiStatus.configured &&
+      !aiStatus.userDisabled &&
+      openingAttemptedKeyRef.current !== attemptKey;
+
+    if (!canFetchLlm) {
+      setOpeningBatchIndex((prev) => prev + 1);
+      return;
+    }
+
+    // Latch BEFORE issuing request so a single click cycle can never loop or double-fire
+    openingAttemptedKeyRef.current = attemptKey;
+    const controller = new AbortController();
+    openingAbortRef.current = controller;
+    setOpeningLoading(true);
+
+    try {
+      const res = await api.fetchAiSuggestions({ mode: 'opening' }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (Array.isArray(res.items) && res.items.length > 0) {
+        setOpeningLlmItems(res.items);
+      }
+      setOpeningBatchIndex((prev) => prev + 1);
+    } catch {
+      if (controller.signal.aborted) {
+        // Only unlock if caller explicitly closed/aborted mid-flight
+        if (openingAttemptedKeyRef.current === attemptKey) {
+          openingAttemptedKeyRef.current = null;
+        }
+        return;
+      }
+      // Graceful fallback to local 30-item pool; latch stays locked to prevent retry loops
+      setOpeningBatchIndex((prev) => prev + 1);
+    } finally {
+      if (openingAbortRef.current === controller) {
+        openingAbortRef.current = null;
+        setOpeningLoading(false);
+      }
+    }
+  }, [aiStatus.configured, aiStatus.model, aiStatus.userDisabled, currentUser.id, openingLoading]);
+
+  const handleShuffleFollowUp = useCallback(async () => {
+    if (followUpLoading || !canShowFollowUps || !lastMessage) return;
+
+    const msgId = lastMessage.id;
+    const canFetchLlm =
+      aiStatus.configured &&
+      !aiStatus.userDisabled &&
+      !attemptedFollowUpIdsRef.current.has(msgId);
+
+    if (!canFetchLlm) {
+      setFollowUpBatchIndex((prev) => prev + 1);
+      return;
+    }
+
+    // Latch BEFORE issuing request so each assistant turn invokes the model at most once
+    attemptedFollowUpIdsRef.current.add(msgId);
+    const controller = new AbortController();
+    followUpAbortRef.current = controller;
+    setFollowUpLoading(true);
+
+    try {
+      const res = await api.fetchAiSuggestions(
+        {
+          mode: 'followup',
+          lastUserText: followUpContext.lastUserText,
+          lastAssistantText: lastMessage.content.slice(0, 800),
+          presetTag: lastMessage.presetTag,
+          askedPrompts: followUpContext.askedPrompts.slice(-12),
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+
+      const llmItems = Array.isArray(res.items) ? res.items : [];
+      const sharedItems = Array.isArray(res.sharedOpeningItems) ? res.sharedOpeningItems : [];
+      if (llmItems.length > 0 || sharedItems.length > 0) {
+        setFollowUpLlmByMsgId((prev) => ({
+          ...prev,
+          [msgId]: { items: llmItems, sharedItems },
+        }));
+      }
+      if (sharedItems.length > 0 && openingLlmItems.length === 0) {
+        setOpeningLlmItems(sharedItems);
+        openingAttemptedKeyRef.current = `${currentUser.id}:${getShanghaiDateParts().dateKey}:${aiStatus.model}`;
+      }
+      setFollowUpBatchIndex((prev) => prev + 1);
+    } catch {
+      if (controller.signal.aborted) {
+        attemptedFollowUpIdsRef.current.delete(msgId);
+        return;
+      }
+      // Graceful fallback to local 30-item pool; latch stays locked to prevent retry loops
+      setFollowUpBatchIndex((prev) => prev + 1);
+    } finally {
+      if (followUpAbortRef.current === controller) {
+        followUpAbortRef.current = null;
+        setFollowUpLoading(false);
+      }
+    }
+  }, [
+    aiStatus.configured,
+    aiStatus.model,
+    aiStatus.userDisabled,
+    canShowFollowUps,
+    currentUser.id,
+    followUpContext.askedPrompts,
+    followUpContext.lastUserText,
+    followUpLoading,
+    lastMessage,
+    openingLlmItems.length,
+  ]);
 
   const promptButtonsDisabled = Boolean(streamingId) || aiStatus.userDisabled || !aiStatus.configured;
 
@@ -655,11 +1123,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             <button
               type="button"
               onClick={handleClear}
-              aria-label="清空对话开启新会话"
+              aria-label="开启新对话"
               title="开启新对话"
               className="w-8 h-8 rounded-full bg-white/80 hover:bg-white text-[#52525B] hover:text-[#141518] ring-1 ring-black/[0.06] flex items-center justify-center shrink-0 transition-all active:scale-95"
             >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <SquarePen className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -667,12 +1135,21 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       </div>
 
       {/* Main Message & Prompt Area */}
-      <div
-        ref={scrollRef}
-        onScroll={handleChatScroll}
-        className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll bg-transparent px-4 py-3"
-      >
-        <div className={`${isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}`}>
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollRef}
+          tabIndex={-1}
+          data-sheet-no-drag="true"
+          onScroll={handleChatScroll}
+          onWheel={handleChatWheel}
+          onTouchStart={handleChatTouchStart}
+          onTouchMove={handleChatTouchMove}
+          onTouchEnd={handleChatTouchEnd}
+          onTouchCancel={handleChatTouchEnd}
+          onKeyDown={handleChatKeyDown}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain [overflow-anchor:none] touch-pan-y app-scroll bg-transparent px-4 py-3 focus:outline-none"
+        >
+        <div ref={contentRef} className={`${isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}`}>
           {messages.length === 0 ? (
             <div className="pt-4 pb-2 space-y-5">
               {/* Crisp Editorial Greeting */}
@@ -694,20 +1171,39 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                   <div className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
                     <h3 className="text-[13px] font-bold text-[#141518]">猜你想问</h3>
+                    {openingPage.totalPages > 1 && (
+                      <span className="text-[11px] font-medium text-[#9CA3AF] tabular-nums">
+                        {openingPage.page}/{openingPage.totalPages}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => setOpeningBatchIndex((prev) => prev + 1)}
-                    aria-label="换一批推荐问题"
-                    className="min-h-[34px] px-2.5 rounded-full text-[12px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] inline-flex items-center gap-1 active:scale-95 transition-all"
+                    onClick={() => void handleShuffleOpening()}
+                    aria-disabled={openingLoading}
+                    aria-busy={openingLoading}
+                    aria-label={openingLoading ? '生成中，正在换一换推荐问题' : '换一换推荐问题'}
+                    className={`min-h-[34px] px-2.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1 transition-all ${
+                      openingLoading
+                        ? 'text-[#C60100] bg-[#FEF2F2] cursor-wait opacity-85'
+                        : 'text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95'
+                    }`}
                   >
-                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                    <span>换一换</span>
+                    <RefreshCw
+                      className={`w-3 h-3 ${openingLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{openingLoading ? '生成中...' : '换一换'}</span>
                   </button>
                 </div>
 
-                <div className="divide-y divide-[#F1F3F6]">
-                  {openingSuggestions.map((item) => (
+                <div
+                  aria-busy={openingLoading}
+                  className={`divide-y divide-[#F1F3F6] transition-opacity ${
+                    openingLoading ? 'opacity-65' : 'opacity-100'
+                  }`}
+                >
+                  {openingPage.items.map((item) => (
                     <button
                       key={item.id}
                       type="button"
@@ -888,26 +1384,45 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               })}
 
               {/* Contextual Post-Reply "猜你想问" */}
-              {canShowFollowUps && followUpSuggestions.length > 0 && (
+              {canShowFollowUps && followUpPage.items.length > 0 && (
                 <section aria-label="猜你想问追问推荐" className="pt-1 ai-block-reveal">
                   <div className="rounded-2xl bg-white border border-[#E6E9EF] shadow-[0_6px_20px_rgba(15,23,42,0.04)] p-3">
                     <div className="flex items-center justify-between gap-2 pb-1.5 px-1">
                       <div className="flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
                         <span className="text-[12px] font-bold text-[#141518]">猜你想问</span>
+                        {followUpPage.totalPages > 1 && (
+                          <span className="text-[11px] font-medium text-[#9CA3AF] tabular-nums">
+                            {followUpPage.page}/{followUpPage.totalPages}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
-                        onClick={() => setFollowUpBatchIndex((prev) => prev + 1)}
-                        aria-label="换一批追问问题"
-                        className="min-h-[32px] px-2 rounded-full text-[11.5px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] inline-flex items-center gap-1 active:scale-95 transition-all"
+                        onClick={() => void handleShuffleFollowUp()}
+                        aria-disabled={followUpLoading}
+                        aria-busy={followUpLoading}
+                        aria-label={followUpLoading ? '生成中，正在换一换追问问题' : '换一换追问问题'}
+                        className={`min-h-[32px] px-2 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 transition-all ${
+                          followUpLoading
+                            ? 'text-[#C60100] bg-[#FEF2F2] cursor-wait opacity-85'
+                            : 'text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95'
+                        }`}
                       >
-                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                        <span>换一换</span>
+                        <RefreshCw
+                          className={`w-3 h-3 ${followUpLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{followUpLoading ? '生成中...' : '换一换'}</span>
                       </button>
                     </div>
-                    <div className="divide-y divide-[#F1F3F6]">
-                      {followUpSuggestions.map((item) => (
+                    <div
+                      aria-busy={followUpLoading}
+                      className={`divide-y divide-[#F1F3F6] transition-opacity ${
+                        followUpLoading ? 'opacity-65' : 'opacity-100'
+                      }`}
+                    >
+                      {followUpPage.items.map((item) => (
                         <button
                           key={item.id}
                           type="button"
@@ -931,6 +1446,29 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             </div>
           )}
         </div>
+        </div>
+
+        {/* Floating Jump-to-Bottom Pill when user scrolls up to browse history */}
+        {showJumpToBottom && messages.length > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4">
+            <button
+              ref={jumpButtonRef}
+              type="button"
+              onClick={handleJumpToBottom}
+              aria-label={streamingId ? '回到底部查看最新回答' : '回到底部'}
+              className="pointer-events-auto h-9 px-3.5 rounded-full bg-white/95 backdrop-blur-md text-[#141518] border border-black/[0.08] shadow-[0_6px_20px_rgba(15,23,42,0.12)] hover:border-[#C60100]/30 hover:text-[#C60100] inline-flex items-center gap-1.5 text-[12px] font-semibold active:scale-95 transition-all"
+            >
+              {streamingId && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-[#C60100] animate-pulse shrink-0"
+                />
+              )}
+              <ArrowDown className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
+              <span>回到底部</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Pure White Floating Composer Dock */}

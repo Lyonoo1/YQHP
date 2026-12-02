@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -44,6 +44,7 @@ interface DiningRoomCardProps {
   currentUser: PublicPlayer | null;
   now: Date;
   isBusy: boolean;
+  cancelingInviteIds: Set<string>;
   isHighlighted: boolean;
   onViewActivity: (playerId: string) => void;
   onOpenEdit: (room: MatchRoom) => void;
@@ -53,7 +54,7 @@ interface DiningRoomCardProps {
   onDeleteDining: (room: MatchRoom) => void;
   onLeaveDining: (roomId: string) => void;
   onKickMember: (room: MatchRoom, member: RoomSlotMember) => void;
-  onCopyInviteLink: (room: MatchRoom, invite: RoomInviteRecord) => void;
+  onCopyInviteLink: (room: MatchRoom, invite: RoomInviteRecord) => Promise<boolean>;
   onCancelInvite: (roomId: string, inviteId: string, inviteeNickname: string) => void;
   onRespondInvite: (roomId: string, invite: RoomInviteRecord, action: 'accept' | 'decline') => void;
   onApplyJoin: (roomId: string, note?: string) => Promise<boolean>;
@@ -71,6 +72,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
   currentUser,
   now,
   isBusy,
+  cancelingInviteIds,
   isHighlighted,
   onViewActivity,
   onOpenEdit,
@@ -90,6 +92,45 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
 }) => {
   const [applyFormOpen, setApplyFormOpen] = useState(false);
   const [applyNote, setApplyNote] = useState('');
+  const [copyingInviteIds, setCopyingInviteIds] = useState<Set<string>>(() => new Set());
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyInviteClick = async (inv: RoomInviteRecord) => {
+    setCopyingInviteIds((prev) => {
+      if (prev.has(inv.id)) return prev;
+      const next = new Set(prev);
+      next.add(inv.id);
+      return next;
+    });
+    try {
+      const ok = await onCopyInviteLink(room, inv);
+      if (ok) {
+        setCopiedInviteId(inv.id);
+        if (copyTimerRef.current) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedInviteId(null);
+        }, 1800);
+      }
+    } finally {
+      setCopyingInviteIds((prev) => {
+        if (!prev.has(inv.id)) return prev;
+        const next = new Set(prev);
+        next.delete(inv.id);
+        return next;
+      });
+    }
+  };
 
   const members = getDiningMembers(room);
   const capacity = getDiningCapacity(room);
@@ -98,6 +139,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
   const isLocked = Boolean(room.diningJoinLocked);
   const isFull = members.length >= capacity;
   const displayState = getRoomDisplayState(room, now);
+  const isStarted = displayState === 'playing' || displayState === 'ended';
   const minutesUntilExpiry =
     displayState === 'playing' ? getRoomMinutesUntilExpiry(room, now) : null;
   const costLabel = DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制';
@@ -111,7 +153,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
     ? joinRequests.find((req) => req.userId === currentUser.id)
     : undefined;
   const showNonManagerAction =
-    !canManage && Boolean(myPendingInvite || inDining || myJoinRequest || !isLocked);
+    !isStarted && !canManage && Boolean(myPendingInvite || inDining || myJoinRequest || !isLocked);
 
   const statusBadge =
     displayState === 'playing'
@@ -165,7 +207,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
               <h2 className="text-[15px] font-bold text-[#141518] truncate max-w-[195px]">
                 {room.title}
               </h2>
-              {canManage && room.status !== 'ended' && (
+              {canManage && !isStarted && (
                 <button
                   type="button"
                   disabled={isBusy}
@@ -177,7 +219,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                   <span>编辑</span>
                 </button>
               )}
-              {isLocked && (
+              {!isStarted && isLocked && (
                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#F3F4F6] text-[#4B5563] text-[10px] font-semibold leading-none shrink-0">
                   <Lock className="w-2.5 h-2.5" aria-hidden="true" />
                   已锁报名
@@ -345,7 +387,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
         </div>
 
         {/* Manager-Only (Host or Super Admin): Pending Join Requests */}
-        {canManage && joinRequests.length > 0 && (
+        {!isStarted && canManage && joinRequests.length > 0 && (
           <div className="pt-2.5 border-t border-[#F0E6D2] space-y-2">
             <div className="flex items-center justify-between px-0.5">
               <span className="text-[11px] font-bold text-[#B45309] flex items-center gap-1">
@@ -407,46 +449,54 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
         )}
 
         {/* Manager-Only (Host or Super Admin): Pending Exclusive Invites */}
-        {canManage && invites.length > 0 && (
+        {!isStarted && canManage && invites.length > 0 && (
           <div className="pt-2.5 border-t border-[#F0E6D2] space-y-1.5">
             <span className="block text-[11px] font-semibold text-[#6B7280] px-0.5">
               待确认本人专属邀请（{invites.length}）
             </span>
             <div className="space-y-1.5">
-              {invites.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[#374151] truncate">
-                      <span className="font-semibold text-[#141518]">{inv.inviteeNickname}</span>
-                      <span className="text-[#9CA3AF] ml-1">受邀中</span>
-                    </p>
+              {invites.map((inv) => {
+                const isCopying = copyingInviteIds.has(inv.id);
+                const isCopied = copiedInviteId === inv.id;
+                return (
+                  <div
+                    key={inv.id}
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[#374151] truncate">
+                        <span className="font-semibold text-[#141518]">{inv.inviteeNickname}</span>
+                        <span className="text-[#9CA3AF] ml-1">受邀中</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy || isCopying}
+                        onClick={() => void handleCopyInviteClick(inv)}
+                        aria-label={`复制给 ${inv.inviteeNickname} 的专属链接`}
+                        className="min-h-[32px] px-2 rounded-md border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] text-[11px] font-semibold flex items-center gap-0.5 whitespace-nowrap disabled:opacity-45"
+                      >
+                        {isCopied ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Link2 className="w-3 h-3" />
+                        )}
+                        <span>{isCopied ? '已复制' : '复制专属链接'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || cancelingInviteIds.has(inv.id)}
+                        onClick={() => onCancelInvite(room.id, inv.id, inv.inviteeNickname)}
+                        aria-label={`撤回对 ${inv.inviteeNickname} 的约饭邀请`}
+                        className="min-h-[32px] px-1.5 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0 disabled:opacity-45"
+                      >
+                        撤回
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onCopyInviteLink(room, inv)}
-                      aria-label={`复制给 ${inv.inviteeNickname} 的专属链接`}
-                      className="min-h-[32px] px-2 rounded-md border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] text-[11px] font-semibold flex items-center gap-0.5 whitespace-nowrap"
-                    >
-                      <Link2 className="w-3 h-3" />
-                      <span>复制专属链接</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onCancelInvite(room.id, inv.id, inv.inviteeNickname)}
-                      aria-label={`撤回对 ${inv.inviteeNickname} 的约饭邀请`}
-                      className="min-h-[32px] px-1.5 text-[11px] text-[#6B7280] hover:text-[#B91C1C] shrink-0"
-                    >
-                      撤回
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -581,62 +631,66 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
       {canManage && (
         <div className="px-3.5 py-2.5 bg-white border-t border-[#F5E6C8] text-xs">
           <div className="flex items-center justify-end gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={isBusy || isFull}
-              onClick={() => onOpenInvite(room.id)}
-              aria-label={`邀请好友加入约饭 ${room.title}`}
-              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#D97706]/45 text-[#B45309] hover:bg-[#FFFBEB] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors"
-            >
-              <UserPlus className="w-3.5 h-3.5 shrink-0" />
-              <span>邀请</span>
-            </button>
+            {isStarted ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => onEndDining(room)}
+                aria-label={`结束约饭 ${room.title}`}
+                className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>结束</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isBusy || isFull}
+                  onClick={() => onOpenInvite(room.id)}
+                  aria-label={`邀请好友加入约饭 ${room.title}`}
+                  className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#D97706]/45 text-[#B45309] hover:bg-[#FFFBEB] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>邀请</span>
+                </button>
 
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => onToggleLock(room)}
-              aria-label={isLocked ? `开放外部申请 ${room.title}` : `锁定外部申请 ${room.title}`}
-              className={`min-h-[36px] px-3 rounded-lg border font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                isLocked
-                  ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309]'
-                  : 'border-[#E6E8EC] bg-[#FAFBFD] text-[#374151]'
-              }`}
-            >
-              {isLocked ? (
-                <>
-                  <Unlock className="w-3.5 h-3.5 shrink-0" />
-                  <span>开放</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>锁定</span>
-                </>
-              )}
-            </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onToggleLock(room)}
+                  aria-label={isLocked ? `开放外部申请 ${room.title}` : `锁定外部申请 ${room.title}`}
+                  className={`min-h-[36px] px-3 rounded-lg border font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                    isLocked
+                      ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309]'
+                      : 'border-[#E6E8EC] bg-[#FAFBFD] text-[#374151]'
+                  }`}
+                >
+                  {isLocked ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5 shrink-0" />
+                      <span>开放</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>锁定</span>
+                    </>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => onEndDining(room)}
-              aria-label={`结束约饭 ${room.title}`}
-              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>结束</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => onDeleteDining(room)}
-              aria-label={`解散约饭 ${room.title}`}
-              className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#FEE2E2] bg-[#FEF2F2]/60 text-[#B91C1C] hover:bg-[#FEE2E2] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span>解散</span>
-            </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onDeleteDining(room)}
+                  aria-label={`解散约饭 ${room.title}`}
+                  className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#FEE2E2] bg-[#FEF2F2]/60 text-[#B91C1C] hover:bg-[#FEE2E2] font-medium flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>解散</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createSignedSessionToken,
+  refreshSignedSessionToken,
+  shouldRefreshSession,
   verifySignedSessionToken,
+  type VerifiedSessionPayload,
 } from './session';
 import { aiStore } from './aiStore';
 import {
@@ -1683,27 +1686,42 @@ export class ParkHupuStore {
     return changed;
   }
 
-  public getUserByToken(token: string | undefined): PublicPlayer | null {
+  public resolveSession(
+    token: string | undefined,
+    nowMs: number = Date.now(),
+  ): { user: PublicPlayer; payload: VerifiedSessionPayload; refreshedToken?: string } | null {
     if (!token) return null;
-    const payload = verifySignedSessionToken(token);
+    const payload = verifySignedSessionToken(token, nowMs);
     if (!payload) return null;
     if (this.revokedSessions.has(payload.jti)) return null;
     const user = this.db.users.find((u) => u.id === payload.uid);
     if (!user) return null;
     if ((payload.tv ?? 0) !== (user.tokenVersion ?? 0)) return null;
-    return toPublicPlayer(user);
+    const refreshedToken = shouldRefreshSession(payload, nowMs)
+      ? refreshSignedSessionToken(payload, nowMs).token
+      : undefined;
+    return {
+      user: toPublicPlayer(user),
+      payload,
+      refreshedToken,
+    };
   }
 
-  public createSession(userId: string, tokenVersion: number = 0): string {
-    const { token } = createSignedSessionToken(userId, undefined, undefined, undefined, tokenVersion);
+  public getUserByToken(token: string | undefined, nowMs: number = Date.now()): PublicPlayer | null {
+    return this.resolveSession(token, nowMs)?.user ?? null;
+  }
+
+  public createSession(userId: string, tokenVersion: number = 0, nowMs: number = Date.now()): string {
+    const { token } = createSignedSessionToken(userId, nowMs, undefined, undefined, tokenVersion);
     return token;
   }
 
-  public deleteSession(token: string | undefined): void {
+  public deleteSession(token: string | undefined, nowMs: number = Date.now()): void {
     if (!token) return;
-    const payload = verifySignedSessionToken(token);
+    const payload = verifySignedSessionToken(token, nowMs);
     if (payload) {
-      this.revokedSessions.set(payload.jti, payload.exp);
+      const existingExp = this.revokedSessions.get(payload.jti) ?? 0;
+      this.revokedSessions.set(payload.jti, Math.max(existingExp, payload.exp));
     }
   }
 
@@ -2539,8 +2557,12 @@ export class ParkHupuStore {
     const room = this.db.rooms[idx];
 
     if (isDiningRoom(room)) {
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持退出',
+          status: 400,
+        };
       }
       if (room.creatorId === user.id) {
         return {
@@ -2616,8 +2638,12 @@ export class ParkHupuStore {
       if (!canManageRoom(liveActor, room)) {
         return { ok: false, error: '约饭局仅房主或超级管理员可请离成员', status: 403 };
       }
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持请离成员',
+          status: 400,
+        };
       }
       if (!cleanTargetId || cleanTargetId === liveActor.id) {
         return { ok: false, error: '不能请离自己，请使用结束或解散饭局', status: 400 };
@@ -2723,8 +2749,15 @@ export class ParkHupuStore {
       if (!canManageRoom(liveActor, room)) {
         return { ok: false, error: '仅房主或超级管理员可编辑约饭局信息', status: 403 };
       }
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束，不可再修改', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error:
+            room.status === 'ended'
+              ? '该约饭局已结束，不可再修改'
+              : '该约饭局已开饭，不可再修改信息或锁定状态',
+          status: 400,
+        };
       }
 
       let nextTitle = room.title;
@@ -2905,6 +2938,9 @@ export class ParkHupuStore {
         return { ok: false, error: '仅房主或超级管理员可切换约饭局状态', status: 403 };
       }
       if (status === 'ended') {
+        if (!isRoomStarted(room)) {
+          return { ok: false, error: '约饭局尚未开饭，无法结束（可直接解散）', status: 400 };
+        }
         const nowIso = new Date().toISOString();
         const { diningOpenInviteToken: _strippedOpenToken, ...cleanRoom } = room;
         const archived: MatchRoom = {
@@ -2921,11 +2957,13 @@ export class ParkHupuStore {
         return { ok: true, room: archived };
       }
       if (status === 'playing') {
-        if (room.status === 'playing') {
+        if (isRoomStarted(room)) {
           return { ok: false, error: '该约饭局已经开饭了', status: 400 };
         }
         room.status = 'playing';
         room.startedAt = new Date().toISOString();
+        room.invites = [];
+        room.joinRequests = [];
         this.saveToDisk();
         return { ok: true, room };
       }
@@ -2979,6 +3017,9 @@ export class ParkHupuStore {
     if (isDiningRoom(room)) {
       if (!canManageRoom(liveActor, room)) {
         return { ok: false, error: '仅房主或超级管理员可解散该约饭局', status: 403 };
+      }
+      if (isRoomStarted(room)) {
+        return { ok: false, error: '已开饭的约饭局不能解散，请先结束饭局', status: 400 };
       }
       this.db.rooms.splice(idx, 1);
       this.saveToDisk();
@@ -3041,8 +3082,15 @@ export class ParkHupuStore {
       if (!canManageRoom(liveInviter, room)) {
         return { ok: false, error: '约饭局仅限房主或超级管理员发送邀请', status: 403 };
       }
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束，暂不支持发送邀请', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error:
+            room.status === 'ended'
+              ? '该约饭局已结束，暂不支持发送邀请'
+              : '该约饭局已开饭，暂不支持发送邀请',
+          status: 400,
+        };
       }
       if (targetUser.id === liveInviter.id) {
         return { ok: false, error: '不能邀请自己', status: 400 };
@@ -3133,8 +3181,12 @@ export class ParkHupuStore {
     if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或超级管理员可生成和复制约饭专属邀请链接', status: 403 };
     }
-    if (room.status === 'ended') {
-      return { ok: false, error: '该约饭局已结束', status: 400 };
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持生成邀请链接',
+        status: 400,
+      };
     }
     const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
     if (!invite) {
@@ -3166,8 +3218,12 @@ export class ParkHupuStore {
     if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或超级管理员可生成和复制约饭邀请链接', status: 403 };
     }
-    if (room.status === 'ended') {
-      return { ok: false, error: '该约饭局已结束', status: 400 };
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持生成邀请链接',
+        status: 400,
+      };
     }
     if (!room.diningOpenInviteToken) {
       room.diningOpenInviteToken = generateDiningInviteToken();
@@ -3190,8 +3246,12 @@ export class ParkHupuStore {
     if (!isDiningRoom(room)) {
       return { ok: false, error: '该房间不是约饭局', status: 400 };
     }
-    if (room.status === 'ended') {
-      return { ok: false, error: '该约饭局已结束', status: 400 };
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持申请加入',
+        status: 400,
+      };
     }
     if (getDiningMembers(room).some((m) => m.userId === user.id)) {
       return { ok: false, error: '你已在本次约饭局中', status: 400 };
@@ -3286,8 +3346,12 @@ export class ParkHupuStore {
       return { ok: true, room: updated, applicantNickname: req.nickname };
     }
 
-    if (room.status === 'ended') {
-      return { ok: false, error: '该约饭局已结束', status: 400 };
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，无法再同意入局申请',
+        status: 400,
+      };
     }
     const members = getDiningMembers(room);
     if (members.some((m) => m.userId === req.userId)) {
@@ -3396,11 +3460,11 @@ export class ParkHupuStore {
     if (found.kind === 'open') {
       const { room } = found;
       const sanitizedRoom = this.getBootstrap(currentUser).rooms.find((r) => r.id === room.id);
-      if (room.status === 'ended') {
+      if (isRoomStarted(room)) {
         return {
           status: 'room_ended',
           openInvite: true,
-          error: '该约饭局已结束',
+          error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持再加入',
           room: sanitizedRoom,
         };
       }
@@ -3437,10 +3501,10 @@ export class ParkHupuStore {
     const { secretToken: _stripped, ...publicInvite } = invite;
     const sanitizedRoom = this.getBootstrap(currentUser).rooms.find((r) => r.id === room.id);
 
-    if (room.status === 'ended') {
+    if (isRoomStarted(room)) {
       return {
         status: 'room_ended',
-        error: '该约饭局已结束',
+        error: room.status === 'ended' ? '该约饭局已结束' : '该约饭局已开饭，暂不支持再加入',
         room: sanitizedRoom,
         invite: publicInvite,
       };
@@ -3490,8 +3554,13 @@ export class ParkHupuStore {
       if (action === 'decline') {
         return { ok: true, room };
       }
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束，无法加入', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error:
+            room.status === 'ended' ? '该约饭局已结束，无法加入' : '该约饭局已开饭，暂不支持接受邀请',
+          status: 400,
+        };
       }
       const members = getDiningMembers(room);
       if (members.some((m) => m.userId === user.id)) {
@@ -3536,8 +3605,13 @@ export class ParkHupuStore {
       return { ok: true, room: updated };
     }
 
-    if (room.status === 'ended') {
-      return { ok: false, error: '该约饭局已结束，无法加入', status: 400 };
+    if (isRoomStarted(room)) {
+      return {
+        ok: false,
+        error:
+          room.status === 'ended' ? '该约饭局已结束，无法加入' : '该约饭局已开饭，暂不支持接受邀请',
+        status: 400,
+      };
     }
     const members = getDiningMembers(room);
     if (members.some((m) => m.userId === user.id)) {
@@ -3599,8 +3673,15 @@ export class ParkHupuStore {
 
 
     if (isDiningRoom(room)) {
-      if (room.status === 'ended') {
-        return { ok: false, error: '该约饭局已结束，暂不支持接受邀请', status: 400 };
+      if (isRoomStarted(room)) {
+        return {
+          ok: false,
+          error:
+            room.status === 'ended'
+              ? '该约饭局已结束，暂不支持接受邀请'
+              : '该约饭局已开饭，暂不支持接受邀请',
+          status: 400,
+        };
       }
       const members = getDiningMembers(room);
       if (!members.some((m) => m.userId === user.id) && members.length >= getDiningCapacity(room)) {

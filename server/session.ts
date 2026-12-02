@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 
 export const SESSION_COOKIE_NAME = 'yqhp_session';
-export const SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours
+export const SESSION_TOKEN_HEADER = 'X-Session-Token';
+export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days (sliding expiration)
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+export const SESSION_REFRESH_INTERVAL_SECONDS = 24 * 60 * 60; // refresh at most once every 24 hours
+export const SESSION_REFRESH_INTERVAL_MS = SESSION_REFRESH_INTERVAL_SECONDS * 1000;
 
 export interface VerifiedSessionPayload {
   uid: string;
@@ -29,10 +32,11 @@ export function createSignedSessionToken(
   secret: string = getSessionSecret(),
   ttlMs: number = SESSION_TTL_MS,
   tokenVersion: number = 0,
+  jti?: string,
 ): { token: string; payload: VerifiedSessionPayload } {
   const payload: VerifiedSessionPayload = {
     uid: userId,
-    jti: crypto.randomBytes(12).toString('hex'),
+    jti: jti && jti.length > 0 ? jti : crypto.randomBytes(12).toString('hex'),
     iat: nowMs,
     exp: nowMs + ttlMs,
     tv: Number.isInteger(tokenVersion) && tokenVersion >= 0 ? tokenVersion : 0,
@@ -43,6 +47,34 @@ export function createSignedSessionToken(
     token: `${payloadB64}.${sig}`,
     payload,
   };
+}
+
+export function shouldRefreshSession(
+  payload: VerifiedSessionPayload,
+  nowMs: number = Date.now(),
+  ttlMs: number = SESSION_TTL_MS,
+  refreshIntervalMs: number = SESSION_REFRESH_INTERVAL_MS,
+): boolean {
+  if (nowMs >= payload.exp) return false;
+  const remainingMs = payload.exp - nowMs;
+  const refreshThresholdMs = Math.max(0, ttlMs - refreshIntervalMs);
+  return remainingMs <= refreshThresholdMs;
+}
+
+export function refreshSignedSessionToken(
+  payload: VerifiedSessionPayload,
+  nowMs: number = Date.now(),
+  secret: string = getSessionSecret(),
+  ttlMs: number = SESSION_TTL_MS,
+): { token: string; payload: VerifiedSessionPayload } {
+  return createSignedSessionToken(
+    payload.uid,
+    nowMs,
+    secret,
+    ttlMs,
+    payload.tv ?? 0,
+    payload.jti,
+  );
 }
 
 export function verifySignedSessionToken(

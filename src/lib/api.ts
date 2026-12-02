@@ -7,6 +7,8 @@ import type {
   AiCallStatus,
   AiChatMessagePayload,
   AiLogsResponse,
+  AiSuggestionsRequest,
+  AiSuggestionsResponse,
   AiUsagePeriod,
   AiUserDetailResponse,
   BootstrapResponse,
@@ -58,6 +60,13 @@ export function sendPresenceLeave(): void {
   }
 }
 
+function syncRefreshedSessionToken(res: Response): void {
+  const refreshed = res.headers.get('X-Session-Token')?.trim();
+  if (refreshed) {
+    inMemoryToken = refreshed;
+  }
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const fullUrl = url.startsWith('/') ? `${BASE_PATH}${url}` : url;
   const headers: Record<string, string> = {
@@ -75,6 +84,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers,
     credentials: 'same-origin',
   });
+  syncRefreshedSessionToken(res);
 
   const text = await res.text();
   let data: unknown = null;
@@ -558,6 +568,17 @@ export const api = {
   adminClearAiMockLogs(): Promise<{ ok: boolean; removedCount: number }> {
     return request('/api/admin/ai/mock-logs', { method: 'DELETE' });
   },
+
+  fetchAiSuggestions(
+    payload: AiSuggestionsRequest,
+    signal?: AbortSignal,
+  ): Promise<AiSuggestionsResponse> {
+    return request<AiSuggestionsResponse>('/api/ai/suggestions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    });
+  },
 };
 
 export async function streamAiChat(params: {
@@ -592,6 +613,7 @@ export async function streamAiChat(params: {
       presetTag: params.presetTag,
     }),
   });
+  syncRefreshedSessionToken(res);
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));

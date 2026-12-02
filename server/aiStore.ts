@@ -572,9 +572,8 @@ export class AiStore {
     };
   }
 
-  public checkUserCanChat(
+  public checkUserCanAccessAi(
     user: PublicPlayer,
-    nowMs: number = Date.now(),
   ): { ok: true } | { ok: false; status: number; error: string } {
     if (!this.state.bubbleEnabled && user.role !== 'super_admin') {
       return { ok: false, status: 403, error: '系统超管已暂时关闭全站 AI 助手入口' };
@@ -591,7 +590,20 @@ export class AiStore {
       return { ok: false, status: 403, error: '您的 AI 球探使用权限已被系统超管暂停' };
     }
 
-    if ((this.activeStreams.get(user.id) ?? 0) >= 1) {
+    return { ok: true };
+  }
+
+  public checkUserCanChat(
+    user: PublicPlayer,
+    nowMs: number = Date.now(),
+    options?: { checkActiveStream?: boolean },
+  ): { ok: true } | { ok: false; status: number; error: string } {
+    const access = this.checkUserCanAccessAi(user);
+    if (!access.ok) {
+      return access;
+    }
+
+    if (options?.checkActiveStream !== false && (this.activeStreams.get(user.id) ?? 0) >= 1) {
       return { ok: false, status: 429, error: '您当前已有正在生成的对话，请等待完成或先点击停止' };
     }
 

@@ -7,9 +7,15 @@ import {
   stabilizeStreamingMarkdown,
 } from './markdown';
 import {
+  MAX_AI_SUGGESTIONS,
+  buildFollowUpSuggestionPool,
   buildFollowUpSuggestions,
+  buildOpeningSuggestionPool,
   buildOpeningSuggestions,
   detectConversationTopic,
+  mergeSuggestionPools,
+  sliceSuggestionPage,
+  type AiPromptSuggestion,
   type AiSuggestionContext,
 } from './aiPrompts';
 import type { MatchRoom, PlayerSummary, PublicPlayer } from './types';
@@ -213,5 +219,121 @@ describe('aiPrompts Guess-You-Want suggestion engine', () => {
       !secondBatch.some((s) => s.prompt === firstTurn[0].prompt),
       'should exclude already-asked follow-up prompt',
     );
+  });
+
+  it('guarantees up to 30 unique opening suggestions across rich and empty park data, including dining rooms', () => {
+    const diningCtx: AiSuggestionContext = {
+      ...sampleCtx,
+      rooms: [
+        ...sampleCtx.rooms,
+        makeRoom({
+          id: 'd1',
+          roomKind: 'dining',
+          title: '球后烧烤夜宵局',
+          courtNote: '园区东门老王烧烤',
+          diningCapacity: 8,
+          diningCostMode: 'aa',
+          diningMembers: [],
+        }),
+      ],
+    };
+
+    const fullPool = buildOpeningSuggestionPool(diningCtx);
+    assert.equal(fullPool.length, MAX_AI_SUGGESTIONS);
+    assert.ok(
+      fullPool.some((s) => s.label.includes('球后烧烤夜宵局')),
+      'should generate dining-specific opening suggestion when dining room is active',
+    );
+    assert.equal(
+      new Set(fullPool.map((s) => s.prompt)).size,
+      MAX_AI_SUGGESTIONS,
+      'all 30 opening prompts must be unique',
+    );
+
+    const emptyPool = buildOpeningSuggestionPool({
+      currentUser: sampleUser,
+      players: [],
+      rooms: [],
+    });
+    assert.equal(emptyPool.length, MAX_AI_SUGGESTIONS);
+  });
+
+  it('detects dining follow-up topic and enforces hard cap of 30 items in mergeSuggestionPools', () => {
+    assert.equal(detectConversationTopic('球后约饭点菜怎么选', ''), 'dining');
+
+    const followUpPool = buildFollowUpSuggestionPool({
+      lastUserText: '球后约饭点菜怎么选',
+      lastAssistantText: '建议高蛋白搭配电解质补水。',
+      askedPrompts: ['球后约饭点菜怎么选'],
+      ctx: sampleCtx,
+    });
+    assert.equal(followUpPool.length, MAX_AI_SUGGESTIONS);
+    assert.ok(followUpPool[0].id.startsWith('fu_din_'));
+
+    const makeItem = (idx: number, overrides?: Partial<AiPromptSuggestion>): AiPromptSuggestion => ({
+      id: `item_${idx}`,
+      category: '测试',
+      tag: '测试',
+      label: `测试问题标题编号_${idx}`,
+      prompt: `测试问题完整提问内容编号_${idx}`,
+      ...overrides,
+    });
+
+    const batchA = Array.from({ length: 20 }, (_, i) => makeItem(i + 1));
+    const batchB = [
+      makeItem(100, { label: '测试问题标题编号_1', prompt: '不同正文但同标题应去重' }),
+      makeItem(101, { label: '不同标题但同正文应去重', prompt: '测试问题完整提问内容编号_2' }),
+      ...Array.from({ length: 25 }, (_, i) => makeItem(200 + i)),
+    ];
+
+    const merged = mergeSuggestionPools([batchA, batchB], {
+      excludePrompts: ['测试问题完整提问内容编号_3'],
+      maxCount: 50, // even if caller asks >30, hard cap MUST clamp to 30
+    });
+
+    assert.equal(merged.length, MAX_AI_SUGGESTIONS);
+    assert.equal(
+      merged.some((m) => m.id === 'item_3'),
+      false,
+      'should exclude asked prompt',
+    );
+    assert.equal(
+      merged.some((m) => m.id === 'item_100' || m.id === 'item_101'),
+      false,
+      'should deduplicate by normalized label and normalized prompt',
+    );
+  });
+
+  it('slices 30 items cleanly without duplicates on tail page and wraps around cleanly', () => {
+    const pool = buildOpeningSuggestionPool(sampleCtx);
+    assert.equal(pool.length, 30);
+
+    // 30 / 4 -> 8 pages: 7 pages of 4 + 1 tail page of 2, then wraps cleanly to page 1
+    const seenIds = new Set<string>();
+    for (let b = 0; b < 8; b += 1) {
+      const res = sliceSuggestionPage(pool, b, 4);
+      assert.equal(res.page, b + 1);
+      assert.equal(res.totalPages, 8);
+      assert.equal(res.totalItems, 30);
+      assert.equal(res.items.length, b < 7 ? 4 : 2);
+      for (const item of res.items) {
+        assert.equal(seenIds.has(item.id), false, `page ${b + 1} must not repeat item ${item.id}`);
+        seenIds.add(item.id);
+      }
+    }
+    assert.equal(seenIds.size, 30);
+
+    const wrapped = sliceSuggestionPage(pool, 8, 4);
+    assert.equal(wrapped.page, 1);
+    assert.deepEqual(
+      wrapped.items.map((i) => i.id),
+      sliceSuggestionPage(pool, 0, 4).items.map((i) => i.id),
+    );
+
+    // 30 / 3 -> exact 10 pages of 3
+    const fuPage10 = sliceSuggestionPage(pool, 9, 3);
+    assert.equal(fuPage10.page, 10);
+    assert.equal(fuPage10.totalPages, 10);
+    assert.equal(fuPage10.items.length, 3);
   });
 });

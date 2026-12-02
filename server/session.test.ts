@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LoginRateLimiter,
+  SESSION_REFRESH_INTERVAL_MS,
+  SESSION_REFRESH_INTERVAL_SECONDS,
   SESSION_TTL_MS,
   SESSION_TTL_SECONDS,
   buildClearSessionCookieHeader,
@@ -9,12 +11,16 @@ import {
   createSignedSessionToken,
   isSameOriginOrCustomHeader,
   parseCookieValue,
+  refreshSignedSessionToken,
+  shouldRefreshSession,
   verifySignedSessionToken,
 } from './session';
 
-test('signed session token remains valid within 24 hours and expires strictly at 24 hours', () => {
-  assert.equal(SESSION_TTL_SECONDS, 24 * 60 * 60);
-  assert.equal(SESSION_TTL_MS, 24 * 60 * 60 * 1000);
+test('signed session token remains valid within 7 days and expires strictly at 7 days', () => {
+  assert.equal(SESSION_TTL_SECONDS, 7 * 24 * 60 * 60);
+  assert.equal(SESSION_TTL_MS, 7 * 24 * 60 * 60 * 1000);
+  assert.equal(SESSION_REFRESH_INTERVAL_SECONDS, 24 * 60 * 60);
+  assert.equal(SESSION_REFRESH_INTERVAL_MS, 24 * 60 * 60 * 1000);
 
   const secret = 'test-secret-key-for-unit-tests-1234';
   const startMs = Date.parse('2026-11-27T10:00:00.000Z');
@@ -32,7 +38,7 @@ test('signed session token remains valid within 24 hours and expires strictly at
   const justBeforeExpiry = verifySignedSessionToken(token, startMs + SESSION_TTL_MS - 1000, secret);
   assert.equal(justBeforeExpiry?.uid, 'player_yy01');
 
-  // Expired at exactly 24 hours
+  // Expired at exactly 7 days
   const atExpiry = verifySignedSessionToken(token, startMs + SESSION_TTL_MS, secret);
   assert.equal(atExpiry, null);
 
@@ -45,7 +51,39 @@ test('signed session token remains valid within 24 hours and expires strictly at
   assert.equal(verifySignedSessionToken(v3.token, startMs, secret)?.tv, 3);
 });
 
-test('cookie parser and HTTPS/HTTP cookie builders handle 24-hour persistence cleanly', () => {
+test('sliding expiration throttles refresh to 24h, preserves jti/tv, and smoothly upgrades legacy 24h tokens', () => {
+  const secret = 'test-secret-key-for-sliding-refresh';
+  const t0 = Date.parse('2026-11-27T10:00:00.000Z');
+  const { payload } = createSignedSessionToken('player_yy01', t0, secret, SESSION_TTL_MS, 2);
+
+  // Within 24h throttle window: do not refresh
+  assert.equal(shouldRefreshSession(payload, t0), false);
+  assert.equal(shouldRefreshSession(payload, t0 + SESSION_REFRESH_INTERVAL_MS - 1000), false);
+
+  // At or after 24h: trigger refresh
+  const t1 = t0 + SESSION_REFRESH_INTERVAL_MS;
+  assert.equal(shouldRefreshSession(payload, t1), true);
+
+  const refreshed = refreshSignedSessionToken(payload, t1, secret);
+  assert.equal(refreshed.payload.uid, payload.uid);
+  assert.equal(refreshed.payload.jti, payload.jti);
+  assert.equal(refreshed.payload.tv, 2);
+  assert.equal(refreshed.payload.iat, t1);
+  assert.equal(refreshed.payload.exp, t1 + SESSION_TTL_MS);
+  assert.equal(verifySignedSessionToken(refreshed.token, t1 + SESSION_TTL_MS - 1000, secret)?.jti, payload.jti);
+
+  // Already expired token must not trigger refresh
+  assert.equal(shouldRefreshSession(payload, t0 + SESSION_TTL_MS), false);
+
+  // Legacy 24-hour token upgrades immediately on first valid request
+  const legacy24h = createSignedSessionToken('player_yy02', t0, secret, 24 * 60 * 60 * 1000, 0);
+  assert.equal(shouldRefreshSession(legacy24h.payload, t0 + 1000), true);
+  const upgraded = refreshSignedSessionToken(legacy24h.payload, t0 + 1000, secret);
+  assert.equal(upgraded.payload.jti, legacy24h.payload.jti);
+  assert.equal(upgraded.payload.exp - upgraded.payload.iat, SESSION_TTL_MS);
+});
+
+test('cookie parser and HTTPS/HTTP cookie builders handle 7-day persistence cleanly', () => {
   const header = 'foo=1; yqhp_session=abc.def; bar=2';
   assert.equal(parseCookieValue(header), 'abc.def');
   assert.equal(parseCookieValue('other=value'), undefined);

@@ -50,9 +50,27 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 }) => {
   const [targetTeam, setTargetTeam] = useState<RoomTeamSlot>(initialTeam);
   const [query, setQuery] = useState('');
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  const addBusyKey = (key: string) => {
+    setBusyKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const removeBusyKey = (key: string) => {
+    setBusyKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (room) {
@@ -63,6 +81,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       }
       setQuery('');
       setCopiedKey(null);
+      setBusyKeys(new Set());
     }
   }, [room?.id, initialTeam, room?.benchLimit]);
 
@@ -116,7 +135,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   const handleSendInvite = async (targetPlayer: PublicPlayer) => {
     const key = `${targetPlayer.id}:invite`;
-    setBusyKey(key);
+    addBusyKey(key);
     try {
       const next = await api.inviteToRoom(room.id, targetPlayer.id, effectiveTeam);
       onDataUpdate(next);
@@ -128,7 +147,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
     } finally {
-      setBusyKey(null);
+      removeBusyKey(key);
     }
   };
 
@@ -153,7 +172,8 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   const handleCopyDiningOpenLink = async () => {
     if (!dining) return;
-    setBusyKey('dining-open-link');
+    const key = 'dining-open-link';
+    addBusyKey(key);
     try {
       const { token } = await api.getDiningOpenInviteLink(room.id);
       const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
@@ -168,13 +188,13 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '生成约饭链接失败');
     } finally {
-      setBusyKey(null);
+      removeBusyKey(key);
     }
   };
 
   const handleCopyPlayerInviteLink = async (targetPlayer: PublicPlayer) => {
     const key = `${targetPlayer.id}:link`;
-    setBusyKey(key);
+    addBusyKey(key);
     try {
       const existing = invites.find(
         (inv) => inv.inviteeId === targetPlayer.id && inv.targetTeam === effectiveTeam,
@@ -236,7 +256,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '生成邀请链接失败');
     } finally {
-      setBusyKey(null);
+      removeBusyKey(key);
     }
   };
 
@@ -270,7 +290,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
           <button
             type="button"
             data-testid="copy-dining-open-link"
-            disabled={remainingSlots <= 0 || busyKey !== null}
+            disabled={remainingSlots <= 0 || busyKeys.has('dining-open-link')}
             onClick={() => void handleCopyDiningOpenLink()}
             className="w-full min-h-[42px] px-3 rounded-xl border border-[#C60100]/35 bg-[#FEF2F2]/75 hover:bg-[#FEF2F2] text-[#C60100] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 transition-colors"
           >
@@ -283,7 +303,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
               <>
                 <Link2 className="w-4 h-4 shrink-0" />
                 <span>
-                  {busyKey === 'dining-open-link'
+                  {busyKeys.has('dining-open-link')
                     ? '生成链接中...'
                     : '复制约饭邀请链接（所有人均可加入）'}
                 </span>
@@ -399,9 +419,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             const existingInvite = invites.find((inv) => inv.inviteeId === player.id);
             const alreadyInTarget = currentTeam === effectiveTeam;
             const alreadyInvitedToTarget = existingInvite?.targetTeam === effectiveTeam;
-            // 顶部「复制所有人链接」生成期间，下方球手行的按钮保持不变
-            const rowBusy = busyKey !== null && busyKey !== 'dining-open-link';
-            const disabledAll = remainingSlots <= 0 || alreadyInTarget || rowBusy;
+            const baseDisabled = remainingSlots <= 0 || alreadyInTarget;
+            const isInviteBusy = busyKeys.has(`${player.id}:invite`);
+            const isLinkBusy = busyKeys.has(`${player.id}:link`);
             const isLinkCopied = copiedKey === player.id;
 
             const statusText = currentTeam
@@ -439,7 +459,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={disabledAll || alreadyInvitedToTarget}
+                      disabled={baseDisabled || alreadyInvitedToTarget || isInviteBusy}
                       onClick={() => handleSendInvite(player)}
                       aria-label={
                         dining
@@ -458,7 +478,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
                     <button
                       type="button"
-                      disabled={disabledAll}
+                      disabled={baseDisabled || isLinkBusy}
                       onClick={() => handleCopyPlayerInviteLink(player)}
                       aria-label={
                         dining

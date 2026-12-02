@@ -5,6 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import OpenAI from 'openai';
 import {
   LoginRateLimiter,
+  SESSION_TOKEN_HEADER,
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
   isSameOriginOrCustomHeader,
@@ -12,6 +13,7 @@ import {
 } from './server/session';
 import { buildParkScoutSystemPrompt } from './server/aiContext';
 import { aiStore } from './server/aiStore';
+import { AiSuggestionService } from './server/aiSuggestions';
 import { store } from './server/store';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
@@ -32,6 +34,13 @@ interface AuthedRequest extends Request {
   authViaCookie?: boolean;
   clientId?: string;
 }
+
+const SKIP_SLIDING_REFRESH_PATHS = new Set([
+  '/auth/logout',
+  '/auth/login',
+  '/auth/register',
+  '/presence/leave',
+]);
 
 function extractBearerToken(req: Request): string | undefined {
   const header = req.headers.authorization;
@@ -61,14 +70,43 @@ function isHttpsRequest(req: Request): boolean {
   return proto === 'https';
 }
 
-function attachUser(req: AuthedRequest, _res: Response, next: NextFunction): void {
+function attachUser(req: AuthedRequest, res: Response, next: NextFunction): void {
   const bearerToken = extractBearerToken(req);
-  const cookieToken = bearerToken ? undefined : parseCookieValue(req.headers.cookie);
-  const token = bearerToken ?? cookieToken;
-  req.authToken = token;
-  req.authViaCookie = Boolean(!bearerToken && cookieToken);
-  req.user = store.getUserByToken(token);
+  const cookieToken = parseCookieValue(req.headers.cookie);
+
+  let resolved = bearerToken ? store.resolveSession(bearerToken) : null;
+  let activeToken = resolved ? bearerToken : undefined;
+  let authViaCookie = false;
+  let fellBackToCookie = false;
+
+  if (!resolved && cookieToken) {
+    resolved = store.resolveSession(cookieToken);
+    if (resolved) {
+      activeToken = cookieToken;
+      authViaCookie = true;
+      fellBackToCookie = Boolean(bearerToken);
+    }
+  }
+
+  req.authToken = activeToken ?? bearerToken ?? cookieToken;
+  req.authViaCookie = resolved ? authViaCookie : Boolean(!bearerToken && cookieToken);
+  req.user = resolved?.user ?? null;
   req.clientId = extractClientId(req) ?? (req.ip ? `ip_${req.ip}` : undefined);
+
+  if (resolved && !SKIP_SLIDING_REFRESH_PATHS.has(req.path)) {
+    if (resolved.refreshedToken) {
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(resolved.refreshedToken, { isHttps: isHttpsRequest(req) }),
+      );
+      res.setHeader(SESSION_TOKEN_HEADER, resolved.refreshedToken);
+      req.authToken = resolved.refreshedToken;
+    } else if (fellBackToCookie && activeToken) {
+      // Stale in-memory Bearer token fell back to a valid cookie; sync the valid token back to client
+      res.setHeader(SESSION_TOKEN_HEADER, activeToken);
+    }
+  }
+
   if (req.path !== '/presence/leave') {
     store.touchPresence(req.user?.id, req.clientId);
   }
@@ -264,6 +302,7 @@ async function startServer() {
         'Set-Cookie',
         buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
       );
+      res.setHeader(SESSION_TOKEN_HEADER, result.token);
       res.json({ ...payload, token: result.token });
       return;
     }
@@ -345,6 +384,7 @@ async function startServer() {
           'Set-Cookie',
           buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
         );
+        res.setHeader(SESSION_TOKEN_HEADER, result.token);
       }
       res.json({
         user: result.user,
@@ -1070,6 +1110,49 @@ async function startServer() {
     }
   });
 
+  const aiSuggestionService = new AiSuggestionService({ aiStore });
+
+  // =====================================================================
+  // AI "猜你想问" Bounded Suggestion Enrichment (Hard Cap 30, Single-Flight)
+  // =====================================================================
+  router.post('/api/ai/suggestions', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const body = req.body ?? {};
+    const mode = body.mode === 'followup' ? 'followup' : body.mode === 'opening' ? 'opening' : null;
+    if (!mode) {
+      res.status(400).json({ error: '无效的推荐问题模式' });
+      return;
+    }
+
+    const bootstrapSnapshot = store.getBootstrap(user);
+    if (mode === 'opening') {
+      const result = await aiSuggestionService.getOpeningSuggestions({
+        user,
+        bootstrap: bootstrapSnapshot,
+      });
+      res.json(result);
+      return;
+    }
+
+    const lastUserText = typeof body.lastUserText === 'string' ? body.lastUserText : '';
+    const lastAssistantText =
+      typeof body.lastAssistantText === 'string' ? body.lastAssistantText : '';
+    const presetTag = typeof body.presetTag === 'string' ? body.presetTag : undefined;
+    const askedPrompts = Array.isArray(body.askedPrompts)
+      ? body.askedPrompts.filter((p: unknown): p is string => typeof p === 'string')
+      : [];
+
+    const result = await aiSuggestionService.getFollowUpSuggestions({
+      user,
+      bootstrap: bootstrapSnapshot,
+      lastUserText,
+      lastAssistantText,
+      presetTag,
+      askedPrompts,
+    });
+    res.json(result);
+  });
+
   // =====================================================================
   // Super Admin Exclusive AI Configuration & 5-Dimension Usage Analytics
   // =====================================================================
@@ -1097,6 +1180,14 @@ async function startServer() {
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
+    }
+    if (
+      body.clearApiKey === true ||
+      typeof body.apiKey === 'string' ||
+      typeof body.baseUrl === 'string' ||
+      typeof body.model === 'string'
+    ) {
+      aiSuggestionService.invalidateCache();
     }
     res.json({
       config: result.config,

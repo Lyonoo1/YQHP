@@ -1030,12 +1030,11 @@ export function canKickRoomMember(
   if (!actor || !targetUserId) return false;
   if (!canManageRoom(actor, room)) return false;
   if (actor.id === targetUserId) return false;
+  if (isRoomStarted(room, now)) return false;
   if (isDiningRoom(room)) {
-    if (room.status === 'ended') return false;
     if (targetUserId === room.creatorId) return false;
     return getDiningMembers(room).some((m) => m.userId === targetUserId);
   }
-  if (isRoomStarted(room, now)) return false;
   return getMemberRoomTeam(room as MatchRoom, targetUserId) !== null;
 }
 

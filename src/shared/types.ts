@@ -245,6 +245,34 @@ export interface AiChatMessagePayload {
   content: string;
 }
 
+export interface AiSuggestionItem {
+  id: string;
+  category: string;
+  tag: string;
+  label: string;
+  prompt: string;
+  source?: 'local' | 'llm';
+}
+
+export type AiSuggestionsMode = 'opening' | 'followup';
+
+export interface AiSuggestionsRequest {
+  mode: AiSuggestionsMode;
+  lastUserText?: string;
+  lastAssistantText?: string;
+  presetTag?: string;
+  askedPrompts?: string[];
+}
+
+export interface AiSuggestionsResponse {
+  items: AiSuggestionItem[];
+  sharedOpeningItems?: AiSuggestionItem[];
+  source: 'llm' | 'cache' | 'fallback';
+  degraded?: boolean;
+  reason?: string;
+  cacheDateKey?: string;
+}
+
 export type AiUsagePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
 export type AiCallStatus = 'completed' | 'aborted' | 'error';
 export type AiUsageSource = 'exact' | 'estimated';
