@@ -205,6 +205,104 @@ export function sliceSuggestionPage(
   };
 }
 
+export interface DeferredSuggestionMergeResult {
+  pool: AiPromptSuggestion[];
+  nextBatchIndex: number;
+  insertedCount: number;
+}
+
+/**
+ * Merges asynchronously fetched LLM suggestions into the currently displayed pool
+ * without disturbing the user's active page:
+ * - Keeps the currently viewed page items identical at `nextBatchIndex`.
+ * - Places freshly arrived `incomingItems` immediately on the next page (`nextBatchIndex + 1`).
+ * - Respects deduplication, `excludePrompts`, and `maxCount` (default 30).
+ */
+export function mergeDeferredSuggestions(params: {
+  currentPool: AiPromptSuggestion[];
+  incomingItems: AiPromptSuggestion[];
+  extraTailItems?: AiPromptSuggestion[];
+  currentBatchIndex: number;
+  pageSize: number;
+  excludePrompts?: string[];
+  maxCount?: number;
+}): DeferredSuggestionMergeResult {
+  const safeSize = Math.max(1, Math.trunc(params.pageSize));
+  const maxCount = Math.max(
+    safeSize,
+    Math.min(MAX_AI_SUGGESTIONS, Math.trunc(params.maxCount ?? MAX_AI_SUGGESTIONS)),
+  );
+  const currentPool = Array.isArray(params.currentPool) ? params.currentPool : [];
+  const incomingItems = Array.isArray(params.incomingItems) ? params.incomingItems : [];
+  const extraTailItems = Array.isArray(params.extraTailItems) ? params.extraTailItems : [];
+
+  if (currentPool.length === 0) {
+    const pool = mergeSuggestionPools([incomingItems, extraTailItems], {
+      excludePrompts: params.excludePrompts,
+      maxCount,
+    });
+    return {
+      pool,
+      nextBatchIndex: 0,
+      insertedCount: pool.length,
+    };
+  }
+
+  const existingKeys = new Set<string>();
+  for (const item of currentPool) {
+    const pKey = normalizePromptKey(item.prompt);
+    const lKey = normalizePromptKey(item.label);
+    if (pKey) existingKeys.add(pKey);
+    if (lKey) existingKeys.add(lKey);
+  }
+
+  const currentTotalPages = Math.max(1, Math.ceil(currentPool.length / safeSize));
+  const curPageIdx =
+    ((Math.trunc(params.currentBatchIndex) % currentTotalPages) + currentTotalPages) %
+    currentTotalPages;
+  const pageStart = curPageIdx * safeSize;
+  const pageEnd = Math.min(currentPool.length, pageStart + safeSize);
+  const currentPageItems = currentPool.slice(pageStart, pageEnd);
+
+  const normalizedIncoming = mergeSuggestionPools([incomingItems], {
+    excludePrompts: params.excludePrompts,
+    maxCount,
+  });
+
+  const prefix = currentPool.slice(0, pageEnd);
+  const tail = currentPool.slice(pageEnd);
+
+  const canKeepCurrentPageOffset =
+    pageEnd < maxCount && pageEnd + normalizedIncoming.length <= maxCount;
+
+  const pool = canKeepCurrentPageOffset
+    ? mergeSuggestionPools([prefix, normalizedIncoming, tail, extraTailItems], {
+        excludePrompts: params.excludePrompts,
+        maxCount,
+      })
+    : mergeSuggestionPools([currentPageItems, normalizedIncoming, currentPool, extraTailItems], {
+        excludePrompts: params.excludePrompts,
+        maxCount,
+      });
+
+  const nextBatchIndex = canKeepCurrentPageOffset ? curPageIdx : 0;
+
+  let insertedCount = 0;
+  for (const item of pool) {
+    const pKey = normalizePromptKey(item.prompt);
+    const lKey = normalizePromptKey(item.label);
+    if ((pKey && !existingKeys.has(pKey)) && (lKey && !existingKeys.has(lKey))) {
+      insertedCount += 1;
+    }
+  }
+
+  return {
+    pool,
+    nextBatchIndex,
+    insertedCount,
+  };
+}
+
 /**
  * Builds an instant, data-aware local opening suggestion pool capped at MAX_AI_SUGGESTIONS (30).
  * Combines live park players, comments, basketball rooms, dining rooms, and practical basketball topics.

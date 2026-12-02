@@ -13,6 +13,7 @@ import {
   buildOpeningSuggestionPool,
   buildOpeningSuggestions,
   detectConversationTopic,
+  mergeDeferredSuggestions,
   mergeSuggestionPools,
   sliceSuggestionPage,
   type AiPromptSuggestion,
@@ -335,5 +336,83 @@ describe('aiPrompts Guess-You-Want suggestion engine', () => {
     assert.equal(fuPage10.page, 10);
     assert.equal(fuPage10.totalPages, 10);
     assert.equal(fuPage10.items.length, 3);
+  });
+
+  it('mergeDeferredSuggestions keeps active page stable and queues new AI items on the very next page', () => {
+    const localPool: AiPromptSuggestion[] = Array.from({ length: 30 }, (_, i) => ({
+      id: `local_${i + 1}`,
+      category: '本地',
+      tag: '本地',
+      label: `本地问题_${i + 1}`,
+      prompt: `本地完整提问_${i + 1}`,
+    }));
+    const llmItems: AiPromptSuggestion[] = Array.from({ length: 9 }, (_, i) => ({
+      id: `llm_${i + 1}`,
+      category: '追问',
+      tag: 'AI灵感',
+      label: `AI定制追问_${i + 1}`,
+      prompt: `AI定制完整追问_${i + 1}`,
+      source: 'llm',
+    }));
+
+    // Case 1: user clicked "换一换" once (viewing page index 1 -> items 4,5,6)
+    const beforePage1 = sliceSuggestionPage(localPool, 1, 3);
+    const mergedNormal = mergeDeferredSuggestions({
+      currentPool: localPool,
+      incomingItems: llmItems,
+      currentBatchIndex: 1,
+      pageSize: 3,
+      maxCount: MAX_AI_SUGGESTIONS,
+    });
+    assert.equal(mergedNormal.pool.length, MAX_AI_SUGGESTIONS);
+    assert.equal(mergedNormal.insertedCount, 9);
+    assert.equal(mergedNormal.nextBatchIndex, 1);
+
+    const afterPage1 = sliceSuggestionPage(mergedNormal.pool, mergedNormal.nextBatchIndex, 3);
+    assert.deepEqual(
+      afterPage1.items.map((x) => x.id),
+      beforePage1.items.map((x) => x.id),
+      'active page must remain 100% identical after async AI merge',
+    );
+
+    const nextPage = sliceSuggestionPage(mergedNormal.pool, mergedNormal.nextBatchIndex + 1, 3);
+    assert.deepEqual(
+      nextPage.items.map((x) => x.id),
+      ['llm_1', 'llm_2', 'llm_3'],
+      'next page after shuffle must immediately serve freshly merged AI items',
+    );
+
+    // Case 2: user rapidly clicked to the last page (page index 9 -> items 28,29,30)
+    const beforeLastPage = sliceSuggestionPage(localPool, 9, 3);
+    const mergedNearEnd = mergeDeferredSuggestions({
+      currentPool: localPool,
+      incomingItems: llmItems,
+      currentBatchIndex: 9,
+      pageSize: 3,
+      maxCount: MAX_AI_SUGGESTIONS,
+    });
+    assert.equal(mergedNearEnd.pool.length, MAX_AI_SUGGESTIONS);
+    assert.equal(mergedNearEnd.nextBatchIndex, 0);
+    assert.equal(mergedNearEnd.insertedCount, 9);
+    assert.deepEqual(
+      sliceSuggestionPage(mergedNearEnd.pool, mergedNearEnd.nextBatchIndex, 3).items.map((x) => x.id),
+      beforeLastPage.items.map((x) => x.id),
+      'active tail page must remain identical even when rebasing to index 0',
+    );
+    assert.deepEqual(
+      sliceSuggestionPage(mergedNearEnd.pool, mergedNearEnd.nextBatchIndex + 1, 3).items.map((x) => x.id),
+      ['llm_1', 'llm_2', 'llm_3'],
+      'next shuffle from rebased tail page must immediately show new AI items',
+    );
+
+    // Case 3: duplicate-only incoming items must report insertedCount = 0
+    const mergedDup = mergeDeferredSuggestions({
+      currentPool: localPool,
+      incomingItems: [localPool[0], localPool[1]],
+      currentBatchIndex: 1,
+      pageSize: 3,
+      maxCount: MAX_AI_SUGGESTIONS,
+    });
+    assert.equal(mergedDup.insertedCount, 0);
   });
 });
