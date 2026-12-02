@@ -2129,10 +2129,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             {/* Sub-mode Selection */}
             {courtType === 'dining' ? (
               <>
-                <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/80 px-3 py-2.5 text-[11px] text-[#78350F] leading-relaxed">
-                  约饭局由房主与系统超级管理员管理：支持发送邀请、生成专属链接、审批加入申请、请离成员及锁单解散。
-                </div>
-
                 {/* Dining Seat Capacity */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
