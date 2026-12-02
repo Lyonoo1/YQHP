@@ -8,6 +8,7 @@ import {
   Copy,
   Maximize2,
   Minimize2,
+  X,
   RefreshCw,
   Sparkles,
   Square,
@@ -637,6 +638,18 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
             )}
           </button>
+
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭 AI 对话"
+              title="关闭"
+              className="w-8 h-8 rounded-full bg-white/80 hover:bg-white text-[#52525B] hover:text-[#141518] ring-1 ring-black/[0.06] flex items-center justify-center shrink-0 transition-all active:scale-95"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
 
           {messages.length > 0 && (
             <button
