@@ -1,6 +1,7 @@
 import type {
   BootstrapResponse,
   CommentRecord,
+  DiningCostMode,
   LeaderboardSort,
   MatchRoom,
   PlayerRatingRecord,
@@ -193,10 +194,59 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     teamSize: 5,
     allowBench: true,
   },
+  dining: {
+    mode: 'dining',
+    courtType: 'dining',
+    label: '约饭局',
+    shortLabel: '约饭',
+    teamSize: 0,
+    allowBench: false,
+  },
 };
 
 export const ROOM_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4', 'full_5v5'];
 export const ALLOWED_BENCH_LIMITS = [0, 2, 4, 6] as const;
+export const DINING_MIN_CAPACITY = 2;
+export const DINING_MAX_CAPACITY = 16;
+export const DINING_DEFAULT_CAPACITY = 6;
+export const DINING_CAPACITY_PRESETS = [4, 6, 8, 10, 12] as const;
+export const DINING_COST_MODE_LABELS: Record<DiningCostMode, string> = {
+  aa: 'AA 制',
+  host_treat: '房主请客',
+  tbd: '费用待定',
+};
+
+export function isDiningRoom(
+  room: Partial<Pick<MatchRoom, 'roomKind' | 'mode'>> | null | undefined,
+): boolean {
+  if (!room) return false;
+  return room.roomKind === 'dining' || room.mode === 'dining';
+}
+
+export function canCreateDiningRoom(
+  actor: Pick<PublicPlayer, 'role' | 'canCreateDining' | 'hiddenFromRoster'> | null | undefined,
+): boolean {
+  if (!actor) return false;
+  if (actor.role === 'super_admin') return true;
+  return Boolean(!actor.hiddenFromRoster && actor.canCreateDining);
+}
+
+export function isDiningHost(
+  actor: Pick<PublicPlayer, 'id'> | null | undefined,
+  room: Pick<MatchRoom, 'creatorId'> | null | undefined,
+): boolean {
+  return Boolean(actor && room && actor.id === room.creatorId);
+}
+
+export function getDiningMembers(room: Pick<MatchRoom, 'diningMembers'>): RoomSlotMember[] {
+  return Array.isArray(room.diningMembers) ? room.diningMembers : [];
+}
+
+export function getDiningCapacity(room: Pick<MatchRoom, 'diningCapacity'>): number {
+  const cap = Number(room.diningCapacity ?? DINING_DEFAULT_CAPACITY);
+  if (!Number.isFinite(cap)) return DINING_DEFAULT_CAPACITY;
+  return Math.max(DINING_MIN_CAPACITY, Math.min(DINING_MAX_CAPACITY, Math.floor(cap)));
+}
 
 export function normalizeAccount(account: string): string {
   return account.trim().toUpperCase();
@@ -718,6 +768,13 @@ export function updateRoomModeAndBench(
 }
 
 export function removeMemberFromRoom(room: MatchRoom, userId: string): MatchRoom {
+  if (isDiningRoom(room)) {
+    return {
+      ...room,
+      diningMembers: getDiningMembers(room).filter((m) => m.userId !== userId),
+      joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== userId),
+    };
+  }
   return {
     ...room,
     redTeam: room.redTeam.map((slot) => (slot?.userId === userId ? null : slot)),
@@ -736,6 +793,15 @@ export function leaveRoomWithHostTransfer(
   room: MatchRoom,
   userId: string,
 ): LeaveRoomTransferResult {
+  if (isDiningRoom(room)) {
+    // Dining rooms are strictly host-centralized: if the host is removed (e.g. account deleted), dissolve the dining room
+    if (room.creatorId === userId) {
+      return { room: null, dissolved: true };
+    }
+    const nextRoom = removeMemberFromRoom(room, userId);
+    return { room: nextRoom, dissolved: false };
+  }
+
   const nextRoom = removeMemberFromRoom(room, userId);
   const remaining: RoomSlotMember[] = [
     ...nextRoom.redTeam.filter((s): s is RoomSlotMember => s !== null),
@@ -773,6 +839,9 @@ export function leaveRoomWithHostTransfer(
 }
 
 export function getMemberRoomTeam(room: MatchRoom, userId: string): RoomTeamSlot | null {
+  if (isDiningRoom(room)) {
+    return getDiningMembers(room).some((m) => m.userId === userId) ? 'dining' : null;
+  }
   if (room.redTeam.some((s) => s?.userId === userId)) return 'red';
   if (room.blueTeam.some((s) => s?.userId === userId)) return 'blue';
   if (room.bench.some((b) => b.userId === userId)) return 'bench';
@@ -780,6 +849,9 @@ export function getMemberRoomTeam(room: MatchRoom, userId: string): RoomTeamSlot
 }
 
 export function getAvailableSlotsForTeam(room: MatchRoom, targetTeam: RoomTeamSlot): number {
+  if (isDiningRoom(room) || targetTeam === 'dining') {
+    return Math.max(0, getDiningCapacity(room) - getDiningMembers(room).length);
+  }
   if (targetTeam === 'red') return room.redTeam.filter((s) => s === null).length;
   if (targetTeam === 'blue') return room.blueTeam.filter((s) => s === null).length;
   return Math.max(0, room.benchLimit - room.bench.length);
@@ -922,9 +994,12 @@ export function getUpcomingMatchUrgency(msUntilStart: number): UpcomingUrgencyLe
 
 export function canManageRoom(
   actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
-  room: Pick<MatchRoom, 'creatorId'>,
+  room: Pick<MatchRoom, 'creatorId'> & Partial<Pick<MatchRoom, 'roomKind' | 'mode'>>,
 ): boolean {
   if (!actor) return false;
+  if (isDiningRoom(room)) {
+    return room.creatorId === actor.id;
+  }
   return room.creatorId === actor.id || isAdminRole(actor.role);
 }
 
@@ -932,7 +1007,16 @@ export function canKickRoomMember(
   actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
   room: Pick<
     MatchRoom,
-    'creatorId' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'bench'
+    | 'creatorId'
+    | 'status'
+    | 'scheduledAt'
+    | 'createdAt'
+    | 'redTeam'
+    | 'blueTeam'
+    | 'bench'
+    | 'roomKind'
+    | 'mode'
+    | 'diningMembers'
   >,
   targetUserId: string,
   now: Date = new Date(),
@@ -940,6 +1024,10 @@ export function canKickRoomMember(
   if (!actor || !targetUserId) return false;
   if (!canManageRoom(actor, room)) return false;
   if (actor.id === targetUserId) return false;
+  if (isDiningRoom(room)) {
+    if (room.status === 'ended') return false;
+    return getDiningMembers(room).some((m) => m.userId === targetUserId);
+  }
   if (isRoomStarted(room, now)) return false;
   return getMemberRoomTeam(room as MatchRoom, targetUserId) !== null;
 }
@@ -997,7 +1085,19 @@ export function isRoomStarted(
 }
 
 export function getRoomDisplayState(
-  room: Pick<MatchRoom, 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'teamSize'>,
+  room: Pick<
+    MatchRoom,
+    | 'status'
+    | 'scheduledAt'
+    | 'createdAt'
+    | 'redTeam'
+    | 'blueTeam'
+    | 'teamSize'
+    | 'roomKind'
+    | 'mode'
+    | 'diningCapacity'
+    | 'diningMembers'
+  >,
   now: Date = new Date(),
 ): RoomDisplayState {
   if (room.status === 'ended') {
@@ -1005,6 +1105,12 @@ export function getRoomDisplayState(
   }
   if (room.status === 'playing' || now.getTime() >= getRoomStartTimestampMs(room)) {
     return 'playing';
+  }
+  if (isDiningRoom(room)) {
+    if (getDiningMembers(room).length >= getDiningCapacity(room)) {
+      return 'full';
+    }
+    return 'waiting';
   }
   const redCount = room.redTeam.filter(Boolean).length;
   const blueCount = room.blueTeam.filter(Boolean).length;
@@ -1048,31 +1154,40 @@ export function getUpcomingSoonRooms(
   return list.sort((a, b) => a.startTimestampMs - b.startTimestampMs);
 }
 
-export function formatUpcomingCountdown(msUntilStart: number): string {
+export function formatUpcomingCountdown(msUntilStart: number, verb: string = '开打'): string {
   if (!Number.isFinite(msUntilStart) || msUntilStart <= 0) {
-    return '即将开打';
+    return `即将${verb}`;
   }
   const totalMins = Math.ceil(msUntilStart / 60_000);
   if (totalMins <= 1) {
-    return '1分钟内开打';
+    return `1分钟内${verb}`;
   }
   if (totalMins < 60) {
-    return `${totalMins}分钟后开打`;
+    return `${totalMins}分钟后${verb}`;
   }
   const hours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
   if (mins === 0) {
-    return `${hours}小时后开打`;
+    return `${hours}小时后${verb}`;
   }
-  return `${hours}小时${mins}分后开打`;
+  return `${hours}小时${mins}分后${verb}`;
+}
+
+export const DINING_EXPIRE_AFTER_MS = 60 * 60 * 1000;
+
+export function getRoomExpireAfterMs(
+  room: Partial<Pick<MatchRoom, 'roomKind' | 'mode'>>,
+): number {
+  return isDiningRoom(room) ? DINING_EXPIRE_AFTER_MS : ROOM_EXPIRE_AFTER_MS;
 }
 
 export function getRoomMinutesUntilExpiry(
-  room: Pick<MatchRoom, 'startedAt' | 'scheduledAt' | 'createdAt'>,
+  room: Pick<MatchRoom, 'startedAt' | 'scheduledAt' | 'createdAt'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'mode'>>,
   now: Date = new Date(),
 ): number | null {
   const startMs = getRoomEffectiveStartTimestampMs(room);
-  const expireAtMs = startMs + ROOM_EXPIRE_AFTER_MS;
+  const expireAtMs = startMs + getRoomExpireAfterMs(room);
   const remainingMs = expireAtMs - now.getTime();
   if (remainingMs <= 0 || remainingMs > ROOM_EXPIRY_WARNING_WINDOW_MS) {
     return null;
@@ -1081,12 +1196,13 @@ export function getRoomMinutesUntilExpiry(
 }
 
 export function isRoomExpired(
-  room: Pick<MatchRoom, 'status' | 'startedAt' | 'scheduledAt' | 'createdAt'>,
+  room: Pick<MatchRoom, 'status' | 'startedAt' | 'scheduledAt' | 'createdAt'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'mode'>>,
   now: Date = new Date(),
 ): boolean {
   if (room.status === 'ended') return true;
   const startMs = getRoomEffectiveStartTimestampMs(room);
-  return now.getTime() >= startMs + ROOM_EXPIRE_AFTER_MS;
+  return now.getTime() >= startMs + getRoomExpireAfterMs(room);
 }
 
 export function archiveExpiredRooms(
@@ -1098,14 +1214,17 @@ export function archiveExpiredRooms(
   for (const room of rooms) {
     if (isRoomExpired(room, now)) {
       const startMs = getRoomEffectiveStartTimestampMs(room);
+      const expireAfterMs = getRoomExpireAfterMs(room);
       const endedAt =
-        room.endedAt ?? new Date(Math.min(now.getTime(), startMs + ROOM_EXPIRE_AFTER_MS)).toISOString();
+        room.endedAt ?? new Date(Math.min(now.getTime(), startMs + expireAfterMs)).toISOString();
+      const { diningOpenInviteToken: _strippedOpenToken, ...cleanRoom } = room;
       archivedRooms.push({
-        ...room,
+        ...cleanRoom,
         status: 'ended',
         startedAt: room.startedAt ?? new Date(startMs).toISOString(),
         endedAt,
         invites: [],
+        joinRequests: [],
       });
     } else {
       activeRooms.push(room);
@@ -1222,11 +1341,77 @@ export function formatRoomScheduleLabel(iso?: string, now: Date = new Date()): s
   return `${mdStr} ${timeStr}`;
 }
 
+export function buildDiningInviteLink(baseUrl: string, token: string): string {
+  const cleanBase = baseUrl.split('?')[0].split('#')[0];
+  const search = new URLSearchParams();
+  search.set('diningInvite', token.trim());
+  return `${cleanBase}?${search.toString()}`;
+}
+
+export function parseDiningInviteSearch(search: string): string | null {
+  const query = new URLSearchParams(search);
+  const token = (query.get('diningInvite') ?? '').trim();
+  if (!token || !/^[A-Za-z0-9_-]{16,96}$/.test(token)) {
+    return null;
+  }
+  return token;
+}
+
 const INVITE_TEAM_LABEL: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  dining: '约饭席位',
 };
+
+export function formatDiningInviteShareText(
+  room: MatchRoom,
+  url: string,
+  options: {
+    inviteeNickname: string;
+    inviterNickname?: string;
+    now?: Date;
+  },
+): string {
+  const scheduleText = formatRoomScheduleLabel(room.scheduledAt, options.now);
+  const costLabel = DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'];
+  const joinedCount = getDiningMembers(room).length;
+  const capacity = getDiningCapacity(room);
+
+  return [
+    '🍽️【园区虎扑约饭专属邀请】',
+    `饭局：${room.title}`,
+    `时间：${scheduleText} 开饭`,
+    `餐厅：${room.courtNote || '待定餐厅'}`,
+    `方式：${costLabel} · 已入席 ${joinedCount}/${capacity} 人（房主：${room.creatorNickname}）`,
+    `专属受邀：@${options.inviteeNickname}（此链接仅限受邀本人验证入席，转发或修改无效）`,
+    `👉 点击专属链接直接入局：`,
+    url,
+  ].join('\n');
+}
+
+export function formatDiningOpenInviteShareText(
+  room: MatchRoom,
+  url: string,
+  options?: {
+    now?: Date;
+  },
+): string {
+  const scheduleText = formatRoomScheduleLabel(room.scheduledAt, options?.now);
+  const costLabel = DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'];
+  const joinedCount = getDiningMembers(room).length;
+  const capacity = getDiningCapacity(room);
+
+  return [
+    '🍽️【园区虎扑约饭邀请】',
+    `饭局：${room.title}`,
+    `时间：${scheduleText} 开饭`,
+    `餐厅：${room.courtNote || '待定餐厅'}`,
+    `方式：${costLabel} · 已入席 ${joinedCount}/${capacity} 人（房主：${room.creatorNickname}）`,
+    `👉 点击链接直接入局（所有人均可加入，满席即止）：`,
+    url,
+  ].join('\n');
+}
 
 export function formatRoomInviteShareText(
   room: MatchRoom,

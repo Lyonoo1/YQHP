@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Link2, Search, UserPlus, X } from 'lucide-react';
+import { Check, Link2, Lock, Search, UserPlus, UtensilsCrossed, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
+  buildDiningInviteLink,
   buildRoomInviteLink,
+  formatDiningInviteShareText,
+  formatDiningOpenInviteShareText,
   formatRoomInviteShareText,
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  isDiningHost,
+  isDiningRoom,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -31,6 +36,7 @@ const TEAM_LABELS: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  dining: '约饭席位',
 };
 
 export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
@@ -50,7 +56,11 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   useEffect(() => {
     if (room) {
-      setTargetTeam(initialTeam === 'bench' && room.benchLimit <= 0 ? 'red' : initialTeam);
+      if (isDiningRoom(room)) {
+        setTargetTeam('dining');
+      } else {
+        setTargetTeam(initialTeam === 'bench' && room.benchLimit <= 0 ? 'red' : initialTeam);
+      }
       setQuery('');
       setCopiedKey(null);
     }
@@ -92,20 +102,29 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   if (!room) return null;
 
+  const dining = isDiningRoom(room);
+  if (dining && !isDiningHost(currentUser, room)) {
+    return null;
+  }
+
+  const effectiveTeam: RoomTeamSlot = dining ? 'dining' : targetTeam;
   const teamOptions: RoomTeamSlot[] =
     room.benchLimit > 0 ? ['red', 'blue', 'bench'] : ['red', 'blue'];
 
-  const remainingSlots = getAvailableSlotsForTeam(room, targetTeam);
+  const remainingSlots = getAvailableSlotsForTeam(room, effectiveTeam);
   const invites = room.invites ?? [];
 
   const handleSendInvite = async (targetPlayer: PublicPlayer) => {
     const key = `${targetPlayer.id}:invite`;
     setBusyKey(key);
     try {
-      const next = await api.inviteToRoom(room.id, targetPlayer.id, targetTeam);
+      const next = await api.inviteToRoom(room.id, targetPlayer.id, effectiveTeam);
       onDataUpdate(next);
-      const teamLabel = TEAM_LABELS[targetTeam];
-      onToast(`已向 ${targetPlayer.nickname} 发送加入${teamLabel}邀请，等待对方确认`);
+      onToast(
+        dining
+          ? `已向 ${targetPlayer.nickname} 发送约饭专属邀请，对方确认后可直接入局`
+          : `已向 ${targetPlayer.nickname} 发送加入${TEAM_LABELS[effectiveTeam]}邀请，等待对方确认`,
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -114,21 +133,43 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   };
 
   const handleCopyTeamLink = async () => {
+    if (dining) return;
     const url = buildRoomInviteLink(getAppShareBaseUrl(), {
       roomId: room.id,
-      team: targetTeam,
+      team: effectiveTeam,
     });
     const shareText = formatRoomInviteShareText(room, url, {
-      team: targetTeam,
+      team: effectiveTeam,
       inviterNickname: currentUser?.nickname,
     });
     const ok = await copyTextToClipboard(shareText);
     markCopied('team');
     onToast(
       ok
-        ? `已复制${TEAM_LABELS[targetTeam]}邀请链接`
+        ? `已复制${TEAM_LABELS[effectiveTeam]}邀请链接`
         : '邀请链接已生成，请手动复制',
     );
+  };
+
+  const handleCopyDiningOpenLink = async () => {
+    if (!dining) return;
+    setBusyKey('dining-open-link');
+    try {
+      const { token } = await api.getDiningOpenInviteLink(room.id);
+      const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
+      const shareText = formatDiningOpenInviteShareText(room, url);
+      const ok = await copyTextToClipboard(shareText);
+      markCopied('dining-open');
+      onToast(
+        ok
+          ? '已复制约饭公开邀请链接（所有人点击均可直接加入）'
+          : '约饭公开邀请链接已生成，请手动复制',
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '生成约饭链接失败');
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleCopyPlayerInviteLink = async (targetPlayer: PublicPlayer) => {
@@ -136,28 +177,51 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     setBusyKey(key);
     try {
       const existing = invites.find(
-        (inv) => inv.inviteeId === targetPlayer.id && inv.targetTeam === targetTeam,
+        (inv) => inv.inviteeId === targetPlayer.id && inv.targetTeam === effectiveTeam,
       );
       let inviteId = existing?.id;
 
       if (!inviteId) {
-        const next = await api.inviteToRoom(room.id, targetPlayer.id, targetTeam);
+        const next = await api.inviteToRoom(room.id, targetPlayer.id, effectiveTeam);
         onDataUpdate(next);
-        const updatedRoom = next.rooms.find((r) => r.id === room.id);
-        const createdInvite = updatedRoom?.invites?.find(
-          (inv) => inv.inviteeId === targetPlayer.id && inv.targetTeam === targetTeam,
+        inviteId = next.inviteId;
+        if (!inviteId) {
+          const updatedRoom = next.rooms.find((r) => r.id === room.id);
+          const createdInvite = updatedRoom?.invites?.find(
+            (inv) => inv.inviteeId === targetPlayer.id && inv.targetTeam === effectiveTeam,
+          );
+          inviteId = createdInvite?.id;
+        }
+      }
+
+      if (dining) {
+        if (!inviteId) {
+          throw new Error('生成专属邀请记录失败，请重试');
+        }
+        const { token } = await api.getDiningInviteLinkToken(room.id, inviteId);
+        const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
+        const shareText = formatDiningInviteShareText(room, url, {
+          inviteeNickname: targetPlayer.nickname,
+          inviterNickname: currentUser?.nickname,
+        });
+        const ok = await copyTextToClipboard(shareText);
+        markCopied(targetPlayer.id);
+        onToast(
+          ok
+            ? `已复制给 ${targetPlayer.nickname} 的本人专属防篡改链接`
+            : `已为 ${targetPlayer.nickname} 生成专属邀请`,
         );
-        inviteId = createdInvite?.id;
+        return;
       }
 
       const url = buildRoomInviteLink(getAppShareBaseUrl(), {
         roomId: room.id,
-        team: targetTeam,
+        team: effectiveTeam,
         inviteId,
         inviteeAccount: targetPlayer.account,
       });
       const shareText = formatRoomInviteShareText(room, url, {
-        team: targetTeam,
+        team: effectiveTeam,
         inviteeNickname: targetPlayer.nickname,
         inviterNickname: currentUser?.nickname,
       });
@@ -178,189 +242,258 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   return (
     <BottomSheetModal
-      ariaLabel={`邀请球手加入 ${room.title}`}
+      ariaLabel={dining ? `邀请好友加入约饭 ${room.title}` : `邀请球手加入 ${room.title}`}
       onClose={onClose}
       panelClassName="w-full max-w-[460px] h-[78dvh] max-h-[620px] bg-white rounded-t-3xl sm:rounded-2xl px-4 sm:px-5 pt-2 pb-6 shadow-2xl flex flex-col"
     >
-        <div
-          data-sheet-drag-zone="true"
-          className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
-        >
-          <div className="min-w-0">
-            <h2 className="text-lg font-bold text-[#141518] truncate">邀请球手加入</h2>
-            <p className="text-xs text-[#6B7280] truncate mt-0.5">{room.title}</p>
+      <div
+        data-sheet-drag-zone="true"
+        className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+      >
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            {dining && (
+              <UtensilsCrossed className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+            )}
+            <h2 className="text-lg font-bold text-[#141518] truncate">
+              {dining ? '邀请好友入局' : '邀请球手加入'}
+            </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭邀请弹窗"
-            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518] rounded-full shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <p className="text-xs text-[#6B7280] truncate mt-0.5">
+            {dining ? `${room.title} · 剩余 ${remainingSlots} 席` : room.title}
+          </p>
         </div>
-
-        {/* Target Team Selector */}
-        <div
-          className={`grid gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-2.5 shrink-0 ${
-            teamOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
-          }`}
-          role="tablist"
-          aria-label="选择邀请加入的队伍"
-        >
-          {teamOptions.map((team) => {
-            const active = targetTeam === team;
-            const free = getAvailableSlotsForTeam(room, team);
-            const activeColor =
-              team === 'red'
-                ? 'text-[#B91C1C]'
-                : team === 'blue'
-                  ? 'text-[#1D4ED8]'
-                  : 'text-[#141518]';
-            return (
-              <button
-                key={team}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTargetTeam(team)}
-                className={`min-h-[40px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  active ? `bg-white ${activeColor} shadow-xs` : 'text-[#6B7280]'
-                }`}
-              >
-                {TEAM_LABELS[team]}（余{free}）
-              </button>
-            );
-          })}
-        </div>
-
-        {/* General Shareable Invite Link Button */}
         <button
           type="button"
-          disabled={remainingSlots <= 0}
-          onClick={handleCopyTeamLink}
-          className="w-full min-h-[42px] px-3 mb-2.5 rounded-xl border border-[#C60100]/30 bg-[#FEF2F2]/60 hover:bg-[#FEF2F2] text-[#C60100] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 shrink-0 transition-colors"
+          onClick={onClose}
+          aria-label="关闭邀请弹窗"
+          className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518] rounded-full shrink-0"
         >
-          {copiedKey === 'team' ? (
-            <>
-              <Check className="w-4 h-4 shrink-0" />
-              <span>已复制邀请链接</span>
-            </>
-          ) : (
-            <>
-              <Link2 className="w-4 h-4 shrink-0" />
-              <span>复制{TEAM_LABELS[targetTeam]}邀请链接</span>
-            </>
-          )}
+          <X className="w-5 h-5" />
         </button>
+      </div>
 
-        {/* Search Input */}
-        <div className="relative mb-2.5 shrink-0">
-          <Search
-            className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <label htmlFor="invite-player-search" className="sr-only">
-            搜索要邀请的球手
-          </label>
-          <input
-            id="invite-player-search"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索球手昵称或球号"
-            className="w-full h-10 pl-9 pr-3 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-          />
+      {dining ? (
+        <div className="space-y-2 mb-2.5 shrink-0">
+          <button
+            type="button"
+            data-testid="copy-dining-open-link"
+            disabled={remainingSlots <= 0 || busyKey !== null}
+            onClick={() => void handleCopyDiningOpenLink()}
+            className="w-full min-h-[42px] px-3 rounded-xl border border-[#C60100]/35 bg-[#FEF2F2]/75 hover:bg-[#FEF2F2] text-[#C60100] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 transition-colors"
+          >
+            {copiedKey === 'dining-open' ? (
+              <>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>已复制所有人可加入链接</span>
+              </>
+            ) : (
+              <>
+                <Link2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {busyKey === 'dining-open-link'
+                    ? '生成链接中...'
+                    : '复制约饭邀请链接（所有人均可加入）'}
+                </span>
+              </>
+            )}
+          </button>
+          <div className="rounded-xl border border-[#F3E2DF] bg-[#FFFBF9] px-3 py-2 flex items-start gap-2">
+            <Lock className="w-3.5 h-3.5 text-[#C60100] shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-[11px] text-[#6B7280] leading-relaxed">
+              可直接复制上方公开链接发群邀请，也可在下方为指定好友发送或复制<span className="font-semibold text-[#141518]">一对一防篡改专属链接</span>（仅受邀本人可入局）。
+            </p>
+          </div>
         </div>
-
-        {remainingSlots <= 0 && (
-          <p className="text-xs text-[#B91C1C] mb-2 px-1 shrink-0">
-            {TEAM_LABELS[targetTeam]}当前已满员，可切换上方队伍继续邀请
-          </p>
-        )}
-
-        {/* Registered Players List */}
-        <div
-          className="flex-1 overflow-y-auto divide-y divide-[#F0F2F5] min-h-[210px] pr-0.5"
-          aria-label="可邀请的球手名单"
-        >
-          {filteredPlayers.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[#9CA3AF]">
-              没有找到匹配的球手
-            </div>
-          ) : (
-            filteredPlayers.map((player) => {
-              const currentTeam = getMemberRoomTeam(room, player.id);
-              const existingInvite = invites.find((inv) => inv.inviteeId === player.id);
-              const alreadyInTarget = currentTeam === targetTeam;
-              const alreadyInvitedToTarget = existingInvite?.targetTeam === targetTeam;
-              const disabledAll = remainingSlots <= 0 || alreadyInTarget || busyKey !== null;
-              const isLinkCopied = copiedKey === player.id;
-
-              const statusText = currentTeam
-                ? `当前在${TEAM_LABELS[currentTeam]}`
-                : existingInvite
-                  ? `已邀进${TEAM_LABELS[existingInvite.targetTeam]}（待确认）`
-                  : player.account;
-
+      ) : (
+        <>
+          {/* Target Team Selector */}
+          <div
+            className={`grid gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-2.5 shrink-0 ${
+              teamOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+            role="tablist"
+            aria-label="选择邀请加入的队伍"
+          >
+            {teamOptions.map((team) => {
+              const active = effectiveTeam === team;
+              const free = getAvailableSlotsForTeam(room, team);
+              const activeColor =
+                team === 'red'
+                  ? 'text-[#B91C1C]'
+                  : team === 'blue'
+                    ? 'text-[#1D4ED8]'
+                    : 'text-[#141518]';
               return (
-                <div
-                  key={player.id}
-                  className="py-2.5 flex items-center justify-between gap-2"
+                <button
+                  key={team}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTargetTeam(team)}
+                  className={`min-h-[40px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    active ? `bg-white ${activeColor} shadow-xs` : 'text-[#6B7280]'
+                  }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <PlayerAvatar
-                      nickname={player.nickname}
-                      jerseyNumber={player.jerseyNumber}
-                      avatarBg={player.avatarBg}
-                      size="sm"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-[#141518] truncate">
-                        {player.nickname}
-                      </p>
-                      <p className="text-[11px] text-[#6B7280] truncate">{statusText}</p>
-                    </div>
-                  </div>
-
-                  {alreadyInTarget ? (
-                    <span className="text-xs font-medium text-[#9CA3AF] px-2 shrink-0">
-                      已在{TEAM_LABELS[targetTeam]}
-                    </span>
-                  ) : (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={disabledAll || alreadyInvitedToTarget}
-                        onClick={() => handleSendInvite(player)}
-                        aria-label={`邀请 ${player.nickname} 加入${TEAM_LABELS[targetTeam]}`}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>{alreadyInvitedToTarget ? '已邀请' : '发邀请'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={disabledAll}
-                        onClick={() => handleCopyPlayerInviteLink(player)}
-                        aria-label={`复制给 ${player.nickname} 的专属邀请链接`}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 bg-[#FEF2F2]/50 hover:bg-[#FEF2F2] text-[#C60100] text-xs font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
-                      >
-                        {isLinkCopied ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Link2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>{isLinkCopied ? '已复制' : '复制链接'}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                  {TEAM_LABELS[team]}（余{free}）
+                </button>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+
+          {/* General Shareable Invite Link Button (Basketball Only) */}
+          <button
+            type="button"
+            disabled={remainingSlots <= 0}
+            onClick={handleCopyTeamLink}
+            className="w-full min-h-[42px] px-3 mb-2.5 rounded-xl border border-[#C60100]/30 bg-[#FEF2F2]/60 hover:bg-[#FEF2F2] text-[#C60100] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 shrink-0 transition-colors"
+          >
+            {copiedKey === 'team' ? (
+              <>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>已复制邀请链接</span>
+              </>
+            ) : (
+              <>
+                <Link2 className="w-4 h-4 shrink-0" />
+                <span>复制{TEAM_LABELS[effectiveTeam]}邀请链接</span>
+              </>
+            )}
+          </button>
+        </>
+      )}
+
+      {/* Search Input */}
+      <div className="relative mb-2.5 shrink-0">
+        <Search
+          className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+          aria-hidden="true"
+        />
+        <label htmlFor="invite-player-search" className="sr-only">
+          {dining ? '搜索要邀请的好友' : '搜索要邀请的球手'}
+        </label>
+        <input
+          id="invite-player-search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={dining ? '搜索好友昵称或球号' : '搜索球手昵称或球号'}
+          className={`w-full h-10 pl-9 pr-3 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:bg-white ${
+            dining ? 'focus:border-[#D97706]' : 'focus:border-[#C60100]'
+          }`}
+        />
+      </div>
+
+      {remainingSlots <= 0 && (
+        <p className="text-xs text-[#B91C1C] mb-2 px-1 shrink-0">
+          {dining
+            ? '当前约饭局席位已满，请先在编辑中上调人数上限'
+            : `${TEAM_LABELS[effectiveTeam]}当前已满员，可切换上方队伍继续邀请`}
+        </p>
+      )}
+
+      {/* Registered Players List */}
+      <div
+        className="flex-1 overflow-y-auto divide-y divide-[#F0F2F5] min-h-[210px] pr-0.5"
+        aria-label={dining ? '可邀请的好友名单' : '可邀请的球手名单'}
+      >
+        {filteredPlayers.length === 0 ? (
+          <div className="py-10 text-center text-xs text-[#9CA3AF]">
+            {dining ? '没有找到匹配的好友' : '没有找到匹配的球手'}
+          </div>
+        ) : (
+          filteredPlayers.map((player) => {
+            const currentTeam = getMemberRoomTeam(room, player.id);
+            const existingInvite = invites.find((inv) => inv.inviteeId === player.id);
+            const alreadyInTarget = currentTeam === effectiveTeam;
+            const alreadyInvitedToTarget = existingInvite?.targetTeam === effectiveTeam;
+            const disabledAll = remainingSlots <= 0 || alreadyInTarget || busyKey !== null;
+            const isLinkCopied = copiedKey === player.id;
+
+            const statusText = currentTeam
+              ? dining
+                ? '已入局'
+                : `当前在${TEAM_LABELS[currentTeam]}`
+              : existingInvite
+                ? dining
+                  ? '已发专属邀请（待确认）'
+                  : `已邀进${TEAM_LABELS[existingInvite.targetTeam]}（待确认）`
+                : player.account;
+
+            return (
+              <div key={player.id} className="py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <PlayerAvatar
+                    nickname={player.nickname}
+                    jerseyNumber={player.jerseyNumber}
+                    avatarBg={player.avatarBg}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#141518] truncate">
+                      {player.nickname}
+                    </p>
+                    <p className="text-[11px] text-[#6B7280] truncate">{statusText}</p>
+                  </div>
+                </div>
+
+                {alreadyInTarget ? (
+                  <span className="text-xs font-medium text-[#9CA3AF] px-2 shrink-0">
+                    {dining ? '已入局' : `已在${TEAM_LABELS[effectiveTeam]}`}
+                  </span>
+                ) : (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={disabledAll || alreadyInvitedToTarget}
+                      onClick={() => handleSendInvite(player)}
+                      aria-label={
+                        dining
+                          ? `邀请 ${player.nickname} 加入约饭`
+                          : `邀请 ${player.nickname} 加入${TEAM_LABELS[effectiveTeam]}`
+                      }
+                      className={`min-h-[36px] px-2.5 rounded-lg text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap ${
+                        dining
+                          ? 'bg-[#D97706] hover:bg-[#B45309]'
+                          : 'bg-[#C60100] hover:bg-[#A00100]'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>{alreadyInvitedToTarget ? '已邀请' : '发邀请'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={disabledAll}
+                      onClick={() => handleCopyPlayerInviteLink(player)}
+                      aria-label={
+                        dining
+                          ? `复制给 ${player.nickname} 的本人专属防篡改链接`
+                          : `复制给 ${player.nickname} 的专属邀请链接`
+                      }
+                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap ${
+                        dining
+                          ? 'border-[#F59E0B]/50 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309]'
+                          : 'border-[#C60100]/35 bg-[#FEF2F2]/50 hover:bg-[#FEF2F2] text-[#C60100]'
+                      }`}
+                    >
+                      {isLinkCopied ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isLinkCopied ? '已复制' : dining ? '专属链接' : '复制链接'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
     </BottomSheetModal>
   );
 };
+

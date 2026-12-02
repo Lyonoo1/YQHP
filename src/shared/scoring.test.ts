@@ -1056,6 +1056,27 @@ test('archiveExpiredRooms archives rooms 2 hours past startedAt and canManageRoo
   assert.equal(atEnd.archivedRooms.length, 1);
   assert.equal(atEnd.archivedRooms[0].status, 'ended');
   assert.equal(atEnd.archivedRooms[0].endedAt, '2026-11-30T12:00:00.000Z');
+
+  // Dining room expires 1 hour past startedAt and strips diningOpenInviteToken
+  const diningRoom: MatchRoom = {
+    ...startedRoom,
+    id: 'r_dining_arch',
+    roomKind: 'dining',
+    mode: 'dining',
+    diningCapacity: 6,
+    diningCostMode: 'aa',
+    diningOpenInviteToken: 'secret-open-token-should-strip',
+    diningMembers: [],
+  };
+  const diningBefore = archiveExpiredRooms([diningRoom], new Date('2026-11-30T10:59:00.000Z'));
+  assert.equal(diningBefore.activeRooms.length, 1);
+  assert.equal(diningBefore.archivedRooms.length, 0);
+
+  const diningAtEnd = archiveExpiredRooms([diningRoom], new Date('2026-11-30T11:00:00.000Z'));
+  assert.equal(diningAtEnd.activeRooms.length, 0);
+  assert.equal(diningAtEnd.archivedRooms.length, 1);
+  assert.equal(diningAtEnd.archivedRooms[0].status, 'ended');
+  assert.equal(diningAtEnd.archivedRooms[0].diningOpenInviteToken, undefined);
 });
 
 test('getRatingDateKey and computePlayerSummary scope myStars to today while accumulating multi-day weekly ratings', async () => {

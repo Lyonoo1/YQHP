@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
+  ArrowUpRight,
   Brain,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Maximize2,
   Minimize2,
   RefreshCw,
-  Send,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -22,122 +23,32 @@ import {
 import { copyTextToClipboard } from '../lib/clipboard';
 import { countCodePoints, sliceByCodePoints, stepSmoothDrain } from '../lib/smoothStream';
 import {
-  AI_PROMPT_GROUPS,
-  parseStructuredText,
+  buildFollowUpSuggestions,
+  buildOpeningSuggestions,
   type AiPromptSuggestion,
-  type TextRun,
 } from '../shared/aiPrompts';
-import type { AiPublicStatus, PublicPlayer } from '../shared/types';
+import type { AiPublicStatus, MatchRoom, PlayerSummary, PublicPlayer } from '../shared/types';
+import { AiMarkdownMessage } from './AiMarkdownMessage';
 import { BottomSheetModal } from './BottomSheetModal';
 
 interface AiChatSheetProps {
   open: boolean;
   currentUser: PublicPlayer;
+  players: PlayerSummary[];
+  rooms: MatchRoom[];
   aiStatus: AiPublicStatus;
-  onlineCount: number;
-  activeRoomsCount: number;
   enableThinking: boolean;
   onToggleThinking: (next: boolean) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
 
-const StreamingCaret: React.FC = () => (
-  <span
-    aria-hidden="true"
-    className="inline-block w-[2px] h-[1.05em] bg-[#C60100]/75 align-text-bottom ml-0.5 rounded-full animate-pulse"
-  />
-);
-
-const StructuredMessageBody: React.FC<{ content: string; isStreaming?: boolean }> = ({
-  content,
-  isStreaming = false,
-}) => {
-  const blocks = useMemo(() => parseStructuredText(content), [content]);
-
-  const renderRuns = (runs: TextRun[]) =>
-    runs.map((run, idx) => {
-      if (run.bold) {
-        return (
-          <strong key={idx} className="font-semibold text-[#141518]">
-            {run.text}
-          </strong>
-        );
-      }
-      if (run.code) {
-        return (
-          <code
-            key={idx}
-            className="px-1 py-0.5 rounded bg-[#F0F2F5] text-[#141518] font-mono text-[12px]"
-          >
-            {run.text}
-          </code>
-        );
-      }
-      return <React.Fragment key={idx}>{run.text}</React.Fragment>;
-    });
-
-  return (
-    <div
-      data-sheet-no-drag="true"
-      className="space-y-1.5 text-[14px] leading-[1.65] text-[#1F2937] break-words select-text cursor-text"
-    >
-      {blocks.map((block, idx) => {
-        const showCaret = isStreaming && idx === blocks.length - 1;
-        if (block.type === 'heading') {
-          return (
-            <p key={idx} className="font-bold text-[#141518] pt-1 text-[14px]">
-              {renderRuns(block.runs)}
-              {showCaret && <StreamingCaret />}
-            </p>
-          );
-        }
-        if (block.type === 'bullet') {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-0.5">
-              <span
-                className="text-[#C60100] font-bold leading-[1.65] shrink-0 select-none"
-                aria-hidden="true"
-              >
-                ·
-              </span>
-              <span className="flex-1 min-w-0">
-                {renderRuns(block.runs)}
-                {showCaret && <StreamingCaret />}
-              </span>
-            </div>
-          );
-        }
-        if (block.type === 'ordered') {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-0.5">
-              <span className="text-[#6B7280] font-semibold tabular-nums leading-[1.65] shrink-0">
-                {block.index}.
-              </span>
-              <span className="flex-1 min-w-0">
-                {renderRuns(block.runs)}
-                {showCaret && <StreamingCaret />}
-              </span>
-            </div>
-          );
-        }
-        return (
-          <p key={idx}>
-            {renderRuns(block.runs)}
-            {showCaret && <StreamingCaret />}
-          </p>
-        );
-      })}
-    </div>
-  );
-};
-
 export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   open,
   currentUser,
+  players,
+  rooms,
   aiStatus,
-  onlineCount,
-  activeRoomsCount,
   enableThinking,
   onToggleThinking,
   onClose,
@@ -152,9 +63,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
+  const [followUpBatchIndex, setFollowUpBatchIndex] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const prevUserIdRef = useRef<string>(currentUser.id);
   const thinkingStartRef = useRef<number>(0);
@@ -217,6 +131,19 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     isNearBottomRef.current = distanceToBottom < 84;
   }, []);
 
+  // Auto-resize composer textarea cleanly up to 112px
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 112)}px`;
+  }, [input]);
+
+  // Reset follow-up shuffle batch when conversation advances
+  useEffect(() => {
+    setFollowUpBatchIndex(0);
+  }, [messages.length]);
+
   const scheduleSmoothDrain = useCallback(() => {
     const state = smoothStateRef.current;
     if (state.rafId !== null || !state.assistantId) return;
@@ -234,7 +161,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
 
       if (state.pendingThinking.length > 0) {
         if (state.pendingContent.length > 0) {
-          // Content has started arriving; flush remaining thinking cleanly so answer flows immediately
           thinkingDelta = state.pendingThinking;
           state.pendingThinking = '';
           state.thinkingCarry = 0;
@@ -314,7 +240,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       if (state.pendingThinking.length > 0 || state.pendingContent.length > 0) {
         state.rafId = window.requestAnimationFrame(tick);
       } else {
-        // Pause rAF while waiting for next network packet; reset frame clock for next wake
         state.lastFrameTime = 0;
       }
     };
@@ -332,6 +257,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       prevUserIdRef.current = currentUser.id;
       setMessages(loadAiChatHistory(currentUser.id));
       setExpandedThinkingIds({});
+      setOpeningBatchIndex(0);
+      setFollowUpBatchIndex(0);
     }
   }, [cancelSmoothDrain, currentUser.id]);
 
@@ -396,7 +323,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   }, [cancelSmoothDrain]);
 
   const sendPrompt = useCallback(
-    async (rawText: string, presetTag?: string) => {
+    async (rawText: string, presetTag?: string, overrideHistory?: AiLocalChatMessage[]) => {
       const text = rawText.trim();
       if (!text || streamingId) return;
       if (aiStatus.userDisabled) {
@@ -407,6 +334,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         onToast('系统超管尚未配置 AI 模型密钥，暂无法发起对话');
         return;
       }
+
+      const baseHistory = overrideHistory ?? messages;
 
       const userMsg: AiLocalChatMessage = {
         id: `u_${Date.now().toString(36)}`,
@@ -429,7 +358,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       };
 
       const historyPayload = [
-        ...messages
+        ...baseHistory
           .filter((m) => m.status !== 'error' && m.content.trim().length > 0)
           .slice(-12)
           .map((m) => ({ role: m.role, content: m.content })),
@@ -452,7 +381,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       };
 
       setInput('');
-      setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+      setMessages([...baseHistory, userMsg, assistantPlaceholder]);
       setStreamingId(assistantId);
       if (enableThinking) {
         setExpandedThinkingIds((prev) => ({ ...prev, [assistantId]: true }));
@@ -539,18 +468,26 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     void sendPrompt(item.prompt, item.tag);
   };
 
-  const handleRetry = (failedAssistantId: string) => {
-    const idx = messages.findIndex((m) => m.id === failedAssistantId);
-    if (idx <= 0) return;
-    const prevUser = messages[idx - 1];
-    if (!prevUser || prevUser.role !== 'user') return;
-    const nextHistory = messages.slice(0, idx - 1);
-    setMessages(nextHistory);
-    // Defer to allow state update before re-sending
-    window.setTimeout(() => {
-      void sendPrompt(prevUser.content, prevUser.presetTag);
-    }, 0);
-  };
+  /**
+   * Regenerates any completed, aborted, or failed assistant reply cleanly
+   * by re-sending its preceding user message with exact prior history.
+   */
+  const handleRegenerate = useCallback(
+    (targetAssistantId: string) => {
+      if (streamingId) return;
+      const idx = messages.findIndex((m) => m.id === targetAssistantId);
+      if (idx <= 0) return;
+      let userIdx = idx - 1;
+      while (userIdx >= 0 && messages[userIdx]?.role !== 'user') {
+        userIdx -= 1;
+      }
+      const prevUser = userIdx >= 0 ? messages[userIdx] : null;
+      if (!prevUser) return;
+      const priorHistory = messages.slice(0, userIdx);
+      void sendPrompt(prevUser.content, prevUser.presetTag, priorHistory);
+    },
+    [messages, sendPrompt, streamingId],
+  );
 
   const handleCopy = async (id: string, text: string, toastMessage = '已复制回复内容') => {
     const ok = await copyTextToClipboard(text);
@@ -567,6 +504,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     if (streamingId) stopGeneration();
     setMessages([]);
     setExpandedThinkingIds({});
+    setOpeningBatchIndex(0);
+    setFollowUpBatchIndex(0);
     saveAiChatHistory(currentUser.id, []);
     onToast('已开启新对话');
   };
@@ -581,6 +520,51 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     [scrollToBottom],
   );
 
+  // Instant data-aware "猜你想问" suggestions
+  const suggestionCtx = useMemo(
+    () => ({ players, rooms, currentUser }),
+    [players, rooms, currentUser],
+  );
+
+  const openingSuggestions = useMemo(
+    () => buildOpeningSuggestions(suggestionCtx, openingBatchIndex, 4),
+    [suggestionCtx, openingBatchIndex],
+  );
+
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const canShowFollowUps = Boolean(
+    !streamingId &&
+      !aiStatus.userDisabled &&
+      aiStatus.configured &&
+      lastMessage &&
+      lastMessage.role === 'assistant' &&
+      lastMessage.status === 'done' &&
+      lastMessage.content.trim().length > 0,
+  );
+
+  const followUpSuggestions = useMemo(() => {
+    if (!canShowFollowUps || !lastMessage) return [];
+    let lastUserText = '';
+    for (let i = messages.length - 2; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') {
+        lastUserText = messages[i].content;
+        break;
+      }
+    }
+    const askedPrompts = messages.filter((m) => m.role === 'user').map((m) => m.content);
+    return buildFollowUpSuggestions({
+      lastUserText,
+      lastAssistantText: lastMessage.content,
+      presetTag: lastMessage.presetTag,
+      askedPrompts,
+      ctx: suggestionCtx,
+      batchIndex: followUpBatchIndex,
+      count: 3,
+    });
+  }, [canShowFollowUps, followUpBatchIndex, lastMessage, messages, suggestionCtx]);
+
+  const promptButtonsDisabled = Boolean(streamingId) || aiStatus.userDisabled || !aiStatus.configured;
+
   if (!open) return null;
 
   return (
@@ -593,28 +577,31 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       onKeyboardChange={handleKeyboardChange}
       panelClassName={
         isFullscreen
-          ? `w-screen h-full max-w-none max-h-none bg-white rounded-none ${isKeyboardOpen ? '' : 'pt-safe pb-safe'} shadow-none flex flex-col overflow-hidden`
+          ? `relative w-screen h-full max-w-none max-h-none bg-white rounded-none ${isKeyboardOpen ? '' : 'pt-safe pb-safe'} shadow-none flex flex-col overflow-hidden`
           : isKeyboardOpen
-            ? 'w-full max-w-[480px] h-full max-h-full bg-white rounded-t-2xl sm:rounded-2xl pt-2 shadow-2xl flex flex-col overflow-hidden'
-            : 'w-full max-w-[480px] h-[85%] max-h-[720px] bg-white rounded-t-3xl sm:rounded-2xl pt-2 pb-safe shadow-2xl flex flex-col overflow-hidden'
+            ? 'relative w-full max-w-[480px] h-full max-h-full bg-white rounded-t-2xl sm:rounded-2xl pt-2 shadow-2xl flex flex-col overflow-hidden'
+            : 'relative w-full max-w-[480px] h-[86%] max-h-[760px] bg-white rounded-t-[28px] sm:rounded-3xl pt-2 pb-safe shadow-2xl flex flex-col overflow-hidden'
       }
     >
-      {/* Header */}
+      {/* Fixed Opaque Gradient Backdrop Layer (guarantees clean compositing while bubbles scroll) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 ai-sheet-aurora"
+      />
+
+      {/* Seamless Transparent Header Flowing Directly on Top Crimson Mist */}
       <div
         data-sheet-drag-zone={isFullscreen || isKeyboardOpen ? undefined : 'true'}
         data-fullscreen={String(isFullscreen)}
-        className={`px-4 ${isFullscreen ? 'pt-3' : isKeyboardOpen ? 'pt-1' : ''} pb-3 border-b border-[#E6E8EC] bg-white flex items-center justify-between gap-2 shrink-0`}
+        className={`relative z-10 px-4 ${isFullscreen ? 'pt-3' : isKeyboardOpen ? 'pt-1' : 'pt-0.5'} pb-2.5 bg-transparent flex items-center justify-between gap-2 shrink-0`}
       >
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-[15px] font-bold text-[#141518] truncate">园区 AI 球探</h2>
-            <span className="text-[11px] text-[#6B7280] tabular-nums truncate">
-              {aiStatus.model}
-            </span>
-          </div>
-          <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums truncate">
-            实时同步园区数据 · {onlineCount}人在线 · {activeRoomsCount}个活跃球房
-          </p>
+        <div className="min-w-0 flex-1 flex items-baseline gap-1.5">
+          <h2 className="text-[16px] font-bold tracking-tight text-[#141518] whitespace-nowrap shrink-0">
+            园区 AI 球探
+          </h2>
+          <span className="text-[11px] font-medium text-[#8C939F] tabular-nums truncate min-w-0">
+            {aiStatus.model}
+          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -623,10 +610,10 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             onClick={() => onToggleThinking(!enableThinking)}
             aria-pressed={enableThinking}
             aria-label={enableThinking ? '关闭深度思考模式' : '开启深度思考模式'}
-            className={`h-8 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap ${
+            className={`h-8 px-2 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap active:scale-95 ${
               enableThinking
-                ? 'bg-[#FEF2F2] text-[#C60100] border border-[#FECACA]'
-                : 'bg-[#F4F5F7] text-[#6B7280] border border-[#E6E8EC]'
+                ? 'bg-[#C60100]/10 text-[#C60100] ring-1 ring-[#C60100]/20'
+                : 'bg-white/80 hover:bg-white text-[#52525B] ring-1 ring-black/[0.06]'
             }`}
           >
             <Brain className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -639,10 +626,10 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             aria-pressed={isFullscreen}
             aria-label={isFullscreen ? '退出全屏' : '全屏展开对话'}
             title={isFullscreen ? '还原弹窗大小' : '放大全屏'}
-            className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 ${
               isFullscreen
-                ? 'border-[#FECACA] bg-[#FEF2F2] text-[#C60100]'
-                : 'border-[#E6E8EC] bg-white text-[#6B7280] hover:text-[#141518]'
+                ? 'bg-[#C60100]/10 text-[#C60100] ring-1 ring-[#C60100]/20'
+                : 'bg-white/80 hover:bg-white text-[#52525B] hover:text-[#141518] ring-1 ring-black/[0.06]'
             }`}
           >
             {isFullscreen ? (
@@ -658,7 +645,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               onClick={handleClear}
               aria-label="清空对话开启新会话"
               title="开启新对话"
-              className="w-8 h-8 rounded-lg border border-[#E6E8EC] bg-white text-[#6B7280] hover:text-[#141518] flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-full bg-white/80 hover:bg-white text-[#52525B] hover:text-[#141518] ring-1 ring-black/[0.06] flex items-center justify-center shrink-0 transition-all active:scale-95"
             >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -668,7 +655,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label="关闭 AI 对话弹窗"
-            className="w-8 h-8 rounded-lg border border-[#E6E8EC] bg-white text-[#6B7280] hover:text-[#141518] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-white/80 hover:bg-white text-[#52525B] hover:text-[#141518] ring-1 ring-black/[0.06] flex items-center justify-center shrink-0 transition-all active:scale-95"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -679,204 +666,284 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleChatScroll}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer bg-[#F4F5F7] px-3.5 py-3.5"
+        className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll bg-transparent px-4 py-3"
       >
-        <div className={`space-y-3 ${isFullscreen ? 'w-full max-w-[820px] mx-auto' : ''}`}>
-        {messages.length === 0 ? (
-          <div className="space-y-3.5">
-            <div className="bg-white rounded-2xl border border-[#E6E8EC] p-3.5">
-              <p className="text-sm font-bold text-[#141518]">
-                你好，{currentUser.nickname}
-              </p>
-              <p className="text-xs text-[#6B7280] mt-1 leading-relaxed">
-                已接入园区实时评分榜、热度榜、约球房与你的个人战绩。直接点选下方常见提示词，或输入任意篮球问题开聊。
-              </p>
-            </div>
+        <div className={`${isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}`}>
+          {messages.length === 0 ? (
+            <div className="pt-4 pb-2 space-y-5">
+              {/* Crisp Editorial Greeting */}
+              <div className="px-1">
+                <p className="text-[22px] font-bold tracking-tight text-[#141518] leading-snug">
+                  你好，{currentUser.nickname}
+                </p>
+                <p className="text-[13.5px] text-[#6B7280] mt-1.5 leading-relaxed">
+                  已实时接入园区评分榜、约球房与你的球场战绩。点选下方问题，或直接问我任何篮球话题。
+                </p>
+              </div>
 
-            {AI_PROMPT_GROUPS.map((group) => (
-              <section key={group.category} className="space-y-1.5">
-                <h3 className="text-[11px] font-semibold text-[#6B7280] px-1">
-                  {group.category}
-                </h3>
-                <div className="space-y-1.5">
-                  {group.items.map((item) => (
+              {/* Clean Floating "猜你想问" Card */}
+              <section
+                aria-label="猜你想问"
+                className="rounded-2xl bg-white/95 backdrop-blur-md border border-[#E6E9EF] shadow-[0_8px_24px_rgba(15,23,42,0.05)] p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 px-1">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
+                    <h3 className="text-[13px] font-bold text-[#141518]">猜你想问</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpeningBatchIndex((prev) => prev + 1)}
+                    aria-label="换一批推荐问题"
+                    className="min-h-[34px] px-2.5 rounded-full text-[12px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] inline-flex items-center gap-1 active:scale-95 transition-all"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>换一换</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#F1F3F6]">
+                  {openingSuggestions.map((item) => (
                     <button
                       key={item.id}
                       type="button"
-                      disabled={Boolean(streamingId) || aiStatus.userDisabled || !aiStatus.configured}
+                      disabled={promptButtonsDisabled}
                       onClick={() => handleSelectPrompt(item)}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#FAFAFB] active:scale-[0.99] border border-[#E6E8EC] flex items-center justify-between gap-2 text-left transition-all disabled:opacity-50"
+                      className="group w-full min-h-[46px] px-2 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-xl hover:bg-[#F7F8FA] active:scale-[0.995] transition-all disabled:opacity-50"
                     >
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-semibold text-[#141518] truncate">
-                          {item.label}
-                        </p>
-                        <p className="text-[11px] text-[#6B7280] truncate mt-0.5">
-                          {item.prompt}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+                      <span className="text-[13.5px] font-medium text-[#1F2937] group-hover:text-[#141518] leading-snug">
+                        {item.label}
+                      </span>
+                      <ArrowUpRight
+                        className="w-4 h-4 text-[#9CA3AF] group-hover:text-[#C60100] shrink-0 transition-colors"
+                        aria-hidden="true"
+                      />
                     </button>
                   ))}
                 </div>
               </section>
-            ))}
-          </div>
-        ) : (
-          messages.map((msg) => {
-            if (msg.role === 'user') {
-              return (
-                <div key={msg.id} className="flex flex-col items-end gap-1">
-                  <div
-                    data-sheet-no-drag="true"
-                    className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#141518] text-white px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words select-text cursor-text"
-                  >
-                    {msg.content}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(msg.id, msg.content, '已复制提问内容')}
-                    aria-label="复制我的消息"
-                    className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] hover:text-[#141518] py-0.5 px-1.5 rounded-md hover:bg-white/80 active:scale-95 transition-all"
-                  >
-                    {copiedId === msg.id ? (
-                      <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
-                    ) : (
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                    )}
-                    <span>{copiedId === msg.id ? '已复制' : '复制'}</span>
-                  </button>
-                </div>
-              );
-            }
-
-            const isThisStreaming = streamingId === msg.id;
-            const hasThinking = Boolean(msg.thinking && msg.thinking.trim().length > 0);
-            const showThinkingBox =
-              hasThinking || (isThisStreaming && enableThinking && !msg.content);
-            const isThinkingOpen = Boolean(expandedThinkingIds[msg.id]);
-            const thinkingSec =
-              msg.thinkingDurationMs && msg.thinkingDurationMs > 0
-                ? (msg.thinkingDurationMs / 1000).toFixed(1)
-                : null;
-
-            return (
-              <div key={msg.id} className="flex justify-start">
-                <div
-                  data-sheet-no-drag="true"
-                  className="w-full max-w-[94%] rounded-2xl rounded-tl-sm bg-white border border-[#E6E8EC] px-3.5 py-3 space-y-2.5"
-                >
-                  {/* Collapsible Thinking Process */}
-                  {showThinkingBox && (
-                    <div className="rounded-xl bg-[#F8F9FB] border border-[#E6E8EC] overflow-hidden">
+            </div>
+          ) : (
+            <div className="space-y-4 pb-3">
+              {messages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className="flex flex-col items-end gap-1">
+                      <div
+                        data-sheet-no-drag="true"
+                        className="max-w-[84%] rounded-[20px] rounded-br-[6px] bg-[#C60100] text-white px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[0.005em] whitespace-pre-wrap break-words select-text cursor-text shadow-[0_6px_18px_rgba(198,1,0,0.18)]"
+                      >
+                        {msg.content}
+                      </div>
                       <button
                         type="button"
-                        aria-expanded={isThinkingOpen}
-                        onClick={() =>
-                          setExpandedThinkingIds((prev) => ({
-                            ...prev,
-                            [msg.id]: !prev[msg.id],
-                          }))
-                        }
-                        className="w-full min-h-[36px] px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[12px] text-[#4B5563] hover:text-[#141518]"
+                        onClick={() => handleCopy(msg.id, msg.content, '已复制提问内容')}
+                        aria-label="复制我的消息"
+                        className="inline-flex items-center gap-1 text-[11px] text-[#9CA3AF] hover:text-[#374151] py-0.5 px-1.5 rounded-md hover:bg-[#F3F5F8] active:scale-95 transition-all"
                       >
-                        <span className="flex items-center gap-1.5 font-medium min-w-0 truncate">
-                          <Brain className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
-                          <span className="truncate">
-                            {isThisStreaming && !msg.content
-                              ? '深度思考中...'
-                              : thinkingSec
-                                ? `深度思考过程 · ${thinkingSec}s`
-                                : '深度思考过程'}
-                          </span>
-                        </span>
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 text-[#9CA3AF] shrink-0 transition-transform ${
-                            isThinkingOpen ? 'rotate-180' : ''
-                          }`}
-                          aria-hidden="true"
-                        />
+                        {copiedId === msg.id ? (
+                          <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{copiedId === msg.id ? '已复制' : '复制'}</span>
                       </button>
+                    </div>
+                  );
+                }
 
-                      {isThinkingOpen && (
-                        <div
-                          data-sheet-no-drag="true"
-                          className="px-3 pb-2.5 pt-1 border-t border-[#ECEEF2] text-[12px] leading-relaxed text-[#6B7280] whitespace-pre-wrap break-words max-h-48 overflow-y-auto select-text cursor-text"
-                        >
-                          {msg.thinking || '正在整理园区实时榜单、球房和你的战绩数据...'}
+                const isThisStreaming = streamingId === msg.id;
+                const hasThinking = Boolean(msg.thinking && msg.thinking.trim().length > 0);
+                const showThinkingBox =
+                  hasThinking || (isThisStreaming && enableThinking && !msg.content);
+                const isThinkingOpen = Boolean(expandedThinkingIds[msg.id]);
+                const thinkingSec =
+                  msg.thinkingDurationMs && msg.thinkingDurationMs > 0
+                    ? (msg.thinkingDurationMs / 1000).toFixed(1)
+                    : null;
+
+                return (
+                  <article key={msg.id} className="w-full flex flex-col items-start gap-1.5">
+                    {/* Quiet Unboxed Sender Label */}
+                    <span className="text-[11px] font-semibold tracking-wide text-[#8C939F] pl-1">
+                      园区 AI 球探
+                    </span>
+
+                    {/* Adaptive AI Bubble: pure white in lower half, seamlessly matches top crimson mist as it scrolls up */}
+                    <div
+                      data-sheet-no-drag="true"
+                      className="w-full max-w-[95%] rounded-[20px] rounded-tl-[6px] bg-transparent border border-black/[0.06] shadow-[0_2px_12px_rgba(15,23,42,0.04)] px-4 py-3.5 space-y-2.5"
+                    >
+                      {/* Collapsible Thinking Process */}
+                      {showThinkingBox && (
+                        <div className="rounded-xl bg-black/[0.025] border border-black/[0.06] overflow-hidden">
+                          <button
+                            type="button"
+                            aria-expanded={isThinkingOpen}
+                            onClick={() =>
+                              setExpandedThinkingIds((prev) => ({
+                                ...prev,
+                                [msg.id]: !prev[msg.id],
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-3.5 py-2 flex items-center justify-between gap-2 text-left text-[12px] text-[#4B5563] hover:text-[#141518] transition-colors"
+                          >
+                            <span className="flex items-center gap-1.5 font-medium min-w-0 truncate">
+                              <Brain className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
+                              <span className="truncate">
+                                {isThisStreaming && !msg.content
+                                  ? '深度思考中...'
+                                  : thinkingSec
+                                    ? `深度思考过程 · ${thinkingSec}s`
+                                    : '深度思考过程'}
+                              </span>
+                            </span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 text-[#9CA3AF] shrink-0 transition-transform ${
+                                isThinkingOpen ? 'rotate-180' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </button>
+
+                          {isThinkingOpen && (
+                            <div
+                              data-sheet-no-drag="true"
+                              className="px-3.5 pb-3 pt-1.5 border-t border-[#EEF0F4] text-[12px] leading-relaxed text-[#6B7280] whitespace-pre-wrap break-words max-h-48 overflow-y-auto select-text cursor-text"
+                            >
+                              {msg.thinking || '正在整理园区实时榜单、球房和你的战绩数据...'}
+                            </div>
+                          )}
                         </div>
                       )}
-                    </div>
-                  )}
 
-                  {/* Main Assistant Answer */}
-                  {msg.status === 'error' ? (
-                    <div className="space-y-2">
-                      <p className="text-[13px] text-[#C60100] font-medium">
-                        {msg.errorMessage || '生成失败，请稍后重试'}
-                      </p>
+                      {/* Main Assistant Answer */}
+                      {msg.status === 'error' ? (
+                        <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-3 space-y-2.5">
+                          <p className="text-[13px] text-[#B91C1C] font-medium">
+                            {msg.errorMessage || '生成失败，请稍后重试'}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={Boolean(streamingId)}
+                            onClick={() => handleRegenerate(msg.id)}
+                            className="min-h-[36px] px-3 rounded-xl bg-white text-[#C60100] border border-[#FECACA] text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-transform disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>重新生成</span>
+                          </button>
+                        </div>
+                      ) : msg.content ? (
+                        <AiMarkdownMessage
+                          content={msg.content}
+                          isStreaming={isThisStreaming}
+                          onToast={onToast}
+                        />
+                      ) : isThisStreaming ? (
+                        <p className="text-[13.5px] font-medium ai-waiting-shimmer py-0.5">
+                          {enableThinking ? '正在结合园区实时数据深度分析...' : '正在组织球探回复...'}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {/* Quiet Action Row Directly Below AI Bubble: Retry + Copy */}
+                    {!isThisStreaming && msg.status !== 'error' && msg.content && (
+                      <div className="w-full max-w-[95%] px-1 flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
+                        <span>
+                          {msg.status === 'aborted' ? '已停止生成' : '基于园区实时数据'}
+                        </span>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(streamingId)}
+                            onClick={() => handleRegenerate(msg.id)}
+                            aria-label="重新生成此条回答"
+                            className="min-h-[32px] inline-flex items-center gap-1 text-[12px] font-medium text-[#6B7280] hover:text-[#141518] hover:bg-[#F3F5F8] px-2.5 py-1 rounded-lg active:scale-95 transition-all disabled:opacity-45"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>重试</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(msg.id, msg.content)}
+                            aria-label="复制回答内容"
+                            className="min-h-[32px] inline-flex items-center gap-1 text-[12px] font-medium text-[#6B7280] hover:text-[#141518] hover:bg-[#F3F5F8] px-2.5 py-1 rounded-lg active:scale-95 transition-all"
+                          >
+                            {copiedId === msg.id ? (
+                              <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{copiedId === msg.id ? '已复制' : '复制'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+
+              {/* Contextual Post-Reply "猜你想问" */}
+              {canShowFollowUps && followUpSuggestions.length > 0 && (
+                <section aria-label="猜你想问追问推荐" className="pt-1 ai-block-reveal">
+                  <div className="rounded-2xl bg-white border border-[#E6E9EF] shadow-[0_6px_20px_rgba(15,23,42,0.04)] p-3">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 px-1">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
+                        <span className="text-[12px] font-bold text-[#141518]">猜你想问</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => handleRetry(msg.id)}
-                        className="h-8 px-3 rounded-lg bg-[#FEF2F2] text-[#C60100] border border-[#FECACA] text-xs font-semibold inline-flex items-center gap-1"
+                        onClick={() => setFollowUpBatchIndex((prev) => prev + 1)}
+                        aria-label="换一批追问问题"
+                        className="min-h-[32px] px-2 rounded-full text-[11.5px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF2F2] inline-flex items-center gap-1 active:scale-95 transition-all"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>重试</span>
+                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                        <span>换一换</span>
                       </button>
                     </div>
-                  ) : msg.content ? (
-                    <StructuredMessageBody content={msg.content} isStreaming={isThisStreaming} />
-                  ) : isThisStreaming ? (
-                    <p className="text-[13px] text-[#6B7280] flex items-center gap-1.5">
-                      <span>{enableThinking ? '正在生成球探分析' : '正在组织回复'}</span>
-                      <StreamingCaret />
-                    </p>
-                  ) : null}
-
-                  {/* Message Actions */}
-                  {!isThisStreaming && msg.status !== 'error' && msg.content && (
-                    <div className="pt-1 border-t border-[#F3F4F6] flex items-center justify-between text-[11px] text-[#9CA3AF]">
-                      <span>
-                        {msg.status === 'aborted' ? '已手动停止' : '以上基于园区实时数据生成'}
-                      </span>
-                      <div className="flex items-center gap-2">
+                    <div className="divide-y divide-[#F1F3F6]">
+                      {followUpSuggestions.map((item) => (
                         <button
+                          key={item.id}
                           type="button"
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          className="inline-flex items-center gap-1 text-[#6B7280] hover:text-[#141518] py-0.5 px-1.5 rounded"
+                          disabled={promptButtonsDisabled}
+                          onClick={() => handleSelectPrompt(item)}
+                          className="group w-full min-h-[44px] px-2 py-2 flex items-center justify-between gap-2 text-left rounded-xl hover:bg-[#F7F8FA] active:scale-[0.995] transition-all disabled:opacity-50"
                         >
-                          {copiedId === msg.id ? (
-                            <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
-                          ) : (
-                            <Copy className="w-3 h-3" aria-hidden="true" />
-                          )}
-                          <span>{copiedId === msg.id ? '已复制' : '复制'}</span>
+                          <span className="text-[13px] font-medium text-[#374151] group-hover:text-[#141518] leading-snug">
+                            {item.label}
+                          </span>
+                          <ArrowUpRight
+                            className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#C60100] shrink-0 transition-colors"
+                            aria-hidden="true"
+                          />
                         </button>
-                      </div>
+                      ))}
                     </div>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Footer Input */}
-      <div className="px-3.5 pt-2.5 pb-3 bg-white border-t border-[#E6E8EC] shrink-0">
-        <div className={isFullscreen ? 'w-full max-w-[820px] mx-auto' : ''}>
-        {aiStatus.userDisabled ? (
-          <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2.5 text-xs text-[#C60100] font-medium text-center">
-            您的 AI 球探使用权限已被系统超管暂停
-          </div>
-        ) : !aiStatus.configured ? (
-          <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] px-3 py-2.5 text-xs text-[#92400E] font-medium text-center">
-            系统超管尚未配置 AI 模型密钥，配置完成后即可开始对话
-          </div>
-        ) : (
-          <div className="flex items-end gap-2">
+      {/* Pure White Floating Composer Dock */}
+      <div className="relative z-10 px-3.5 pt-2 pb-3 bg-white shrink-0">
+        <div className={isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}>
+          {aiStatus.userDisabled ? (
+            <div className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-3 text-xs text-[#C60100] font-medium text-center">
+              您的 AI 球探使用权限已被系统超管暂停
+            </div>
+          ) : !aiStatus.configured ? (
+            <div className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-3 text-xs text-[#92400E] font-medium text-center">
+              系统超管尚未配置 AI 模型密钥，配置完成后即可开始对话
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_6px_22px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-[#C60100]/45 focus-within:shadow-[0_8px_26px_rgba(198,1,0,0.09)] transition-all p-1.5 pl-3.5 flex items-end gap-2">
               <textarea
+                ref={textareaRef}
                 rows={1}
                 value={input}
                 maxLength={1000}
@@ -891,7 +958,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 }}
                 placeholder="问园区榜单、约球推荐或篮球战术..."
                 aria-label="输入 AI 提问内容"
-                className="flex-1 min-h-[44px] max-h-28 px-3.5 py-2.5 rounded-xl bg-[#F4F5F7] border border-[#E6E8EC] focus:border-[#C60100] focus:bg-white focus:outline-none text-[16px] sm:text-sm text-[#141518] placeholder:text-[#9CA3AF] resize-none leading-snug"
+                className="flex-1 min-h-[44px] max-h-28 py-2.5 bg-transparent focus:outline-none text-[16px] sm:text-[14.5px] text-[#141518] placeholder:text-[#9CA3AF] resize-none leading-snug"
               />
 
               {streamingId ? (
@@ -899,10 +966,10 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                   type="button"
                   onClick={stopGeneration}
                   aria-label="停止生成"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#141518] text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 active:scale-95 transition-transform"
+                  title="停止生成"
+                  className="w-11 h-11 rounded-full bg-[#141518] hover:bg-[#27272A] text-white flex items-center justify-center shrink-0 active:scale-95 transition-all shadow-sm"
                 >
-                  <Square className="w-3.5 h-3.5 fill-white" aria-hidden="true" />
-                  <span>停止</span>
+                  <Square className="w-4 h-4 fill-white" aria-hidden="true" />
                 </button>
               ) : (
                 <button
@@ -910,14 +977,14 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                   disabled={!input.trim()}
                   onClick={() => void sendPrompt(input)}
                   aria-label="发送消息"
-                  className="min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-[#C60100] disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF] text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 active:scale-95 transition-transform"
+                  title="发送消息"
+                  className="w-11 h-11 rounded-full bg-[#C60100] hover:bg-[#A80100] disabled:bg-[#E2E5EA] disabled:text-[#9CA3AF] text-white flex items-center justify-center shrink-0 active:scale-95 transition-all shadow-sm disabled:shadow-none"
                 >
-                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>发送</span>
+                  <ArrowUp className="w-5 h-5 stroke-[2.25]" aria-hidden="true" />
                 </button>
               )}
             </div>
-        )}
+          )}
         </div>
       </div>
     </BottomSheetModal>

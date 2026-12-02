@@ -12,11 +12,11 @@ export interface SmoothDrainResult {
 
 const MIN_DT_MS = 4;
 const MAX_DT_MS = 64;
-const BASE_CHARS_PER_SEC = 38;
-const QUEUE_GAIN_PER_CHAR = 1.9;
-const FINISH_BOOST_MULTIPLIER = 1.45;
-const FINISH_MIN_CHARS_PER_SEC = 72;
-const MAX_CHARS_PER_SEC = 420;
+const BASE_CHARS_PER_SEC = 22;
+const QUEUE_GAIN_PER_CHAR = 0.65;
+const FINISH_BOOST_MULTIPLIER = 1.25;
+const FINISH_MIN_CHARS_PER_SEC = 40;
+const MAX_CHARS_PER_SEC = 145;
 
 /**
  * Computes how many Unicode code points to reveal on the current animation frame

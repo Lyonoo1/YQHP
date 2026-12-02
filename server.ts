@@ -18,6 +18,7 @@ import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import type {
   AiCallStatus,
   AiUsagePeriod,
+  DiningCostMode,
   PublicPlayer,
   RoomMode,
   RoomStatus,
@@ -294,7 +295,8 @@ async function startServer() {
   );
 
   router.post('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
-    const { nickname, account, password, jerseyNumber, avatarBg, role } = req.body ?? {};
+    const { nickname, account, password, jerseyNumber, avatarBg, role, canCreateDining } =
+      req.body ?? {};
     const result = store.adminCreateUser(req.user!, {
       nickname: String(nickname ?? ''),
       account: String(account ?? ''),
@@ -302,6 +304,7 @@ async function startServer() {
       jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
       avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
       role: typeof role === 'string' ? (role as UserRole) : undefined,
+      canCreateDining: typeof canCreateDining === 'boolean' ? canCreateDining : undefined,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -320,7 +323,8 @@ async function startServer() {
     requireAuth,
     requireAdmin,
     (req: AuthedRequest, res: Response) => {
-      const { nickname, account, password, jerseyNumber, avatarBg, role } = req.body ?? {};
+      const { nickname, account, password, jerseyNumber, avatarBg, role, canCreateDining } =
+        req.body ?? {};
       const result = store.adminUpdateUser(req.user!, String(req.params.userId), {
         nickname: typeof nickname === 'string' ? nickname : undefined,
         account: typeof account === 'string' ? account : undefined,
@@ -328,6 +332,7 @@ async function startServer() {
         jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
         avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
         role: typeof role === 'string' ? (role as UserRole) : undefined,
+        canCreateDining: typeof canCreateDining === 'boolean' ? canCreateDining : undefined,
       });
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
@@ -477,18 +482,32 @@ async function startServer() {
     },
   );
 
-  // LoL-style Matchup Room routes (Auth required)
+  // LoL-style Matchup & Dining Room routes (Auth required)
   router.post('/api/rooms', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { title, courtNote, mode, benchLimit, scheduledAt } = req.body ?? {};
+    const {
+      title,
+      courtNote,
+      mode,
+      benchLimit,
+      scheduledAt,
+      diningCapacity,
+      diningCostMode,
+    } = req.body ?? {};
     const result = store.createRoom(req.user!, {
       title: String(title ?? ''),
       courtNote: typeof courtNote === 'string' ? courtNote : undefined,
       mode: mode as RoomMode,
       benchLimit: typeof benchLimit === 'number' ? benchLimit : Number(benchLimit ?? 0),
       scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
+      diningCapacity:
+        diningCapacity === undefined || diningCapacity === null
+          ? undefined
+          : Number(diningCapacity),
+      diningCostMode:
+        typeof diningCostMode === 'string' ? (diningCostMode as DiningCostMode) : undefined,
     });
     if (!result.ok) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
     res.status(201).json(store.getBootstrap(req.user!));
@@ -505,7 +524,7 @@ async function startServer() {
       parsedSlot,
     );
     if (!result.ok) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -514,7 +533,7 @@ async function startServer() {
   router.post('/api/rooms/:roomId/leave', requireAuth, (req: AuthedRequest, res: Response) => {
     const result = store.leaveRoom(req.user!, String(req.params.roomId));
     if (!result.ok) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -538,7 +557,16 @@ async function startServer() {
   );
 
   router.patch('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { title, courtNote, scheduledAt, mode, benchLimit } = req.body ?? {};
+    const {
+      title,
+      courtNote,
+      scheduledAt,
+      mode,
+      benchLimit,
+      diningCapacity,
+      diningCostMode,
+      diningJoinLocked,
+    } = req.body ?? {};
     const result = store.updateRoom(req.user!, String(req.params.roomId), {
       title: typeof title === 'string' ? title : undefined,
       courtNote: typeof courtNote === 'string' ? courtNote : undefined,
@@ -546,9 +574,18 @@ async function startServer() {
       mode: typeof mode === 'string' ? (mode as RoomMode) : undefined,
       benchLimit:
         benchLimit === undefined || benchLimit === null ? undefined : Number(benchLimit),
+      diningCapacity:
+        diningCapacity === undefined || diningCapacity === null
+          ? undefined
+          : Number(diningCapacity),
+      diningCostMode:
+        typeof diningCostMode === 'string' ? (diningCostMode as DiningCostMode) : undefined,
+      diningJoinLocked: typeof diningJoinLocked === 'boolean' ? diningJoinLocked : undefined,
     });
     if (!result.ok) {
-      res.status(result.error.includes('仅房主') ? 403 : 400).json({ error: result.error });
+      res
+        .status(result.status ?? (result.error.includes('仅房主') ? 403 : 400))
+        .json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -562,7 +599,9 @@ async function startServer() {
       status as RoomStatus,
     );
     if (!result.ok) {
-      res.status(result.error.includes('仅房主') ? 403 : 400).json({ error: result.error });
+      res
+        .status(result.status ?? (result.error.includes('仅房主') ? 403 : 400))
+        .json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -571,7 +610,9 @@ async function startServer() {
   router.delete('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const result = store.deleteRoom(req.user!, String(req.params.roomId));
     if (!result.ok) {
-      res.status(result.error.includes('仅房主') ? 403 : 400).json({ error: result.error });
+      res
+        .status(result.status ?? (result.error.includes('仅房主') ? 403 : 400))
+        .json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -590,10 +631,13 @@ async function startServer() {
       team as RoomTeamSlot,
     );
     if (!result.ok) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
-    res.status(201).json(store.getBootstrap(req.user!));
+    res.status(201).json({
+      ...store.getBootstrap(req.user!),
+      inviteId: result.inviteId,
+    });
   });
 
   router.post(
@@ -612,7 +656,7 @@ async function startServer() {
         action,
       );
       if (!result.ok) {
-        res.status(400).json({ error: result.error });
+        res.status(result.status ?? 400).json({ error: result.error });
         return;
       }
       res.json(store.getBootstrap(req.user!));
@@ -629,7 +673,123 @@ async function startServer() {
         String(req.params.inviteId),
       );
       if (!result.ok) {
-        res.status(403).json({ error: result.error });
+        res.status(result.status ?? 403).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  // Dining exclusive anti-tamper invite link (host-only)
+  router.get(
+    '/api/rooms/:roomId/invites/:inviteId/link',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.getDiningInviteToken(
+        req.user!,
+        String(req.params.roomId),
+        String(req.params.inviteId),
+      );
+      if (!result.ok) {
+        res.status(result.status ?? 403).json({ error: result.error });
+        return;
+      }
+      res.json({
+        token: result.token,
+        invite: result.invite,
+        roomId: result.room.id,
+      });
+    },
+  );
+
+  // Dining open anyone-can-join invite link (host-only generation)
+  router.get(
+    '/api/rooms/:roomId/dining-open-link',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.getDiningOpenInviteToken(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 403).json({ error: result.error });
+        return;
+      }
+      res.json({
+        token: result.token,
+        roomId: result.room.id,
+      });
+    },
+  );
+
+  // Dining join application routes (applicant submit/withdraw, host approve/reject)
+  router.post(
+    '/api/rooms/:roomId/join-requests',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const result = store.requestJoinDining(req.user!, String(req.params.roomId), note);
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.status(201).json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.delete(
+    '/api/rooms/:roomId/join-requests/me',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.withdrawDiningJoinRequest(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/join-requests/:requestId/respond',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const { action } = req.body ?? {};
+      if (action !== 'approve' && action !== 'reject') {
+        res.status(400).json({ error: '审批操作无效' });
+        return;
+      }
+      const result = store.respondDiningJoinRequest(
+        req.user!,
+        String(req.params.roomId),
+        String(req.params.requestId),
+        action,
+      );
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  // Dining anti-tamper single-recipient invite verification & consumption
+  router.get('/api/dining-invites/resolve', (req: AuthedRequest, res: Response) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const result = store.resolveDiningInviteByToken(req.user ?? null, token);
+    res.json(result);
+  });
+
+  router.post(
+    '/api/dining-invites/respond',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const token = typeof req.body?.token === 'string' ? req.body.token : '';
+      const { action } = req.body ?? {};
+      if (action !== 'accept' && action !== 'decline') {
+        res.status(400).json({ error: '操作类型无效' });
+        return;
+      }
+      const result = store.respondDiningInviteByToken(req.user!, token, action);
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
         return;
       }
       res.json(store.getBootstrap(req.user!));

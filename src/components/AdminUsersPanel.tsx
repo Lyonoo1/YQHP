@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Trash2,
   UserPlus,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -99,6 +100,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('player');
+  const [canCreateDining, setCanCreateDining] = useState(false);
+  const [togglingDiningUserId, setTogglingDiningUserId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -160,6 +163,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setPassword('');
     setShowPassword(false);
     setRole('player');
+    setCanCreateDining(false);
     setFormError(null);
   };
 
@@ -173,6 +177,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setPassword('');
     setShowPassword(false);
     setRole(target.role);
+    setCanCreateDining(Boolean(target.canCreateDining));
     setFormError(null);
   };
 
@@ -200,6 +205,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           jerseyNumber: jerseyNumber.trim() || undefined,
           avatarBg,
           role: isSuperAdmin ? role : 'player',
+          canCreateDining: isSuperAdmin ? canCreateDining : undefined,
         });
         setUsers(res.users);
         onDataUpdate(res.bootstrap);
@@ -228,6 +234,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
           password: password.length > 0 ? password : undefined,
           role: canChangeRole ? role : undefined,
+          canCreateDining:
+            isSuperAdmin && !editingUser.hiddenFromRoster ? canCreateDining : undefined,
         });
         setUsers(res.users);
         onDataUpdate(res.bootstrap);
@@ -242,6 +250,26 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
       } finally {
         setSubmitting(false);
       }
+    }
+  };
+
+  const handleToggleDiningPermission = async (target: AdminUserAccount) => {
+    if (!isSuperAdmin || target.hiddenFromRoster || togglingDiningUserId) return;
+    const nextValue = !target.canCreateDining;
+    setTogglingDiningUserId(target.id);
+    try {
+      const res = await api.adminUpdateUser(target.id, { canCreateDining: nextValue });
+      setUsers(res.users);
+      onDataUpdate(res.bootstrap);
+      onToast(
+        nextValue
+          ? `已为「${target.nickname}」开通约饭发起权限`
+          : `已收回「${target.nickname}」的约饭发起权限`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新约饭权限失败');
+    } finally {
+      setTogglingDiningUserId(null);
     }
   };
 
@@ -428,6 +456,12 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         >
                           {roleMeta.label}
                         </span>
+                        {!u.hiddenFromRoster && u.canCreateDining && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]">
+                            <UtensilsCrossed className="w-2.5 h-2.5" aria-hidden="true" />
+                            约饭权
+                          </span>
+                        )}
                         {isSelf && (
                           <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none bg-[#EEF2FF] text-[#3730A3]">
                             当前
@@ -471,7 +505,30 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </span>
                   )}
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                    {isSuperAdmin && !u.hiddenFromRoster && (
+                      <button
+                        type="button"
+                        disabled={togglingDiningUserId === u.id}
+                        onClick={() => void handleToggleDiningPermission(u)}
+                        aria-pressed={Boolean(u.canCreateDining)}
+                        aria-label={
+                          u.canCreateDining
+                            ? `收回 ${u.nickname} 的约饭发起权限`
+                            : `为 ${u.nickname} 开通约饭发起权限`
+                        }
+                        data-testid={`toggle-dining-${u.account}`}
+                        className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-60 ${
+                          u.canCreateDining
+                            ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                            : 'border-[#DCE0E6] bg-white text-[#4B5563] hover:bg-[#F9FAFB]'
+                        }`}
+                      >
+                        <UtensilsCrossed className="w-3 h-3" aria-hidden="true" />
+                        <span>{u.canCreateDining ? '已开约饭' : '开通约饭'}</span>
+                      </button>
+                    )}
+
                     {canEdit ? (
                       <button
                         type="button"
@@ -649,6 +706,39 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </div>
                   </div>
                 </>
+              )}
+
+              {/* Dining Creation Permission Toggle (super_admin only, non-hidden users) */}
+              {isSuperAdmin && !editingUser?.hiddenFromRoster && (
+                <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB]/70 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
+                        <UtensilsCrossed className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>约饭发起权限</span>
+                      </span>
+                      <p className="text-[11px] text-[#78350F]/80 mt-1 leading-relaxed">
+                        开启后可在创建房间时发起「约饭」局，并独享邀请、防篡改专属链接与入局审批权限。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={canCreateDining}
+                      aria-label="切换约饭发起权限"
+                      onClick={() => setCanCreateDining((v) => !v)}
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                        canCreateDining ? 'bg-[#D97706]' : 'bg-[#D1D5DB]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          canCreateDining ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* Role selector (super_admin only, non-super_admin targets) */}

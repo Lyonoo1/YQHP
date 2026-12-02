@@ -333,3 +333,605 @@ test('room kick permissions allow host and admins to remove seated members, tran
     cleanup();
   }
 });
+
+test('dining rooms enforce super_admin creation permission, strict host centralization, and approval workflow', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const hostReg = store.register({ nickname: '约饭局主', account: 'DHOST', password: 'password123' });
+    const adminReg = store.register({ nickname: '普通管理', account: 'DADM', password: 'password123' });
+    const inviteeReg = store.register({ nickname: '受邀饭友', account: 'DINV', password: 'password123' });
+    const applicantReg = store.register({ nickname: '申请饭友', account: 'DAPP', password: 'password123' });
+    const outsiderReg = store.register({ nickname: '路人饭友', account: 'DOUT', password: 'password123' });
+    assert.equal(
+      hostReg.ok && adminReg.ok && inviteeReg.ok && applicantReg.ok && outsiderReg.ok,
+      true,
+    );
+    if (!hostReg.ok || !adminReg.ok || !inviteeReg.ok || !applicantReg.ok || !outsiderReg.ok) return;
+
+    // Promote DADM to ordinary admin
+    const promoted = store.adminUpdateUser(superLogin.user, adminReg.user.id, { role: 'admin' });
+    assert.equal(promoted.ok, true);
+    if (!promoted.ok) return;
+    const delegatedAdmin = promoted.user;
+
+    // 1. Default canCreateDining is false; only super_admin can grant it
+    assert.equal(Boolean(hostReg.user.canCreateDining), false);
+    const adminGrantAttempt = store.adminUpdateUser(delegatedAdmin, hostReg.user.id, {
+      canCreateDining: true,
+    });
+    assert.equal(adminGrantAttempt.ok, false);
+    if (!adminGrantAttempt.ok) assert.equal(adminGrantAttempt.status, 403);
+
+    const futureIso = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+    const unauthorizedCreate = store.createRoom(hostReg.user, {
+      mode: 'dining',
+      title: '未授权约饭局',
+      courtNote: '园区川菜馆',
+      scheduledAt: futureIso,
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+    });
+    assert.equal(unauthorizedCreate.ok, false);
+    if (!unauthorizedCreate.ok) assert.equal(unauthorizedCreate.status, 403);
+
+    // Super admin grants dining creation permission to DHOST
+    const granted = store.adminUpdateUser(superLogin.user, hostReg.user.id, {
+      canCreateDining: true,
+    });
+    assert.equal(granted.ok, true);
+    if (!granted.ok) return;
+    assert.equal(granted.user.canCreateDining, true);
+    const diningHost = granted.user;
+
+    // 2. Host creates dining room successfully
+    const created = store.createRoom(diningHost, {
+      mode: 'dining',
+      title: '赛后烤肉庆功局',
+      courtNote: '园区南门老北京烤肉',
+      scheduledAt: futureIso,
+      diningCapacity: 4,
+      diningCostMode: 'host_treat',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+    assert.equal(created.room.roomKind, 'dining');
+    assert.equal(created.room.diningCapacity, 4);
+    assert.equal(created.room.diningCostMode, 'host_treat');
+    assert.equal(created.room.diningMembers?.length, 1);
+    assert.equal(created.room.diningMembers?.[0].userId, diningHost.id);
+
+    // 3. Direct joinRoom is strictly rejected on dining rooms
+    const directJoin = store.joinRoom(applicantReg.user, roomId, 'red', 0);
+    assert.equal(directJoin.ok, false);
+    if (!directJoin.ok) assert.equal(directJoin.status, 403);
+
+    // 4. Visitor join application -> withdraw -> re-apply -> non-host/admin cannot approve -> host approves
+    const req1 = store.requestJoinDining(applicantReg.user, roomId, '下班顺路一起吃');
+    assert.equal(req1.ok, true);
+    if (!req1.ok) return;
+    assert.equal(req1.room.joinRequests?.[0]?.userId, applicantReg.user.id);
+
+    // Privacy check: outsider does not see other users' pending join requests
+    const outsiderView = store.getBootstrap(outsiderReg.user).rooms.find((r) => r.id === roomId)!;
+    assert.equal((outsiderView.joinRequests ?? []).length, 0);
+    const applicantView = store.getBootstrap(applicantReg.user).rooms.find((r) => r.id === roomId)!;
+    assert.equal((applicantView.joinRequests ?? []).length, 1);
+
+    // Withdraw & re-apply
+    assert.equal(store.withdrawDiningJoinRequest(applicantReg.user, roomId).ok, true);
+    const req2 = store.requestJoinDining(applicantReg.user, roomId, '重新申请入局');
+    assert.equal(req2.ok, true);
+    if (!req2.ok) return;
+    const req2Id = req2.room.joinRequests?.[0]?.id;
+    assert.ok(req2Id);
+
+    // Ordinary admin cannot approve/reject dining join requests -> 403
+    const adminApprove = store.respondDiningJoinRequest(
+      delegatedAdmin,
+      roomId,
+      req2Id,
+      'approve',
+    );
+    assert.equal(adminApprove.ok, false);
+    if (!adminApprove.ok) assert.equal(adminApprove.status, 403);
+
+    // Host approves applicant
+    const hostApprove = store.respondDiningJoinRequest(
+      diningHost,
+      roomId,
+      req2Id,
+      'approve',
+    );
+    assert.equal(hostApprove.ok, true);
+    if (!hostApprove.ok) return;
+    assert.equal(hostApprove.room.diningMembers?.length, 2);
+    assert.equal(
+      hostApprove.room.diningMembers?.some((m) => m.userId === applicantReg.user.id),
+      true,
+    );
+
+    // 5. Strict host centralization: joined member & ordinary admin CANNOT invite, edit, lock, kick, end, or delete
+    const memberInvite = store.inviteToRoom(applicantReg.user, roomId, outsiderReg.user.id, 'dining');
+    assert.equal(memberInvite.ok, false);
+    if (!memberInvite.ok) assert.equal(memberInvite.status, 403);
+
+    const adminInvite = store.inviteToRoom(delegatedAdmin, roomId, outsiderReg.user.id, 'dining');
+    assert.equal(adminInvite.ok, false);
+    if (!adminInvite.ok) assert.equal(adminInvite.status, 403);
+
+    const adminEdit = store.updateRoom(delegatedAdmin, roomId, { title: '管理员篡改' });
+    assert.equal(adminEdit.ok, false);
+    if (!adminEdit.ok) assert.equal(adminEdit.status, 403);
+
+    const adminKick = store.kickRoomMember(delegatedAdmin, roomId, applicantReg.user.id);
+    assert.equal(adminKick.ok, false);
+    if (!adminKick.ok) assert.equal(adminKick.status, 403);
+
+    const adminEnd = store.updateRoomStatus(delegatedAdmin, roomId, 'ended');
+    assert.equal(adminEnd.ok, false);
+    if (!adminEnd.ok) assert.equal(adminEnd.status, 403);
+
+    const adminDelete = store.deleteRoom(delegatedAdmin, roomId);
+    assert.equal(adminDelete.ok, false);
+    if (!adminDelete.ok) assert.equal(adminDelete.status, 403);
+
+    // 6. Host locks external applications -> outsider cannot apply
+    const lockRes = store.updateRoom(diningHost, roomId, { diningJoinLocked: true });
+    assert.equal(lockRes.ok, true);
+    const lockedApply = store.requestJoinDining(outsiderReg.user, roomId, '还能加吗');
+    assert.equal(lockedApply.ok, false);
+    if (!lockedApply.ok) assert.equal(lockedApply.status, 403);
+
+    // Unlock and reject outsider application
+    assert.equal(store.updateRoom(diningHost, roomId, { diningJoinLocked: false }).ok, true);
+    const outReq = store.requestJoinDining(outsiderReg.user, roomId, '申请尝尝');
+    assert.equal(outReq.ok, true);
+    if (!outReq.ok) return;
+    const outReqId = outReq.room.joinRequests?.[0]?.id;
+    assert.ok(outReqId);
+    const rejected = store.respondDiningJoinRequest(diningHost, roomId, outReqId, 'reject');
+    assert.equal(rejected.ok, true);
+    if (!rejected.ok) return;
+    assert.equal(
+      rejected.room.diningMembers?.some((m) => m.userId === outsiderReg.user.id),
+      false,
+    );
+
+    // 7. Host edits capacity: cannot shrink below joined count (2), can update to 3 + cost mode
+    assert.equal(store.updateRoom(diningHost, roomId, { diningCapacity: 1 }).ok, false);
+    const edited = store.updateRoom(diningHost, roomId, {
+      title: '赛后烤肉加场',
+      courtNote: '园区西街炭火烤肉',
+      diningCapacity: 3,
+      diningCostMode: 'aa',
+    });
+    assert.equal(edited.ok, true);
+    if (!edited.ok) return;
+    assert.equal(edited.room.title, '赛后烤肉加场');
+    assert.equal(edited.room.diningCapacity, 3);
+    assert.equal(edited.room.diningCostMode, 'aa');
+
+    // 8. Host cannot leave directly (must end or dissolve); joined member CAN leave or be kicked
+    const hostLeave = store.leaveRoom(diningHost, roomId);
+    assert.equal(hostLeave.ok, false);
+    if (!hostLeave.ok) assert.equal(hostLeave.status, 400);
+
+    const kickRes = store.kickRoomMember(diningHost, roomId, applicantReg.user.id);
+    assert.equal(kickRes.ok, true);
+    if (kickRes.ok) {
+      assert.equal(kickRes.room?.diningMembers?.length, 1);
+    }
+
+    // 9. Host ends dining room -> archived into roomHistory
+    const ended = store.updateRoomStatus(diningHost, roomId, 'ended');
+    assert.equal(ended.ok, true);
+    if (!ended.ok) return;
+    assert.equal(ended.room.status, 'ended');
+    const bootAfterEnd = store.getBootstrap(diningHost);
+    assert.equal(bootAfterEnd.rooms.some((r) => r.id === roomId), false);
+    assert.equal(bootAfterEnd.roomHistory.some((r) => r.id === roomId), true);
+
+    const hostActivity = store.getPublicPlayerActivity(diningHost.id);
+    assert.equal(hostActivity.ok, true);
+    if (hostActivity.ok) {
+      const entry = hostActivity.activity.joinedRooms.find((r) => r.roomId === roomId);
+      assert.equal(entry?.status, 'ended');
+      assert.equal(entry?.roleLabel, '约饭房主');
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('dining anti-tamper invite links bind strictly to target invitee, redact tokens in bootstrap, and block replay/forged links', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const hostReg = store.register({ nickname: '防篡改房主', account: 'THOST', password: 'password123' });
+    const targetReg = store.register({ nickname: '目标受邀人', account: 'TTARG', password: 'password123' });
+    const attackerReg = store.register({ nickname: '篡改链接者', account: 'TATK', password: 'password123' });
+    assert.equal(hostReg.ok && targetReg.ok && attackerReg.ok, true);
+    if (!hostReg.ok || !targetReg.ok || !attackerReg.ok) return;
+
+    const granted = store.adminUpdateUser(superLogin.user, hostReg.user.id, {
+      canCreateDining: true,
+    });
+    assert.equal(granted.ok, true);
+    if (!granted.ok) return;
+    const host = granted.user;
+
+    const created = store.createRoom(host, {
+      mode: 'dining',
+      title: '专属链接火锅局',
+      courtNote: '园区火锅店',
+      scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      diningCapacity: 4,
+      diningCostMode: 'aa',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    // Host sends invite to targetReg
+    const invited = store.inviteToRoom(host, roomId, targetReg.user.id, 'dining');
+    assert.equal(invited.ok, true);
+    if (!invited.ok) return;
+    const inviteId = invited.inviteId;
+
+    // 1. secretToken MUST be stripped from bootstrap for EVERY user
+    for (const viewer of [null, host, targetReg.user, attackerReg.user, superLogin.user]) {
+      const bootRoom = store.getBootstrap(viewer).rooms.find((r) => r.id === roomId)!;
+      for (const inv of bootRoom.invites ?? []) {
+        assert.equal(inv.secretToken, undefined);
+      }
+    }
+
+    // 2. Only host can retrieve the single-recipient secret token
+    const targetLinkAttempt = store.getDiningInviteToken(targetReg.user, roomId, inviteId);
+    assert.equal(targetLinkAttempt.ok, false);
+    if (!targetLinkAttempt.ok) assert.equal(targetLinkAttempt.status, 403);
+
+    const attackerLinkAttempt = store.getDiningInviteToken(attackerReg.user, roomId, inviteId);
+    assert.equal(attackerLinkAttempt.ok, false);
+    if (!attackerLinkAttempt.ok) assert.equal(attackerLinkAttempt.status, 403);
+
+    const superLinkAttempt = store.getDiningInviteToken(superLogin.user, roomId, inviteId);
+    assert.equal(superLinkAttempt.ok, false);
+    if (!superLinkAttempt.ok) assert.equal(superLinkAttempt.status, 403);
+
+    const hostLink = store.getDiningInviteToken(host, roomId, inviteId);
+    assert.equal(hostLink.ok, true);
+    if (!hostLink.ok) return;
+    const token = hostLink.token;
+    assert.ok(token.length >= 32);
+
+    // 3. Resolution matrix:
+    // Logged out -> auth_required (without leaking room details or invitee identity)
+    const anonResolve = store.resolveDiningInviteByToken(null, token);
+    assert.equal(anonResolve.status, 'auth_required');
+    assert.equal(anonResolve.room, undefined);
+    assert.equal(anonResolve.invite, undefined);
+
+    // Tampered token -> invalid
+    const tamperedToken = `${token.slice(0, -2)}xx`;
+    const tamperedResolve = store.resolveDiningInviteByToken(targetReg.user, tamperedToken);
+    assert.equal(tamperedResolve.status, 'invalid');
+
+    // Wrong logged-in user (attacker) -> forbidden on resolve (no room details leaked), 403 on respond
+    const attackerResolve = store.resolveDiningInviteByToken(attackerReg.user, token);
+    assert.equal(attackerResolve.status, 'forbidden');
+    assert.equal(attackerResolve.room, undefined);
+
+    const attackerRespond = store.respondDiningInviteByToken(attackerReg.user, token, 'accept');
+    assert.equal(attackerRespond.ok, false);
+    if (!attackerRespond.ok) assert.equal(attackerRespond.status, 403);
+
+    // Confirm attacker did NOT enter room
+    const roomCheck = store.getBootstrap(host).rooms.find((r) => r.id === roomId)!;
+    assert.equal(roomCheck.diningMembers?.length, 1);
+
+    // 4. Exact target invitee resolves as valid and accepts directly without second approval
+    const validResolve = store.resolveDiningInviteByToken(targetReg.user, token);
+    assert.equal(validResolve.status, 'valid');
+    assert.equal(validResolve.room?.id, roomId);
+    assert.equal(validResolve.invite?.secretToken, undefined);
+
+    const acceptRes = store.respondDiningInviteByToken(targetReg.user, token, 'accept');
+    assert.equal(acceptRes.ok, true);
+    if (!acceptRes.ok) return;
+    assert.equal(acceptRes.room.diningMembers?.some((m) => m.userId === targetReg.user.id), true);
+
+    // 5. Single-use token is destroyed immediately after acceptance -> replay is rejected
+    const replayResolve = store.resolveDiningInviteByToken(targetReg.user, token);
+    assert.equal(replayResolve.status, 'invalid');
+    const replayRespond = store.respondDiningInviteByToken(targetReg.user, token, 'accept');
+    assert.equal(replayRespond.ok, false);
+    if (!replayRespond.ok) assert.equal(replayRespond.status, 404);
+
+    // 6. Joined non-host invitee still cannot invite others or dissolve room
+    const joinedInvite = store.inviteToRoom(targetReg.user, roomId, attackerReg.user.id, 'dining');
+    assert.equal(joinedInvite.ok, false);
+    if (!joinedInvite.ok) assert.equal(joinedInvite.status, 403);
+    const joinedDelete = store.deleteRoom(targetReg.user, roomId);
+    assert.equal(joinedDelete.ok, false);
+    if (!joinedDelete.ok) assert.equal(joinedDelete.status, 403);
+
+    // Host can dissolve the dining room
+    assert.equal(store.deleteRoom(host, roomId).ok, true);
+    assert.equal(store.getBootstrap(host).rooms.some((r) => r.id === roomId), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('super_admin can directly create and host dining rooms while remaining blocked from creating basketball rooms', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+    assert.equal(superLogin.user.canCreateDining, true);
+
+    const playerReg = store.register({ nickname: '超管饭友', account: 'SAFD1', password: 'password123' });
+    assert.equal(playerReg.ok, true);
+    if (!playerReg.ok) return;
+
+    const futureIso = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    // Super admin is still blocked from creating basketball court rooms
+    const bballBlocked = store.createRoom(superLogin.user, {
+      mode: 'half_3v3',
+      title: '超管约球测试',
+      courtNote: '西区1号场',
+      scheduledAt: futureIso,
+    });
+    assert.equal(bballBlocked.ok, false);
+    if (!bballBlocked.ok) assert.equal(bballBlocked.status, 403);
+
+    // Super admin CAN directly create and host a dining room
+    const diningCreated = store.createRoom(superLogin.user, {
+      mode: 'dining',
+      title: '超管组局火锅',
+      courtNote: '园区潮汕牛肉火锅',
+      scheduledAt: futureIso,
+      diningCapacity: 8,
+      diningCostMode: 'host_treat',
+    });
+    assert.equal(diningCreated.ok, true);
+    if (!diningCreated.ok) return;
+    const roomId = diningCreated.room.id;
+    assert.equal(diningCreated.room.creatorId, superLogin.user.id);
+    assert.equal(diningCreated.room.diningMembers?.length, 1);
+
+    // Bootstrap enriches super_admin member with isSystemAdmin: true
+    const bootRoom = store.getBootstrap(superLogin.user).rooms.find((r) => r.id === roomId)!;
+    assert.equal(bootRoom.diningMembers?.[0]?.isSystemAdmin, true);
+
+    // Super admin as dining host can invite a player and fetch personal anti-tamper link
+    const invited = store.inviteToRoom(superLogin.user, roomId, playerReg.user.id, 'dining');
+    assert.equal(invited.ok, true);
+    if (!invited.ok) return;
+    const link = store.getDiningInviteToken(superLogin.user, roomId, invited.inviteId);
+    assert.equal(link.ok, true);
+    if (!link.ok) return;
+
+    // Invited player joins directly
+    const accepted = store.respondDiningInviteByToken(playerReg.user, link.token, 'accept');
+    assert.equal(accepted.ok, true);
+    if (!accepted.ok) return;
+    assert.equal(accepted.room.diningMembers?.length, 2);
+
+    // Super admin can dissolve the dining room
+    assert.equal(store.deleteRoom(superLogin.user, roomId).ok, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('dining open invite link is host-only to generate, never leaks in bootstrap, lets multiple roster players join directly, and preserves 1-to-1 anti-tamper links', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const hostReg = store.register({ nickname: '公开链房主', account: 'OHOST', password: 'password123' });
+    const adminReg = store.register({ nickname: '公开链管理', account: 'OADM', password: 'password123' });
+    const p1Reg = store.register({ nickname: '饭友一号', account: 'OPLR1', password: 'password123' });
+    const p2Reg = store.register({ nickname: '饭友二号', account: 'OPLR2', password: 'password123' });
+    const p3Reg = store.register({ nickname: '受邀饭友三号', account: 'OPLR3', password: 'password123' });
+    assert.equal(hostReg.ok && adminReg.ok && p1Reg.ok && p2Reg.ok && p3Reg.ok, true);
+    if (!hostReg.ok || !adminReg.ok || !p1Reg.ok || !p2Reg.ok || !p3Reg.ok) return;
+
+    const promoted = store.adminUpdateUser(superLogin.user, adminReg.user.id, { role: 'admin' });
+    const granted = store.adminUpdateUser(superLogin.user, hostReg.user.id, { canCreateDining: true });
+    assert.equal(promoted.ok && granted.ok, true);
+    if (!promoted.ok || !granted.ok) return;
+
+    const host = granted.user;
+    const delegatedAdmin = promoted.user;
+
+    const created = store.createRoom(host, {
+      mode: 'dining',
+      title: '公开链接烧烤局',
+      courtNote: '园区炭火烧烤',
+      scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+      diningCapacity: 5,
+      diningCostMode: 'aa',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    // 1. Only host can generate/fetch the open invite link token
+    for (const nonHost of [p1Reg.user, delegatedAdmin, superLogin.user]) {
+      const denied = store.getDiningOpenInviteToken(nonHost, roomId);
+      assert.equal(denied.ok, false);
+      if (!denied.ok) assert.equal(denied.status, 403);
+    }
+
+    const hostOpenLink = store.getDiningOpenInviteToken(host, roomId);
+    assert.equal(hostOpenLink.ok, true);
+    if (!hostOpenLink.ok) return;
+    const openToken = hostOpenLink.token;
+    assert.ok(openToken.length >= 32);
+
+    // Calling again returns the same persisted token
+    const hostOpenLink2 = store.getDiningOpenInviteToken(host, roomId);
+    assert.equal(hostOpenLink2.ok, true);
+    if (hostOpenLink2.ok) assert.equal(hostOpenLink2.token, openToken);
+
+    // 2. diningOpenInviteToken NEVER leaks in getBootstrap for ANY viewer
+    for (const viewer of [null, host, p1Reg.user, delegatedAdmin, superLogin.user]) {
+      const bootRoom = store.getBootstrap(viewer).rooms.find((r) => r.id === roomId)!;
+      assert.equal(bootRoom.diningOpenInviteToken, undefined);
+    }
+
+    // 3. Even when external applications are locked, anyone with the open link can join directly
+    assert.equal(store.updateRoom(host, roomId, { diningJoinLocked: true }).ok, true);
+
+    // Anonymous viewer gets auth_required without leaking room payload
+    const anonResolve = store.resolveDiningInviteByToken(null, openToken);
+    assert.equal(anonResolve.status, 'auth_required');
+    assert.equal(anonResolve.openInvite, true);
+    assert.equal(anonResolve.room, undefined);
+
+    // Tampered open token -> invalid
+    const tampered = store.resolveDiningInviteByToken(p1Reg.user, `${openToken.slice(0, -2)}zz`);
+    assert.equal(tampered.status, 'invalid');
+
+    // Player 1 resolves & joins directly
+    const r1 = store.resolveDiningInviteByToken(p1Reg.user, openToken);
+    assert.equal(r1.status, 'valid');
+    assert.equal(r1.openInvite, true);
+    assert.equal(r1.room?.id, roomId);
+    assert.equal(r1.room?.diningOpenInviteToken, undefined);
+
+    const join1 = store.respondDiningInviteByToken(p1Reg.user, openToken, 'accept');
+    assert.equal(join1.ok, true);
+    if (!join1.ok) return;
+    assert.equal(join1.room.diningMembers?.some((m) => m.userId === p1Reg.user.id), true);
+
+    // Joined non-host member STILL cannot fetch the open invite link
+    const joinedFetch = store.getDiningOpenInviteToken(p1Reg.user, roomId);
+    assert.equal(joinedFetch.ok, false);
+    if (!joinedFetch.ok) assert.equal(joinedFetch.status, 403);
+
+    // Player 2 can ALSO resolve & join directly via the same reusable open link
+    const r2 = store.resolveDiningInviteByToken(p2Reg.user, openToken);
+    assert.equal(r2.status, 'valid');
+    assert.equal(r2.openInvite, true);
+    const join2 = store.respondDiningInviteByToken(p2Reg.user, openToken, 'accept');
+    assert.equal(join2.ok, true);
+    if (!join2.ok) return;
+    assert.equal(join2.room.diningMembers?.some((m) => m.userId === p2Reg.user.id), true);
+
+    // Hidden system admin cannot join via open link
+    const sysJoin = store.respondDiningInviteByToken(superLogin.user, openToken, 'accept');
+    assert.equal(sysJoin.ok, false);
+    if (!sysJoin.ok) assert.equal(sysJoin.status, 403);
+
+    // 4. 1-to-1 personal anti-tamper link STILL rejects non-invitees strictly
+    const personalInvite = store.inviteToRoom(host, roomId, p3Reg.user.id, 'dining');
+    assert.equal(personalInvite.ok, true);
+    if (!personalInvite.ok) return;
+    const personalLink = store.getDiningInviteToken(host, roomId, personalInvite.inviteId);
+    assert.equal(personalLink.ok, true);
+    if (!personalLink.ok) return;
+
+    const wrongUserResolve = store.resolveDiningInviteByToken(delegatedAdmin, personalLink.token);
+    assert.equal(wrongUserResolve.status, 'forbidden');
+    const wrongUserAccept = store.respondDiningInviteByToken(delegatedAdmin, personalLink.token, 'accept');
+    assert.equal(wrongUserAccept.ok, false);
+    if (!wrongUserAccept.ok) assert.equal(wrongUserAccept.status, 403);
+
+    const p3Accept = store.respondDiningInviteByToken(p3Reg.user, personalLink.token, 'accept');
+    assert.equal(p3Accept.ok, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('dining rooms auto-archive into roomHistory 1 hour after start while basketball rooms remain active until 2 hours', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const hostReg = store.register({ nickname: '归档测试房主', account: 'AHOST', password: 'password123' });
+    assert.equal(hostReg.ok, true);
+    if (!hostReg.ok) return;
+    const granted = store.adminUpdateUser(superLogin.user, hostReg.user.id, { canCreateDining: true });
+    assert.equal(granted.ok, true);
+    if (!granted.ok) return;
+    const host = granted.user;
+
+    const futureIso = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const diningRes = store.createRoom(host, {
+      mode: 'dining',
+      title: '1小时归档火锅局',
+      courtNote: '园区老火锅',
+      scheduledAt: futureIso,
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+    });
+    const bballRes = store.createRoom(host, {
+      mode: 'half_3v3',
+      title: '2小时归档约球局',
+      courtNote: '园区西场',
+      scheduledAt: futureIso,
+    });
+    assert.equal(diningRes.ok && bballRes.ok, true);
+    if (!diningRes.ok || !bballRes.ok) return;
+
+    // Generate open invite link on dining room so we verify it is stripped on archive
+    assert.equal(store.getDiningOpenInviteToken(host, diningRes.room.id).ok, true);
+
+    const startedDining = store.updateRoomStatus(host, diningRes.room.id, 'playing');
+    const startedBball = store.updateRoomStatus(host, bballRes.room.id, 'playing');
+    assert.equal(startedDining.ok && startedBball.ok, true);
+    if (!startedDining.ok || !startedBball.ok) return;
+
+    const startMs = Date.parse(startedDining.room.startedAt!);
+
+    // At +59 minutes: both rooms still active
+    const at59m = new Date(startMs + 59 * 60_000);
+    store.ensureDailyFreshness(at59m);
+    const boot59 = store.getBootstrap(host);
+    assert.equal(boot59.rooms.some((r) => r.id === diningRes.room.id), true);
+    assert.equal(boot59.rooms.some((r) => r.id === bballRes.room.id), true);
+
+    // At +60m01s: dining room archived into roomHistory (token stripped), basketball room still active
+    const at60m = new Date(startMs + 60 * 60_000 + 1000);
+    assert.equal(store.ensureDailyFreshness(at60m), true);
+    const boot60 = store.getBootstrap(host);
+    assert.equal(boot60.rooms.some((r) => r.id === diningRes.room.id), false);
+    assert.equal(boot60.rooms.some((r) => r.id === bballRes.room.id), true);
+
+    const archivedDining = boot60.roomHistory.find((r) => r.id === diningRes.room.id);
+    assert.ok(archivedDining);
+    assert.equal(archivedDining?.status, 'ended');
+    assert.equal(archivedDining?.roomKind, 'dining');
+    assert.equal(archivedDining?.diningOpenInviteToken, undefined);
+
+    // At +120m01s: basketball room also archives
+    const at120m = new Date(startMs + 120 * 60_000 + 1000);
+    assert.equal(store.ensureDailyFreshness(at120m), true);
+    const boot120 = store.getBootstrap(host);
+    assert.equal(boot120.rooms.some((r) => r.id === bballRes.room.id), false);
+    assert.equal(boot120.roomHistory.some((r) => r.id === bballRes.room.id), true);
+  } finally {
+    cleanup();
+  }
+});
+
+

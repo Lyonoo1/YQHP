@@ -10,8 +10,11 @@ import type {
   AiUsagePeriod,
   AiUserDetailResponse,
   BootstrapResponse,
+  DiningCostMode,
+  DiningInviteResolveResponse,
   PublicPlayer,
   PublicUserActivityResponse,
+  RoomInviteRecord,
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
@@ -217,6 +220,8 @@ export const api = {
     mode: RoomMode;
     benchLimit: number;
     scheduledAt?: string;
+    diningCapacity?: number;
+    diningCostMode?: DiningCostMode;
   }): Promise<BootstrapResponse> {
     return request('/api/rooms', {
       method: 'POST',
@@ -254,6 +259,9 @@ export const api = {
       scheduledAt?: string;
       mode?: RoomMode;
       benchLimit?: number;
+      diningCapacity?: number;
+      diningCostMode?: DiningCostMode;
+      diningJoinLocked?: boolean;
     },
   ): Promise<BootstrapResponse> {
     return request(`/api/rooms/${encodeURIComponent(roomId)}`, {
@@ -279,7 +287,7 @@ export const api = {
     roomId: string,
     targetPlayerId: string,
     team: RoomTeamSlot,
-  ): Promise<BootstrapResponse> {
+  ): Promise<BootstrapResponse & { inviteId?: string }> {
     return request(`/api/rooms/${encodeURIComponent(roomId)}/invite`, {
       method: 'POST',
       body: JSON.stringify({ targetPlayerId, team }),
@@ -309,6 +317,62 @@ export const api = {
     );
   },
 
+  getDiningInviteLinkToken(
+    roomId: string,
+    inviteId: string,
+  ): Promise<{ token: string; invite: RoomInviteRecord; roomId: string }> {
+    return request(
+      `/api/rooms/${encodeURIComponent(roomId)}/invites/${encodeURIComponent(inviteId)}/link`,
+    );
+  },
+
+  requestJoinDining(roomId: string, note?: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/join-requests`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+  },
+
+  withdrawDiningJoinRequest(roomId: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/join-requests/me`, {
+      method: 'DELETE',
+    });
+  },
+
+  respondDiningJoinRequest(
+    roomId: string,
+    requestId: string,
+    action: 'approve' | 'reject',
+  ): Promise<BootstrapResponse> {
+    return request(
+      `/api/rooms/${encodeURIComponent(roomId)}/join-requests/${encodeURIComponent(requestId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      },
+    );
+  },
+
+  getDiningOpenInviteLink(roomId: string): Promise<{ token: string; roomId: string }> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/dining-open-link`);
+  },
+
+  resolveDiningInvite(token: string): Promise<DiningInviteResolveResponse> {
+    return request<DiningInviteResolveResponse>(
+      `/api/dining-invites/resolve?token=${encodeURIComponent(token)}`,
+    );
+  },
+
+  respondDiningInvite(
+    token: string,
+    action: 'accept' | 'decline',
+  ): Promise<BootstrapResponse> {
+    return request('/api/dining-invites/respond', {
+      method: 'POST',
+      body: JSON.stringify({ token, action }),
+    });
+  },
+
   adminListUsers(): Promise<AdminUsersResponse> {
     return request<AdminUsersResponse>('/api/admin/users');
   },
@@ -326,6 +390,7 @@ export const api = {
     jerseyNumber?: string;
     avatarBg?: string;
     role?: UserRole;
+    canCreateDining?: boolean;
   }): Promise<{
     user: PublicPlayer;
     users: AdminUserAccount[];
@@ -346,6 +411,7 @@ export const api = {
       jerseyNumber?: string;
       avatarBg?: string;
       role?: UserRole;
+      canCreateDining?: boolean;
     },
   ): Promise<{
     user: PublicPlayer;

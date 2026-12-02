@@ -7,7 +7,7 @@ test('stepSmoothDrain reveals characters steadily at 60fps and accumulates carry
   let carry = 0;
   const reveals: number[] = [];
 
-  for (let frame = 0; frame < 30 && pending > 0; frame += 1) {
+  for (let frame = 0; frame < 45 && pending > 0; frame += 1) {
     const step = stepSmoothDrain({
       pendingCodePoints: pending,
       dtMs: 16.67,
@@ -20,7 +20,7 @@ test('stepSmoothDrain reveals characters steadily at 60fps and accumulates carry
   }
 
   assert.equal(pending, 0, 'all queued characters should drain cleanly');
-  assert.ok(reveals.length > 5, '10 chars should glide across multiple frames rather than popping in 1');
+  assert.ok(reveals.length > 10, '10 chars should glide gently across multiple frames');
   assert.ok(Math.max(...reveals) <= 2, 'small queue should reveal smoothly without sudden spikes');
 });
 
@@ -38,7 +38,7 @@ test('stepSmoothDrain accelerates smoothly for large bursts and finishes briskly
     streamFinished: true,
   });
 
-  assert.ok(burstLive.take >= 3 && burstLive.take <= 7, 'large burst accelerates smoothly');
+  assert.ok(burstLive.take >= 1 && burstLive.take <= 3, 'large burst glides calmly without rushing');
   assert.ok(burstDone.take >= burstLive.take, 'finished stream drains at least as fast as live');
 
   const empty = stepSmoothDrain({

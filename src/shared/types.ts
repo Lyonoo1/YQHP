@@ -1,6 +1,8 @@
-export type RoomCourtType = 'half' | 'full';
-export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5';
-export type RoomTeamSlot = 'red' | 'blue' | 'bench';
+export type RoomKind = 'basketball' | 'dining';
+export type RoomCourtType = 'half' | 'full' | 'dining';
+export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5' | 'dining';
+export type RoomTeamSlot = 'red' | 'blue' | 'bench' | 'dining';
+export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
 export type LeaderboardSort = 'heat' | 'highest' | 'lowest';
@@ -14,12 +16,14 @@ export interface PublicPlayer {
   avatarBg?: string;
   role?: UserRole;
   hiddenFromRoster?: boolean;
+  canCreateDining?: boolean;
   createdAt: string;
 }
 
 export interface AdminUserAccount extends PublicPlayer {
   role: UserRole;
   hiddenFromRoster: boolean;
+  canCreateDining: boolean;
   isDefaultPassword: boolean;
   isOnline: boolean;
   receivedRatingsCount: number;
@@ -160,6 +164,7 @@ export interface RoomSlotMember {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  isSystemAdmin?: boolean;
   joinedAt: string;
 }
 
@@ -171,11 +176,38 @@ export interface RoomInviteRecord {
   inviteeNickname: string;
   inviteeJerseyNumber: string;
   targetTeam: RoomTeamSlot;
+  secretToken?: string;
   createdAt: string;
+}
+
+export interface DiningJoinRequest {
+  id: string;
+  userId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface DiningInviteResolveResponse {
+  status:
+    | 'auth_required'
+    | 'valid'
+    | 'forbidden'
+    | 'invalid'
+    | 'already_joined'
+    | 'room_full'
+    | 'room_ended';
+  error?: string;
+  openInvite?: boolean;
+  room?: MatchRoom;
+  invite?: RoomInviteRecord;
 }
 
 export interface MatchRoom {
   id: string;
+  roomKind?: RoomKind;
   title: string;
   courtNote: string;
   courtType: RoomCourtType;
@@ -188,6 +220,12 @@ export interface MatchRoom {
   redTeam: (RoomSlotMember | null)[];
   blueTeam: (RoomSlotMember | null)[];
   bench: RoomSlotMember[];
+  diningCapacity?: number;
+  diningCostMode?: DiningCostMode;
+  diningJoinLocked?: boolean;
+  diningOpenInviteToken?: string;
+  diningMembers?: RoomSlotMember[];
+  joinRequests?: DiningJoinRequest[];
   invites?: RoomInviteRecord[];
   scheduledAt?: string;
   startedAt?: string;

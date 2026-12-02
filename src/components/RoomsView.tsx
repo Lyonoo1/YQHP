@@ -17,23 +17,38 @@ import {
   History,
   ChevronRight,
   Search,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
+  buildDiningInviteLink,
   buildRoomInviteLink,
+  canCreateDiningRoom,
   canKickRoomMember,
   canManageRoom,
+  DINING_CAPACITY_PRESETS,
+  DINING_COST_MODE_LABELS,
+  DINING_DEFAULT_CAPACITY,
+  DINING_MAX_CAPACITY,
+  DINING_MIN_CAPACITY,
+  formatDiningInviteShareText,
+  formatDiningOpenInviteShareText,
   formatRoomInviteShareText,
   formatRoomScheduleLabel,
   getDefaultRoomScheduledAt,
+  getDiningCapacity,
+  getDiningMembers,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
+  isDiningRoom,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
+  DiningCostMode,
+  DiningJoinRequest,
   MatchRoom,
   PublicPlayer,
   RoomCourtType,
@@ -44,6 +59,7 @@ import type {
 } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
+import { DiningRoomCard } from './DiningRoomCard';
 import { RoomInviteModal } from './RoomInviteModal';
 import { UpcomingRoomsCarousel } from './UpcomingRoomsCarousel';
 
@@ -62,11 +78,13 @@ interface RoomsViewProps {
 
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
 const BENCH_OPTIONS = [0, 2, 4, 6];
+const DINING_COST_OPTIONS: DiningCostMode[] = ['aa', 'host_treat', 'tbd'];
 const HISTORY_PAGE_SIZE = 10;
 const TEAM_LABEL_MAP: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  dining: '约饭席位',
 };
 
 function toLocalDateTimeInputValue(date: Date): string {
@@ -97,12 +115,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   onViewActivity,
 }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'basketball' | 'dining'>('all');
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
   const [createOpen, setCreateOpen] = useState(false);
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
   const [mode, setMode] = useState<RoomMode>('half_3v3');
   const [benchLimit, setBenchLimit] = useState<number>(4);
+  const [diningCapacity, setDiningCapacity] = useState<number>(DINING_DEFAULT_CAPACITY);
+  const [diningCostMode, setDiningCostMode] = useState<DiningCostMode>('aa');
   const [title, setTitle] = useState('');
   const [courtNote, setCourtNote] = useState('');
   const [scheduledAtInput, setScheduledAtInput] = useState<string>(() =>
@@ -114,6 +135,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [editCourtNote, setEditCourtNote] = useState('');
   const [editScheduledAt, setEditScheduledAt] = useState('');
   const [editBenchLimit, setEditBenchLimit] = useState<number>(0);
+  const [editDiningCapacity, setEditDiningCapacity] = useState<number>(DINING_DEFAULT_CAPACITY);
+  const [editDiningCostMode, setEditDiningCostMode] = useState<DiningCostMode>('aa');
   const [savingEdit, setSavingEdit] = useState(false);
   const [busyRoomId, setBusyRoomId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -130,34 +153,57 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     teamLabel: string;
     wasHost: boolean;
     remainingAfterKick: number;
+    isDining?: boolean;
   } | null>(null);
   const [kicking, setKicking] = useState(false);
+
+  const allowCreateDining = canCreateDiningRoom(currentUser);
+  const isDiningOnlySuperAdmin = Boolean(
+    currentUser?.role === 'super_admin' && currentUser.hiddenFromRoster,
+  );
 
   const liveEditingRoom = useMemo(() => {
     if (!editingRoom) return null;
     return rooms.find((r) => r.id === editingRoom.id) ?? editingRoom;
   }, [rooms, editingRoom]);
 
+  const historyCounts = useMemo(() => {
+    let basketball = 0;
+    let dining = 0;
+    for (const r of roomHistory) {
+      if (isDiningRoom(r)) dining += 1;
+      else basketball += 1;
+    }
+    return { all: roomHistory.length, basketball, dining };
+  }, [roomHistory]);
+
   const filteredHistory = useMemo(() => {
+    const byType =
+      historyFilter === 'all'
+        ? roomHistory
+        : roomHistory.filter((room) =>
+            historyFilter === 'dining' ? isDiningRoom(room) : !isDiningRoom(room),
+          );
     const q = historyQuery.trim().toLowerCase();
-    if (!q) return roomHistory;
-    return roomHistory.filter((room) => {
+    if (!q) return byType;
+    return byType.filter((room) => {
       if (
         room.title.toLowerCase().includes(q) ||
         room.courtNote.toLowerCase().includes(q) ||
         room.creatorNickname.toLowerCase().includes(q) ||
-        ROOM_MODE_CONFIGS[room.mode].label.toLowerCase().includes(q)
+        (ROOM_MODE_CONFIGS[room.mode]?.label ?? '').toLowerCase().includes(q)
       ) {
         return true;
       }
       const rosterNames = [
+        ...getDiningMembers(room).map((m) => m.nickname),
         ...room.redTeam.filter(Boolean).map((m) => m!.nickname),
         ...room.blueTeam.filter(Boolean).map((m) => m!.nickname),
         ...room.bench.map((b) => b.nickname),
       ];
       return rosterNames.some((name) => name.toLowerCase().includes(q));
     });
-  }, [roomHistory, historyQuery]);
+  }, [roomHistory, historyFilter, historyQuery]);
 
   const openEditModal = (room: MatchRoom) => {
     setEditingRoom(room);
@@ -171,6 +217,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         : getDefaultScheduleInput(),
     );
     setEditBenchLimit(room.benchLimit);
+    setEditDiningCapacity(getDiningCapacity(room));
+    setEditDiningCostMode(room.diningCostMode ?? 'aa');
   };
 
   const handleEditModeSelect = (nextMode: RoomMode) => {
@@ -193,6 +241,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         parsedDate && Number.isFinite(parsedDate.getTime())
           ? parsedDate.toISOString()
           : undefined;
+      if (isDiningRoom(liveEditingRoom)) {
+        const next = await api.updateRoom(liveEditingRoom.id, {
+          title: editTitle.trim(),
+          courtNote: editCourtNote.trim(),
+          scheduledAt,
+          diningCapacity: editDiningCapacity,
+          diningCostMode: editDiningCostMode,
+        });
+        onDataUpdate(next);
+        setEditingRoom(null);
+        onToast('约饭局信息已更新');
+        return;
+      }
       const isPlaying = getRoomDisplayState(liveEditingRoom, now) === 'playing';
       const effectiveMode = isPlaying ? liveEditingRoom.mode : editMode;
       const next = await api.updateRoom(liveEditingRoom.id, {
@@ -257,6 +318,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setHistoryOpen(false);
     } else {
       setHistoryOpen(true);
+      setHistoryFilter('all');
       setHistoryQuery('');
       setHistoryVisibleLimit((prev) => Math.max(prev, historyIdx + 1));
     }
@@ -282,7 +344,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     if (!currentUser) return [];
     const list: { room: MatchRoom; invite: RoomInviteRecord }[] = [];
     for (const room of rooms) {
-      if (getRoomDisplayState(room, now) === 'playing') continue;
+      if (!isDiningRoom(room) && getRoomDisplayState(room, now) === 'playing') continue;
       for (const invite of room.invites ?? []) {
         if (invite.inviteeId === currentUser.id) {
           list.push({ room, invite });
@@ -297,6 +359,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
+    if (isDiningOnlySuperAdmin) {
+      setCourtType('dining');
+      setMode('dining');
+    } else if (!canCreateDiningRoom(currentUser) && courtType === 'dining') {
+      setCourtType('half');
+      setMode('half_3v3');
+    }
     setScheduledAtInput(getDefaultScheduleInput());
     setCreateOpen(true);
   };
@@ -305,8 +374,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     setCourtType(nextType);
     if (nextType === 'half') {
       setMode('half_3v3');
-    } else {
+    } else if (nextType === 'full') {
       setMode('full_5v5');
+    } else {
+      setMode('dining');
     }
   };
 
@@ -323,18 +394,25 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         parsedDate && Number.isFinite(parsedDate.getTime())
           ? parsedDate.toISOString()
           : undefined;
+      const creatingDining = courtType === 'dining' || mode === 'dining';
       const next = await api.createRoom({
         title,
         courtNote,
-        mode,
-        benchLimit: mode === 'full_5v5' ? benchLimit : 0,
+        mode: creatingDining ? 'dining' : mode,
+        benchLimit: !creatingDining && mode === 'full_5v5' ? benchLimit : 0,
         scheduledAt,
+        diningCapacity: creatingDining ? diningCapacity : undefined,
+        diningCostMode: creatingDining ? diningCostMode : undefined,
       });
       onDataUpdate(next);
       setCreateOpen(false);
       setTitle('');
       setCourtNote('');
-      onToast('比赛房间已创建，你已自动加入红队 1 号位');
+      onToast(
+        creatingDining
+          ? '约饭局已发起！仅你可发送邀请、生成防篡改专属链接与审批申请'
+          : '比赛房间已创建，你已自动加入红队 1 号位',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '创建失败');
     } finally {
@@ -396,10 +474,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
-    const totalSeated =
-      room.redTeam.filter(Boolean).length +
-      room.blueTeam.filter(Boolean).length +
-      room.bench.length;
+    const dining = isDiningRoom(room);
+    const totalSeated = dining
+      ? getDiningMembers(room).length
+      : room.redTeam.filter(Boolean).length +
+        room.blueTeam.filter(Boolean).length +
+        room.bench.length;
     setKickTarget({
       roomId: room.id,
       roomTitle: room.title,
@@ -407,6 +487,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       teamLabel,
       wasHost: member.userId === room.creatorId,
       remainingAfterKick: Math.max(0, totalSeated - 1),
+      isDining: dining,
     });
   };
 
@@ -486,10 +567,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     try {
       const next = await api.respondToRoomInvite(roomId, invite.id, action);
       onDataUpdate(next);
+      const isDiningInvite = invite.targetTeam === 'dining';
       onToast(
         action === 'accept'
-          ? `已接受邀请并加入${TEAM_LABEL_MAP[invite.targetTeam]}`
-          : '已婉拒该约球邀请',
+          ? isDiningInvite
+            ? '已接受邀请，直接入局成功'
+            : `已接受邀请并加入${TEAM_LABEL_MAP[invite.targetTeam]}`
+          : isDiningInvite
+            ? '已婉拒该约饭邀请'
+            : '已婉拒该约球邀请',
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '处理邀请失败');
@@ -512,8 +598,156 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
+  const handleToggleDiningLock = async (room: MatchRoom) => {
+    if (!currentUser) return;
+    const nextLocked = !room.diningJoinLocked;
+    setBusyRoomId(room.id);
+    try {
+      const next = await api.updateRoom(room.id, { diningJoinLocked: nextLocked });
+      onDataUpdate(next);
+      onToast(
+        nextLocked
+          ? '已锁定外部加入申请，仍可通过邀请链接入局'
+          : '已开放外部加入申请（申请仍需你同意）',
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '切换报名锁失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleEndDining = async (room: MatchRoom) => {
+    if (!currentUser) return;
+    setBusyRoomId(room.id);
+    try {
+      const next = await api.updateRoomStatus(room.id, 'ended');
+      onDataUpdate(next);
+      onToast(`约饭「${room.title}」已结束并归档`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '结束饭局失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleDeleteDining = async (room: MatchRoom) => {
+    if (!currentUser) return;
+    setBusyRoomId(room.id);
+    try {
+      const next = await api.deleteRoom(room.id);
+      onDataUpdate(next);
+      onToast(`约饭「${room.title}」已解散`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '解散饭局失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleCopyDiningOpenLink = async (room: MatchRoom) => {
+    if (!currentUser) return;
+    setBusyRoomId(room.id);
+    try {
+      const { token } = await api.getDiningOpenInviteLink(room.id);
+      const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
+      const shareText = formatDiningOpenInviteShareText(room, url);
+      const ok = await copyTextToClipboard(shareText);
+      onToast(
+        ok
+          ? '已复制公开邀请链接（所有人点击均可直接加入）'
+          : '公开邀请链接已生成，请手动复制',
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '生成公开邀请链接失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleCopyDiningInviteLink = async (room: MatchRoom, inv: RoomInviteRecord) => {
+    if (!currentUser) return;
+    setBusyRoomId(room.id);
+    try {
+      const { token } = await api.getDiningInviteLinkToken(room.id, inv.id);
+      const url = buildDiningInviteLink(getAppShareBaseUrl(), token);
+      const shareText = formatDiningInviteShareText(room, url, {
+        inviteeNickname: inv.inviteeNickname,
+        inviterNickname: currentUser.nickname,
+      });
+      const ok = await copyTextToClipboard(shareText);
+      onToast(
+        ok
+          ? `已复制给 ${inv.inviteeNickname} 的本人专属防篡改链接`
+          : '专属邀请链接已生成，请手动复制',
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '获取专属链接失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleApplyDiningJoin = async (roomId: string, note?: string): Promise<boolean> => {
+    if (!currentUser) {
+      onRequireAuth();
+      return false;
+    }
+    setBusyRoomId(roomId);
+    try {
+      const next = await api.requestJoinDining(roomId, note);
+      onDataUpdate(next);
+      onToast('已提交约饭申请，等待房主同意');
+      return true;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '提交申请失败');
+      return false;
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleWithdrawDiningRequest = async (roomId: string) => {
+    if (!currentUser) return;
+    setBusyRoomId(roomId);
+    try {
+      const next = await api.withdrawDiningJoinRequest(roomId);
+      onDataUpdate(next);
+      onToast('已撤回约饭加入申请');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '撤回申请失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleRespondDiningJoinRequest = async (
+    roomId: string,
+    req: DiningJoinRequest,
+    action: 'approve' | 'reject',
+  ) => {
+    if (!currentUser) return;
+    setBusyRoomId(roomId);
+    try {
+      const next = await api.respondDiningJoinRequest(roomId, req.id, action);
+      onDataUpdate(next);
+      onToast(
+        action === 'approve'
+          ? `已同意 ${req.nickname} 加入约饭局`
+          : `已婉拒 ${req.nickname} 的入局申请`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '审批失败');
+    } finally {
+      setBusyRoomId(null);
+    }
+  };
+
   const isMemberInRoom = (room: MatchRoom, userId: string | undefined): boolean => {
     if (!userId) return false;
+    if (isDiningRoom(room)) {
+      return getDiningMembers(room).some((m) => m.userId === userId);
+    }
     return (
       room.redTeam.some((s) => s?.userId === userId) ||
       room.blueTeam.some((s) => s?.userId === userId) ||
@@ -522,6 +756,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   };
 
   const handleCopyPendingInviteLink = async (room: MatchRoom, inv: RoomInviteRecord) => {
+    if (isDiningRoom(room)) {
+      await handleCopyDiningInviteLink(room, inv);
+      return;
+    }
     const invitee = players.find((p) => p.id === inv.inviteeId);
     const url = buildRoomInviteLink(getAppShareBaseUrl(), {
       roomId: room.id,
@@ -551,12 +789,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             <h1 className="text-base font-bold text-[#141518]">园区自定义约球房</h1>
             <button
               type="button"
+              data-testid="rooms-records-btn"
               onClick={() => setHistoryOpen(true)}
-              aria-label={`查看约球记录，共 ${roomHistory.length} 场`}
+              aria-label={`查看记录，共 ${roomHistory.length} 条`}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4F5F7] hover:bg-[#E9ECEF] active:scale-[0.98] text-[11px] font-medium text-[#4B5563] hover:text-[#141518] transition-all tabular-nums shrink-0"
             >
               <History className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
-              <span>约球记录</span>
+              <span>记录</span>
               {roomHistory.length > 0 && (
                 <span className="text-[#6B7280]">{roomHistory.length}</span>
               )}
@@ -572,8 +811,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           onClick={openCreateModal}
           className="min-h-[44px] px-3.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-transform"
         >
-          <Plus className="w-4 h-4" />
-          <span>创建房间</span>
+          {isDiningOnlySuperAdmin ? (
+            <>
+              <UtensilsCrossed className="w-4 h-4" />
+              <span>发起约饭</span>
+            </>
+          ) : (
+            <>
+              <Plus className="w-4 h-4" />
+              <span>创建房间</span>
+            </>
+          )}
         </button>
       </section>
 
@@ -585,56 +833,82 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             >
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#C60100]">
                 <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>收到 {myIncomingInvites.length} 条约球邀请</span>
+                <span>收到 {myIncomingInvites.length} 条专属邀请</span>
               </div>
               <div className="space-y-2">
-                {myIncomingInvites.map(({ room, invite }) => (
-                  <div
-                    key={invite.id}
-                    className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] px-3 py-2.5 flex items-center justify-between gap-2.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-[#141518] leading-snug">
-                        {invite.inviterNickname} 邀请你加入「{room.title}」
-                        <span
-                          className={
-                            invite.targetTeam === 'red'
-                              ? 'text-[#B91C1C] ml-1'
-                              : invite.targetTeam === 'blue'
-                                ? 'text-[#1D4ED8] ml-1'
-                                : 'text-[#374151] ml-1'
+                {myIncomingInvites.map(({ room, invite }) => {
+                  const diningInvite = isDiningRoom(room);
+                  return (
+                    <div
+                      key={invite.id}
+                      className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2.5 ${
+                        diningInvite
+                          ? 'bg-[#FFFBEB]/70 border-[#FDE68A]'
+                          : 'bg-[#FAFBFD] border-[#E6E8EC]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-[#141518] leading-snug">
+                          {diningInvite ? (
+                            <>
+                              <span className="inline-flex items-center px-1.5 py-0.5 mr-1 rounded bg-[#C60100] text-white text-[10px] font-bold">
+                                约饭
+                              </span>
+                              {invite.inviterNickname} 专属邀请你参加「{room.title}」
+                            </>
+                          ) : (
+                            <>
+                              {invite.inviterNickname} 邀请你加入「{room.title}」
+                              <span
+                                className={
+                                  invite.targetTeam === 'red'
+                                    ? 'text-[#B91C1C] ml-1'
+                                    : invite.targetTeam === 'blue'
+                                      ? 'text-[#1D4ED8] ml-1'
+                                      : 'text-[#374151] ml-1'
+                                }
+                              >
+                                {TEAM_LABEL_MAP[invite.targetTeam]}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
+                          {diningInvite
+                            ? `${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · ${room.courtNote || '餐厅待定'} · 本人确认直接入局`
+                            : `${ROOM_MODE_CONFIGS[room.mode].label} · ${room.courtNote}`}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyRoomId === room.id}
+                          onClick={() => handleRespondInvite(room.id, invite, 'accept')}
+                          aria-label={
+                            diningInvite
+                              ? `接受 ${invite.inviterNickname} 的约饭邀请直接入局`
+                              : `接受 ${invite.inviterNickname} 的邀请加入${TEAM_LABEL_MAP[invite.targetTeam]}`
                           }
+                          className={`min-h-[36px] px-2.5 rounded-lg text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                            diningInvite ? 'bg-[#D97706] hover:bg-[#B45309]' : 'bg-[#C60100]'
+                          }`}
                         >
-                          {TEAM_LABEL_MAP[invite.targetTeam]}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
-                        {ROOM_MODE_CONFIGS[room.mode].label} · {room.courtNote}
-                      </p>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{diningInvite ? '直接入局' : '接受'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyRoomId === room.id}
+                          onClick={() => handleRespondInvite(room.id, invite, 'decline')}
+                          aria-label={`婉拒 ${invite.inviterNickname} 的邀请`}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#DCE0E6] bg-white text-[#6B7280] text-xs font-medium whitespace-nowrap"
+                        >
+                          婉拒
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busyRoomId === room.id}
-                        onClick={() => handleRespondInvite(room.id, invite, 'accept')}
-                        aria-label={`接受 ${invite.inviterNickname} 的邀请加入${TEAM_LABEL_MAP[invite.targetTeam]}`}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#C60100] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>接受</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyRoomId === room.id}
-                        onClick={() => handleRespondInvite(room.id, invite, 'decline')}
-                        aria-label={`婉拒 ${invite.inviterNickname} 的邀请`}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-[#DCE0E6] bg-white text-[#6B7280] text-xs font-medium whitespace-nowrap"
-                      >
-                        婉拒
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
@@ -654,6 +928,34 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           ) : (
             <div className="space-y-3">
               {rooms.map((room) => {
+                if (isDiningRoom(room)) {
+                  return (
+                    <DiningRoomCard
+                      key={room.id}
+                      room={room}
+                      currentUser={currentUser}
+                      now={now}
+                      isBusy={busyRoomId === room.id}
+                      isHighlighted={highlightedRoomId === room.id}
+                      onViewActivity={onViewActivity}
+                      onOpenEdit={openEditModal}
+                      onOpenInvite={(roomId) => openInviteModal(roomId, 'dining')}
+                      onToggleLock={handleToggleDiningLock}
+                      onEndDining={handleEndDining}
+                      onDeleteDining={handleDeleteDining}
+                      onLeaveDining={handleLeaveRoom}
+                      onKickMember={(r, m) => openKickConfirm(r, m, '约饭席位')}
+                      onCopyOpenInviteLink={handleCopyDiningOpenLink}
+                      onCopyInviteLink={handleCopyDiningInviteLink}
+                      onCancelInvite={handleCancelInvite}
+                      onRespondInvite={handleRespondInvite}
+                      onApplyJoin={handleApplyDiningJoin}
+                      onWithdrawRequest={handleWithdrawDiningRequest}
+                      onRespondJoinRequest={handleRespondDiningJoinRequest}
+                      onRequireAuth={onRequireAuth}
+                    />
+                  );
+                }
                 const cfg = ROOM_MODE_CONFIGS[room.mode];
                 const redCount = room.redTeam.filter(Boolean).length;
                 const blueCount = room.blueTeam.filter(Boolean).length;
@@ -1239,10 +1541,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             </div>
           )}
 
-      {/* Match History Bottom Sheet (约球记录) */}
+      {/* Activity Records Bottom Sheet (记录：约球与约饭) */}
       {historyOpen && (
         <BottomSheetModal
-          ariaLabel="约球记录"
+          ariaLabel="记录"
           onClose={() => setHistoryOpen(false)}
           zIndexClass="z-40"
           showHandle={false}
@@ -1263,18 +1565,56 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <History className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
                   <h2 className="text-base font-bold text-[#141518] tabular-nums truncate">
-                    约球记录（{roomHistory.length}）
+                    记录（{roomHistory.length}）
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setHistoryOpen(false)}
-                  aria-label="关闭约球记录"
+                  aria-label="关闭记录"
                   className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
+
+              {/* Segmented Filter Tabs: All / Basketball / Dining */}
+              <div
+                role="tablist"
+                aria-label="筛选记录类型"
+                className="grid grid-cols-3 gap-1 p-1 bg-[#F2F4F7] rounded-xl mt-2.5"
+              >
+                {(
+                  [
+                    { key: 'all', label: `全部 ${historyCounts.all}` },
+                    { key: 'basketball', label: `约球 ${historyCounts.basketball}` },
+                    { key: 'dining', label: `约饭 ${historyCounts.dining}` },
+                  ] as const
+                ).map((tab) => {
+                  const active = historyFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      data-testid={`records-tab-${tab.key}`}
+                      aria-selected={active}
+                      onClick={() => {
+                        setHistoryFilter(tab.key);
+                        setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
+                      }}
+                      className={`min-h-[34px] rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                        active
+                          ? 'bg-white text-[#C60100] shadow-xs'
+                          : 'text-[#6B7280] hover:text-[#141518]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {roomHistory.length > 4 && (
                 <div className="relative mt-2.5">
                   <Search
@@ -1288,8 +1628,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       setHistoryQuery(e.target.value);
                       setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
                     }}
-                    aria-label="搜索约球记录"
-                    placeholder="搜索房间名、场地或参赛球手..."
+                    aria-label="搜索记录"
+                    placeholder="搜索房间名、场地/餐厅或成员..."
                     className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-xs text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                   />
                 </div>
@@ -1302,26 +1642,35 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             <div className="bg-white rounded-2xl border border-[#E6E8EC] py-14 px-4 text-center">
               <History className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
               <p className="text-sm font-semibold text-[#374151]">
-                {historyQuery.trim() ? '未找到匹配的约球记录' : '暂无历史约球记录'}
+                {historyQuery.trim()
+                  ? '未找到匹配的记录'
+                  : historyFilter === 'dining'
+                    ? '暂无历史约饭记录'
+                    : historyFilter === 'basketball'
+                      ? '暂无历史约球记录'
+                      : '暂无历史记录'}
               </p>
               <p className="text-xs text-[#9CA3AF] mt-1">
                 {historyQuery.trim()
-                  ? '请尝试更换房间名称、场地或球手关键词'
-                  : '房间开打满 2 小时后将自动结束并归档到这里'}
+                  ? '请尝试更换标题、地点或成员关键词'
+                  : '约球开打满 2 小时、约饭开饭满 1 小时后将自动归档到这里'}
               </p>
             </div>
           ) : (
             <div className="space-y-3">
               {filteredHistory.slice(0, historyVisibleLimit).map((room) => {
+                const dining = isDiningRoom(room);
                 const cfg = ROOM_MODE_CONFIGS[room.mode];
+                const diningMembers = dining ? getDiningMembers(room) : [];
                 const redMembers = room.redTeam.filter(
                   (m): m is NonNullable<typeof m> => Boolean(m),
                 );
                 const blueMembers = room.blueTeam.filter(
                   (m): m is NonNullable<typeof m> => Boolean(m),
                 );
-                const totalParticipants =
-                  redMembers.length + blueMembers.length + room.bench.length;
+                const totalParticipants = dining
+                  ? diningMembers.length
+                  : redMembers.length + blueMembers.length + room.bench.length;
                 const isHighlighted = highlightedRoomId === room.id;
 
                 return (
@@ -1331,22 +1680,37 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
                       isHighlighted
                         ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
-                        : 'border-[#E6E8EC]'
+                        : dining
+                          ? 'border-[#F3DFB6]'
+                          : 'border-[#E6E8EC]'
                     }`}
                   >
                     {/* History Header */}
                     <div className="px-3.5 py-3 border-b border-[#F0F2F5] flex items-start justify-between gap-2.5">
                       <div className="min-w-0 flex-1">
-                        <h2 className="text-[15px] font-bold text-[#141518] truncate">
-                          {room.title}
-                        </h2>
+                        <div className="flex items-center gap-1.5">
+                          {dining && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#C60100] text-white text-[10px] font-bold shrink-0">
+                              <UtensilsCrossed className="w-2.5 h-2.5" aria-hidden="true" />
+                              约饭
+                            </span>
+                          )}
+                          <h2 className="text-[15px] font-bold text-[#141518] truncate">
+                            {room.title}
+                          </h2>
+                        </div>
                         <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
-                          {cfg.label} · {room.courtNote} · 共 {totalParticipants} 人参赛
+                          {dining
+                            ? `${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · ${room.courtNote || '餐厅待定'} · 共 ${totalParticipants} 人参加`
+                            : `${cfg.label} · ${room.courtNote} · 共 ${totalParticipants} 人参赛`}
                         </p>
                         <p className="text-[11px] text-[#6B7280] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <Clock className="w-3 h-3 text-[#9CA3AF] shrink-0" aria-hidden="true" />
-                            <span>{formatRoomSchedule(room.startedAt ?? room.scheduledAt)} 开打</span>
+                            <span>
+                              {formatRoomSchedule(room.startedAt ?? room.scheduledAt)}{' '}
+                              {dining ? '开饭' : '开打'}
+                            </span>
                           </span>
                           {room.endedAt && (
                             <span>· {formatRoomSchedule(room.endedAt)} 结束</span>
@@ -1365,6 +1729,72 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     </div>
 
                     {/* Historical Roster Snapshot */}
+                    {dining ? (
+                      <div className="p-3 bg-[#FFFDF9] space-y-2">
+                        <span className="block px-0.5 text-xs font-bold text-[#92400E]">
+                          参加成员（{diningMembers.length}人）
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {diningMembers.map((member, idx) => {
+                            const isHost = member.userId === room.creatorId;
+                            const isDeleted = member.userId === 'deleted';
+                            if (isDeleted) {
+                              return (
+                                <div
+                                  key={`hist-dining-${member.userId}-${idx}`}
+                                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] flex items-center gap-2"
+                                >
+                                  <PlayerAvatar
+                                    nickname={member.nickname}
+                                    jerseyNumber={member.jerseyNumber}
+                                    avatarBg={member.avatarBg}
+                                    size="sm"
+                                  />
+                                  <div className="min-w-0 flex-1 flex items-center gap-1">
+                                    <span className="text-xs font-semibold text-[#141518] truncate">
+                                      {member.nickname}
+                                    </span>
+                                    {isHost && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-[10px] font-bold leading-none shrink-0">
+                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        房主
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                key={`hist-dining-${member.userId}-${idx}`}
+                                type="button"
+                                onClick={() => onViewActivity(member.userId)}
+                                aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] hover:border-[#D97706]/50 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
+                              >
+                                <PlayerAvatar
+                                  nickname={member.nickname}
+                                  jerseyNumber={member.jerseyNumber}
+                                  avatarBg={member.avatarBg}
+                                  size="sm"
+                                />
+                                <div className="min-w-0 flex-1 flex items-center gap-1">
+                                  <span className="text-xs font-semibold text-[#141518] truncate">
+                                    {member.nickname}
+                                  </span>
+                                  {isHost && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-[10px] font-bold leading-none shrink-0">
+                                      <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      房主
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
                     <div className="p-3 bg-[#FAFBFD] space-y-2.5">
                       <div className="grid grid-cols-2 gap-2.5">
                         {/* Red Team */}
@@ -1575,6 +2005,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         </div>
                       )}
                     </div>
+                    )}
                   </article>
                 );
               })}
@@ -1585,7 +2016,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   onClick={() => setHistoryVisibleLimit((prev) => prev + HISTORY_PAGE_SIZE)}
                   className="w-full min-h-[42px] rounded-xl border border-[#E6E8EC] bg-white hover:bg-[#FAFBFD] text-xs font-semibold text-[#141518]"
                 >
-                  加载更多约球记录（剩余 {filteredHistory.length - historyVisibleLimit} 场）
+                  加载更多记录（剩余 {filteredHistory.length - historyVisibleLimit} 条）
                 </button>
               )}
             </div>
@@ -1597,175 +2028,472 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       {/* Create Room Bottom Sheet */}
       {createOpen && (
         <BottomSheetModal
-          ariaLabel="创建自定义比赛房间"
+          ariaLabel={courtType === 'dining' ? '发起约饭局' : '创建自定义比赛房间'}
           onClose={() => setCreateOpen(false)}
           panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden"
         >
-            <div
-              data-sheet-drag-zone="true"
-              className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          <div
+            data-sheet-drag-zone="true"
+            className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          >
+            <h2 className="text-lg font-bold text-[#141518]">
+              {courtType === 'dining' ? '发起约饭局' : '创建比赛房间'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              aria-label="关闭创建房间弹窗"
+              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
             >
-              <h2 className="text-lg font-bold text-[#141518]">创建比赛房间</h2>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                aria-label="关闭创建房间弹窗"
-                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
-            <form
-              onSubmit={handleCreateRoom}
-              className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
-            >
-              {/* Half vs Full Court Switch */}
+          <form
+            onSubmit={handleCreateRoom}
+            className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+          >
+            {/* Room Type Selector (Shows Dining Option Only When Authorized; Super Admin Opens Dining Directly) */}
+            {isDiningOnlySuperAdmin ? (
+              <div className="flex items-center justify-between rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C60100]">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#C60100] text-white text-[11px]">
+                    <UtensilsCrossed className="w-3 h-3" aria-hidden="true" />
+                    约饭
+                  </span>
+                  <span>发起约饭局</span>
+                </span>
+                <span className="text-[11px] text-[#7F1D1D]">由你作为房主主理</span>
+              </div>
+            ) : (
               <div>
                 <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                  场地赛制
+                  {allowCreateDining ? '房间类型 / 赛制' : '场地赛制'}
                 </span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className={`grid gap-2 ${allowCreateDining ? 'grid-cols-3' : 'grid-cols-2'}`}>
                   <button
                     type="button"
                     onClick={() => handleCourtTypeSwitch('half')}
-                    className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                    className={`min-h-[44px] px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors ${
                       courtType === 'half'
                         ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                         : 'border-[#DCE0E6] bg-white text-[#4B5563]'
                     }`}
                   >
-                    半场（2v2 / 3v3 / 4v4）
+                    {allowCreateDining ? '半场约球' : '半场（2v2 / 3v3 / 4v4）'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleCourtTypeSwitch('full')}
-                    className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                    className={`min-h-[44px] px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors ${
                       courtType === 'full'
                         ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                         : 'border-[#DCE0E6] bg-white text-[#4B5563]'
                     }`}
                   >
-                    全场（5v5 可设替补）
+                    {allowCreateDining ? '全场 5v5' : '全场（5v5 可设替补）'}
                   </button>
+                  {allowCreateDining && (
+                    <button
+                      type="button"
+                      data-testid="create-room-type-dining"
+                      onClick={() => handleCourtTypeSwitch('dining')}
+                      className={`min-h-[44px] px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-1 ${
+                        courtType === 'dining'
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#4B5563]'
+                      }`}
+                    >
+                      <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>约饭</span>
+                    </button>
+                  )}
                 </div>
               </div>
+            )}
 
-              {/* Sub-mode Selection */}
-              {courtType === 'half' ? (
-                <div>
-                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                    半场人数
-                  </span>
-                  <div className="grid grid-cols-3 gap-2">
-                    {HALF_MODES.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setMode(m)}
-                        className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
-                          mode === m
-                            ? 'border-[#141518] bg-[#141518] text-white'
-                            : 'border-[#DCE0E6] bg-white text-[#374151]'
-                        }`}
-                      >
-                        {ROOM_MODE_CONFIGS[m].shortLabel}
-                      </button>
-                    ))}
-                  </div>
+            {/* Sub-mode Selection */}
+            {courtType === 'dining' ? (
+              <>
+                <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/80 px-3 py-2.5 text-[11px] text-[#78350F] leading-relaxed">
+                  约饭局由房主统一管理：仅房主可发送邀请、生成本人专属防篡改链接、审批加入申请、请离成员或锁单解散。
                 </div>
-              ) : (
+
+                {/* Dining Seat Capacity */}
                 <div>
-                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                    全场 5v5 替补席人数
-                  </span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {BENCH_OPTIONS.map((num) => (
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-semibold text-[#4B5563]">席位人数上限</span>
+                    <span className="text-xs font-bold text-[#B45309] tabular-nums">
+                      共 {diningCapacity} 人
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5 mb-2">
+                    {DINING_CAPACITY_PRESETS.map((num) => (
                       <button
                         key={num}
                         type="button"
-                        onClick={() => setBenchLimit(num)}
-                        className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors ${
-                          benchLimit === num
-                            ? 'border-[#141518] bg-[#141518] text-white'
+                        onClick={() => setDiningCapacity(num)}
+                        className={`min-h-[40px] rounded-xl border text-xs font-semibold tabular-nums transition-colors ${
+                          diningCapacity === num
+                            ? 'border-[#D97706] bg-[#D97706] text-white'
                             : 'border-[#DCE0E6] bg-white text-[#374151]'
                         }`}
                       >
-                        {num === 0 ? '无替补' : `${num}替补`}
+                        {num}人
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] px-3 py-1.5">
+                    <span className="text-xs text-[#6B7280]">自定义微调（2-16 人）</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={diningCapacity <= DINING_MIN_CAPACITY}
+                        onClick={() =>
+                          setDiningCapacity((v) => Math.max(DINING_MIN_CAPACITY, v - 1))
+                        }
+                        aria-label="减少席位人数"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        -
+                      </button>
+                      <span className="w-8 text-center text-sm font-bold text-[#141518] tabular-nums">
+                        {diningCapacity}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={diningCapacity >= DINING_MAX_CAPACITY}
+                        onClick={() =>
+                          setDiningCapacity((v) => Math.min(DINING_MAX_CAPACITY, v + 1))
+                        }
+                        aria-label="增加席位人数"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dining Cost Mode */}
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                    消费方式
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {DINING_COST_OPTIONS.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setDiningCostMode(opt)}
+                        className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${
+                          diningCostMode === opt
+                            ? 'border-[#D97706] bg-[#FFFBEB] text-[#B45309]'
+                            : 'border-[#DCE0E6] bg-white text-[#374151]'
+                        }`}
+                      >
+                        {DINING_COST_MODE_LABELS[opt]}
                       </button>
                     ))}
                   </div>
                 </div>
-              )}
-
+              </>
+            ) : courtType === 'half' ? (
               <div>
-                <label
-                  htmlFor="room-title-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  房间标题
-                </label>
-                <input
-                  id="room-title-input"
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={`如：今晚园区${ROOM_MODE_CONFIGS[mode].label}养生局`}
-                  maxLength={28}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
+                <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                  半场人数
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {HALF_MODES.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setMode(m)}
+                      className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                        mode === m
+                          ? 'border-[#141518] bg-[#141518] text-white'
+                          : 'border-[#DCE0E6] bg-white text-[#374151]'
+                      }`}
+                    >
+                      {ROOM_MODE_CONFIGS[m].shortLabel}
+                    </button>
+                  ))}
+                </div>
               </div>
-
+            ) : (
               <div>
-                <label
-                  htmlFor="room-schedule-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  预计开打时间
-                </label>
-                <input
-                  id="room-schedule-input"
-                  type="datetime-local"
-                  value={scheduledAtInput}
-                  onChange={(e) => setScheduledAtInput(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
-                <p className="text-[11px] text-[#6B7280] mt-1">
-                  到达预计开打时间后，房间将自动切换为「进行中」
-                </p>
+                <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                  全场 5v5 替补席人数
+                </span>
+                <div className="grid grid-cols-4 gap-2">
+                  {BENCH_OPTIONS.map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => setBenchLimit(num)}
+                      className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors ${
+                        benchLimit === num
+                          ? 'border-[#141518] bg-[#141518] text-white'
+                          : 'border-[#DCE0E6] bg-white text-[#374151]'
+                      }`}
+                    >
+                      {num === 0 ? '无替补' : `${num}替补`}
+                    </button>
+                  ))}
+                </div>
               </div>
+            )}
 
-              <div>
-                <label
-                  htmlFor="room-court-input"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  场地备注
-                </label>
-                <input
-                  id="room-court-input"
-                  type="text"
-                  value={courtNote}
-                  onChange={(e) => setCourtNote(e.target.value)}
-                  placeholder="如：东区1号场 / 灯光全开"
-                  maxLength={32}
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={creating}
-                className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
+            <div>
+              <label
+                htmlFor="room-title-input"
+                className="block text-xs font-semibold text-[#4B5563] mb-1.5"
               >
-                {creating ? '创建中...' : '确认创建并占座红队1号位'}
-              </button>
-            </form>
+                {courtType === 'dining' ? '饭局标题' : '房间标题'}
+              </label>
+              <input
+                id="room-title-input"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={
+                  courtType === 'dining'
+                    ? '如：打完球去吃潮汕牛肉火锅'
+                    : `如：今晚园区${ROOM_MODE_CONFIGS[mode].label}养生局`
+                }
+                maxLength={28}
+                className={`w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:bg-white ${
+                  courtType === 'dining' ? 'focus:border-[#D97706]' : 'focus:border-[#C60100]'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="room-schedule-input"
+                className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+              >
+                {courtType === 'dining' ? '预计开饭时间' : '预计开打时间'}
+              </label>
+              <input
+                id="room-schedule-input"
+                type="datetime-local"
+                value={scheduledAtInput}
+                onChange={(e) => setScheduledAtInput(e.target.value)}
+                className={`w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:bg-white ${
+                  courtType === 'dining' ? 'focus:border-[#D97706]' : 'focus:border-[#C60100]'
+                }`}
+              />
+              <p className="text-[11px] text-[#6B7280] mt-1">
+                {courtType === 'dining'
+                  ? '房主可随时编辑时间、餐厅与席位上限，或提前结束/解散饭局'
+                  : '到达预计开打时间后，房间将自动切换为「进行中」'}
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="room-court-input"
+                className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+              >
+                {courtType === 'dining' ? '餐厅 / 聚餐地点' : '场地备注'}
+              </label>
+              <input
+                id="room-court-input"
+                type="text"
+                value={courtNote}
+                onChange={(e) => setCourtNote(e.target.value)}
+                placeholder={
+                  courtType === 'dining'
+                    ? '如：园区南门潮汕牛肉火锅 / 大排档'
+                    : '如：东区1号场 / 灯光全开'
+                }
+                maxLength={32}
+                className={`w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:bg-white ${
+                  courtType === 'dining' ? 'focus:border-[#D97706]' : 'focus:border-[#C60100]'
+                }`}
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={creating}
+              className={`w-full h-12 rounded-xl text-white text-sm font-semibold disabled:opacity-60 ${
+                courtType === 'dining'
+                  ? 'bg-[#D97706] hover:bg-[#B45309]'
+                  : 'bg-[#C60100] hover:bg-[#A00100]'
+              }`}
+            >
+              {creating
+                ? '创建中...'
+                : courtType === 'dining'
+                  ? '确认发起约饭局'
+                  : '确认创建并占座红队1号位'}
+            </button>
+          </form>
         </BottomSheetModal>
       )}
 
       {/* Edit Room Bottom Sheet (Host Only) */}
       {liveEditingRoom && (() => {
+        if (isDiningRoom(liveEditingRoom)) {
+          const currentJoinedCount = getDiningMembers(liveEditingRoom).length;
+          const minCap = Math.max(DINING_MIN_CAPACITY, currentJoinedCount);
+          return (
+            <BottomSheetModal
+              ariaLabel="编辑约饭局信息"
+              onClose={() => setEditingRoom(null)}
+              panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div
+                data-sheet-drag-zone="true"
+                className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+              >
+                <div className="flex items-center gap-1.5">
+                  <UtensilsCrossed className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
+                  <h2 className="text-lg font-bold text-[#141518]">编辑约饭局信息</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingRoom(null)}
+                  aria-label="关闭编辑约饭弹窗"
+                  className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleUpdateRoom}
+                className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-semibold text-[#4B5563]">席位人数上限</span>
+                    <span className="text-xs font-bold text-[#B45309] tabular-nums">
+                      共 {editDiningCapacity} 人（已入局 {currentJoinedCount} 人）
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] px-3 py-2">
+                    <span className="text-xs text-[#6B7280]">
+                      可调范围 {minCap}-{DINING_MAX_CAPACITY} 人
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={editDiningCapacity <= minCap}
+                        onClick={() => setEditDiningCapacity((v) => Math.max(minCap, v - 1))}
+                        aria-label="减少约饭人数上限"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        -
+                      </button>
+                      <span className="w-8 text-center text-sm font-bold text-[#141518] tabular-nums">
+                        {editDiningCapacity}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={editDiningCapacity >= DINING_MAX_CAPACITY}
+                        onClick={() =>
+                          setEditDiningCapacity((v) => Math.min(DINING_MAX_CAPACITY, v + 1))
+                        }
+                        aria-label="增加约饭人数上限"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                    消费方式
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {DINING_COST_OPTIONS.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setEditDiningCostMode(opt)}
+                        className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${
+                          editDiningCostMode === opt
+                            ? 'border-[#D97706] bg-[#FFFBEB] text-[#B45309]'
+                            : 'border-[#DCE0E6] bg-white text-[#374151]'
+                        }`}
+                      >
+                        {DINING_COST_MODE_LABELS[opt]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-dining-title-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    饭局标题
+                  </label>
+                  <input
+                    id="edit-dining-title-input"
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="输入饭局标题（1-28 字）"
+                    maxLength={28}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#D97706] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-dining-schedule-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    预计开饭时间
+                  </label>
+                  <input
+                    id="edit-dining-schedule-input"
+                    type="datetime-local"
+                    required
+                    value={editScheduledAt}
+                    onChange={(e) => setEditScheduledAt(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#D97706] focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-dining-court-input"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    餐厅 / 聚餐地点
+                  </label>
+                  <input
+                    id="edit-dining-court-input"
+                    type="text"
+                    value={editCourtNote}
+                    onChange={(e) => setEditCourtNote(e.target.value)}
+                    placeholder="如：园区南门潮汕牛肉火锅"
+                    maxLength={32}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#D97706] focus:bg-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="w-full h-12 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {savingEdit ? '保存中...' : '保存约饭局修改'}
+                </button>
+              </form>
+            </BottomSheetModal>
+          );
+        }
+
         const isPlaying = getRoomDisplayState(liveEditingRoom, now) === 'playing';
         const effectiveMode = isPlaying ? liveEditingRoom.mode : editMode;
         const effectiveCfg = ROOM_MODE_CONFIGS[effectiveMode];
@@ -1977,7 +2705,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             data-sheet-drag-zone="true"
             className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
           >
-            <h2 className="text-base font-bold text-[#141518]">移出房间成员</h2>
+            <h2 className="text-base font-bold text-[#141518]">
+              {kickTarget.isDining ? '请离约饭成员' : '移出房间成员'}
+            </h2>
             <button
               type="button"
               disabled={kicking}
@@ -2016,14 +2746,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
           <p className="text-xs text-[#4B5563] mt-3 leading-relaxed">
             确认将 <span className="font-semibold text-[#141518]">{kickTarget.member.nickname}</span>{' '}
-            移出当前房间吗？移出后该位置将重新开放报名。
+            {kickTarget.isDining
+              ? '请离当前约饭局吗？请离后该席位将空出。'
+              : '移出当前房间吗？移出后该位置将重新开放报名。'}
           </p>
 
-          {kickTarget.remainingAfterKick === 0 ? (
+          {!kickTarget.isDining && kickTarget.remainingAfterKick === 0 ? (
             <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2 mt-2.5">
               该球手是房间内最后一位成员，移出后房间将自动解散。
             </p>
-          ) : kickTarget.wasHost ? (
+          ) : !kickTarget.isDining && kickTarget.wasHost ? (
             <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2 mt-2.5">
               该球手是当前房主，移出后房主将自动顺延给最早入房的剩余成员。
             </p>
@@ -2044,7 +2776,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               onClick={handleConfirmKick}
               className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] text-sm font-semibold text-white transition-colors disabled:opacity-50"
             >
-              {kicking ? '移出中...' : '确认移出'}
+              {kicking
+                ? kickTarget.isDining
+                  ? '请离中...'
+                  : '移出中...'
+                : kickTarget.isDining
+                  ? '确认请离'
+                  : '确认移出'}
             </button>
           </div>
         </BottomSheetModal>

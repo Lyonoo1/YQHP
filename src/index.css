@@ -170,10 +170,7 @@ html[data-ios-standalone="true"] #ios-top-edge {
 }
 
 .sheet-panel-gpu {
-  will-change: transform;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  contain: layout style;
+  isolation: isolate;
 }
 
 .sheet-scroll-layer {
@@ -181,12 +178,79 @@ html[data-ios-standalone="true"] #ios-top-edge {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Pure Hupu Crimson top-half silk mist dissolving seamlessly into crisp white */
+.ai-sheet-aurora {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(125% 44% at 50% -10%, rgba(198, 1, 0, 0.14) 0%, rgba(198, 1, 0, 0.06) 42%, rgba(198, 1, 0, 0.015) 72%, rgba(255, 255, 255, 0) 100%),
+    linear-gradient(180deg, #fdf0f0 0%, #fef5f5 14%, #fffafa 30%, #ffffff 50%, #ffffff 100%);
+}
+
+@keyframes aiStreamFadeIn {
+  0% {
+    opacity: 0;
+    filter: blur(0.45px);
+  }
+  35% {
+    opacity: 0.55;
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    filter: none;
+  }
+}
+
+.ai-stream-fade {
+  animation: aiStreamFadeIn 560ms cubic-bezier(0.25, 0.1, 0.25, 1) both;
+}
+
+@keyframes aiBlockReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.ai-block-reveal {
+  animation: aiBlockReveal 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes aiShimmerSweep {
+  0% {
+    background-position: 160% 0;
+  }
+  100% {
+    background-position: -60% 0;
+  }
+}
+
+.ai-waiting-shimmer {
+  background: linear-gradient(90deg, #9ca3af 0%, #4b5563 42%, #c60100 50%, #4b5563 58%, #9ca3af 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: aiShimmerSweep 2.1s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .upcoming-breath-red,
   .upcoming-breath-gold,
   .sheet-backdrop-enter,
-  .sheet-panel-enter {
+  .sheet-panel-enter,
+  .ai-stream-fade,
+  .ai-block-reveal,
+  .ai-waiting-shimmer {
     animation: none;
+  }
+  .ai-waiting-shimmer {
+    color: #6b7280;
+    background: none;
   }
 }
 

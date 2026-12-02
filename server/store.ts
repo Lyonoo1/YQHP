@@ -11,21 +11,29 @@ import {
   DEFAULT_INITIAL_PASSWORD,
   DEFAULT_PLAYER_SEEDS,
   DELETED_PLAYER_DISPLAY_NAME,
+  DINING_DEFAULT_CAPACITY,
+  DINING_MAX_CAPACITY,
+  DINING_MIN_CAPACITY,
   ROOM_MODE_CONFIGS,
   acceptRoomInvite,
   addRoomInvite,
   archiveExpiredRooms,
+  canCreateDiningRoom,
   canManageRoom,
   canManageTargetAccount,
   computePlayerSummary,
   createEmptyRoomSlots,
   formatJerseyNumber,
   getDefaultRoomScheduledAt,
+  getDiningCapacity,
+  getDiningMembers,
   getMemberRoomTeam,
   getMsUntilShanghaiMondayMidnight,
   getRatingDateKey,
   getShanghaiDateKey,
   isAdminRole,
+  isDiningHost,
+  isDiningRoom,
   isRoomStarted,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
@@ -48,6 +56,9 @@ import type {
   AdminUserActivityResponse,
   BootstrapResponse,
   CommentRecord,
+  DiningCostMode,
+  DiningInviteResolveResponse,
+  DiningJoinRequest,
   MatchRoom,
   PlayerRatingRecord,
   PublicPlayer,
@@ -100,6 +111,17 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   return crypto.timingSafeEqual(derived, expectedBuf);
 }
 
+function timingSafeTokenEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function generateDiningInviteToken(): string {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
 function toPublicPlayer(user: StoredUser): PublicPlayer {
   return {
     id: user.id,
@@ -109,6 +131,7 @@ function toPublicPlayer(user: StoredUser): PublicPlayer {
     avatarBg: user.avatarBg,
     role: user.role ?? 'player',
     hiddenFromRoster: Boolean(user.hiddenFromRoster),
+    canCreateDining: user.role === 'super_admin' || Boolean(user.canCreateDining),
     createdAt: user.createdAt,
   };
 }
@@ -125,6 +148,7 @@ function createInitialDatabase(): DatabaseSchema {
       nickname: seed.nickname,
       jerseyNumber: seed.jerseyNumber,
       role: 'player',
+      canCreateDining: ['YY02', 'YY05', 'YY08'].includes(seed.account),
       hiddenFromRoster: false,
       isDefaultPassword: true,
       createdAt: new Date(Date.now() - (20 - index) * 60_000).toISOString(),
@@ -677,7 +701,229 @@ function createInitialDatabase(): DatabaseSchema {
   upFull5v5Slots.blueTeam[3] = makeMember('YY14', 31);
   upFull5v5Slots.blueTeam[4] = makeMember('YY18', 27);
 
+  const makeSuperAdminMember = (joinedOffsetMin: number = 40) => ({
+    userId: 'system_super_admin',
+    nickname: '超级管理员',
+    jerseyNumber: '00',
+    avatarBg: '#C60100',
+    isSystemAdmin: true,
+    joinedAt: new Date(nowMs - joinedOffsetMin * 60_000).toISOString(),
+  });
+
   const rooms: MatchRoom[] = [
+    {
+      id: 'mock_dining_imminent_aa',
+      roomKind: 'dining',
+      title: '下班潮汕牛肉火锅局',
+      courtNote: '园区南门八合里潮汕牛肉火锅',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: 'system_super_admin',
+      creatorNickname: '超级管理员',
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      diningJoinLocked: false,
+      diningMembers: [
+        makeSuperAdminMember(55),
+        makeMember('YY08', 48),
+        makeMember('YY01', 41),
+        makeMember('YY02', 35),
+      ],
+      diningOpenInviteToken: crypto.randomBytes(24).toString('base64url'),
+      invites: [
+        {
+          id: 'mock_dinv_yy03',
+          inviterId: 'system_super_admin',
+          inviterNickname: '超级管理员',
+          inviteeId: uid('YY03'),
+          inviteeNickname: nick('YY03'),
+          inviteeJerseyNumber: jersey('YY03'),
+          targetTeam: 'dining',
+          secretToken: crypto.randomBytes(24).toString('base64url'),
+          createdAt: new Date(nowMs - 20 * 60_000).toISOString(),
+        },
+      ],
+      joinRequests: [
+        {
+          id: 'mock_dreq_yy06',
+          userId: uid('YY06'),
+          nickname: nick('YY06'),
+          jerseyNumber: jersey('YY06'),
+          note: '刚开完会，求带一口吊龙！',
+          createdAt: new Date(nowMs - 14 * 60_000).toISOString(),
+        },
+        {
+          id: 'mock_dreq_yy11',
+          userId: uid('YY11'),
+          nickname: nick('YY11'),
+          jerseyNumber: jersey('YY11'),
+          note: '我可以提前过去拿号等位',
+          createdAt: new Date(nowMs - 8 * 60_000).toISOString(),
+        },
+      ],
+      scheduledAt: new Date(nowMs + 18 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 55 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_dining_soon_full_treat',
+      roomKind: 'dining',
+      title: '王总庆功炭火烤肉局',
+      courtNote: '园区西街炙子烤肉（2楼大包间）',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: uid('YY05'),
+      creatorNickname: nick('YY05'),
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 4,
+      diningCostMode: 'host_treat',
+      diningJoinLocked: false,
+      diningMembers: [
+        makeMember('YY05', 65),
+        makeMember('YY07', 58),
+        makeMember('YY15', 52),
+        makeMember('YY17', 46),
+      ],
+      invites: [],
+      joinRequests: [],
+      scheduledAt: new Date(nowMs + 75 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 65 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_dining_playing_fresh',
+      roomKind: 'dining',
+      title: '午间能量轻食沙拉局',
+      courtNote: '园区B座1层Wagas轻食',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'playing',
+      creatorId: uid('YY02'),
+      creatorNickname: nick('YY02'),
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      diningJoinLocked: false,
+      diningMembers: [
+        makeMember('YY02', 70),
+        makeMember('YY09', 64),
+        makeMember('YY12', 59),
+        makeMember('YY14', 50),
+        makeMember('YY16', 44),
+      ],
+      invites: [],
+      joinRequests: [],
+      scheduledAt: new Date(nowMs - 15 * 60_000).toISOString(),
+      startedAt: new Date(nowMs - 15 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 75 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_dining_playing_expiring',
+      roomKind: 'dining',
+      title: '热辣川菜小馆加餐局',
+      courtNote: '园区东门蜀味老川菜',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'playing',
+      creatorId: 'system_super_admin',
+      creatorNickname: '超级管理员',
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 4,
+      diningCostMode: 'host_treat',
+      diningJoinLocked: false,
+      diningMembers: [
+        makeSuperAdminMember(90),
+        makeMember('YY13', 82),
+        makeMember('YY18', 77),
+        makeMember('YY04', 71),
+      ],
+      invites: [],
+      joinRequests: [],
+      scheduledAt: new Date(nowMs - 45 * 60_000).toISOString(),
+      startedAt: new Date(nowMs - 45 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 95 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_dining_locked_private',
+      roomKind: 'dining',
+      title: '周末复盘精酿小酒馆',
+      courtNote: '科技园精酿小酒馆露台座',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: uid('YY08'),
+      creatorNickname: nick('YY08'),
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 5,
+      diningCostMode: 'aa',
+      diningJoinLocked: true,
+      diningMembers: [
+        makeMember('YY08', 50),
+        makeMember('YY04', 42),
+        makeMember('YY10', 36),
+      ],
+      invites: [
+        {
+          id: 'mock_dinv_yy01',
+          inviterId: uid('YY08'),
+          inviterNickname: nick('YY08'),
+          inviteeId: uid('YY01'),
+          inviteeNickname: nick('YY01'),
+          inviteeJerseyNumber: jersey('YY01'),
+          targetTeam: 'dining',
+          secretToken: crypto.randomBytes(24).toString('base64url'),
+          createdAt: new Date(nowMs - 12 * 60_000).toISOString(),
+        },
+      ],
+      joinRequests: [],
+      scheduledAt: new Date(nowMs + 160 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 50 * 60_000).toISOString(),
+    },
+    {
+      id: 'mock_dining_tomorrow_open',
+      roomKind: 'dining',
+      title: '明晚赛后小龙虾夜宵局',
+      courtNote: '园区后街文和友小龙虾大排档',
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'recruiting',
+      creatorId: uid('YY02'),
+      creatorNickname: nick('YY02'),
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: 8,
+      diningCostMode: 'aa',
+      diningJoinLocked: false,
+      diningMembers: [makeMember('YY02', 30), makeMember('YY01', 20)],
+      invites: [],
+      joinRequests: [],
+      scheduledAt: new Date(nowMs + 22 * 60 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 30 * 60_000).toISOString(),
+    },
     {
       id: 'seed_room_3v3',
       title: '下班半场3v3血战局',
@@ -693,7 +939,7 @@ function createInitialDatabase(): DatabaseSchema {
       blueTeam: half3v3Slots.blueTeam,
       bench: [],
       invites: [],
-      scheduledAt: new Date(nowMs + 60 * 60_000).toISOString(),
+      scheduledAt: new Date(nowMs + 42 * 60_000).toISOString(),
       createdAt: new Date(nowMs - 20 * 60_000).toISOString(),
     },
     {
@@ -711,7 +957,7 @@ function createInitialDatabase(): DatabaseSchema {
       blueTeam: full5v5Slots.blueTeam,
       bench: [makeMember('YY11', 8)],
       invites: [],
-      scheduledAt: new Date(nowMs + 95 * 60_000).toISOString(),
+      scheduledAt: new Date(nowMs + 108 * 60_000).toISOString(),
       createdAt: new Date(nowMs - 10 * 60_000).toISOString(),
     },
     {
@@ -748,9 +994,9 @@ function createInitialDatabase(): DatabaseSchema {
       blueTeam: live5v5Slots.blueTeam,
       bench: [makeMember('YY11', 60), makeMember('YY03', 58)],
       invites: [],
-      scheduledAt: new Date(nowMs - 48 * 60_000).toISOString(),
-      startedAt: new Date(nowMs - 45 * 60_000).toISOString(),
-      createdAt: new Date(nowMs - 95 * 60_000).toISOString(),
+      scheduledAt: new Date(nowMs - 102 * 60_000).toISOString(),
+      startedAt: new Date(nowMs - 102 * 60_000).toISOString(),
+      createdAt: new Date(nowMs - 135 * 60_000).toISOString(),
     },
     {
       id: 'mock_upcoming_2v2',
@@ -767,7 +1013,7 @@ function createInitialDatabase(): DatabaseSchema {
       blueTeam: up2v2Slots.blueTeam,
       bench: [],
       invites: [],
-      scheduledAt: new Date(nowMs + 35 * 60_000).toISOString(),
+      scheduledAt: new Date(nowMs + 15 * 60_000).toISOString(),
       createdAt: new Date(nowMs - 28 * 60_000).toISOString(),
     },
     {
@@ -869,7 +1115,83 @@ function createInitialDatabase(): DatabaseSchema {
     };
   };
 
+  const buildDiningHistoryRoom = (cfg: {
+    id: string;
+    title: string;
+    restaurant: string;
+    capacity: number;
+    costMode: 'aa' | 'host_treat';
+    hostAccount: string | 'SUPER_ADMIN';
+    members: string[];
+    endedHoursAgo: number;
+  }): MatchRoom => {
+    const endedMs = nowMs - cfg.endedHoursAgo * 3_600_000;
+    const startedMs = endedMs - 3_600_000;
+    const createdMs = startedMs - 40 * 60_000;
+    const isSuperHost = cfg.hostAccount === 'SUPER_ADMIN';
+    const diningMembers = [
+      isSuperHost
+        ? {
+            userId: 'system_super_admin',
+            nickname: '超级管理员',
+            jerseyNumber: '00',
+            avatarBg: '#C60100',
+            isSystemAdmin: true,
+            joinedAt: new Date(createdMs).toISOString(),
+          }
+        : {
+            userId: uid(cfg.hostAccount),
+            nickname: nick(cfg.hostAccount),
+            jerseyNumber: jersey(cfg.hostAccount),
+            joinedAt: new Date(createdMs).toISOString(),
+          },
+      ...cfg.members
+        .filter((acc) => acc !== cfg.hostAccount)
+        .map((acc, idx) => ({
+          userId: uid(acc),
+          nickname: nick(acc),
+          jerseyNumber: jersey(acc),
+          joinedAt: new Date(createdMs + (idx + 1) * 180_000).toISOString(),
+        })),
+    ];
+    return {
+      id: cfg.id,
+      roomKind: 'dining',
+      title: cfg.title,
+      courtNote: cfg.restaurant,
+      courtType: 'half',
+      mode: 'dining',
+      teamSize: 0,
+      benchLimit: 0,
+      status: 'ended',
+      creatorId: isSuperHost ? 'system_super_admin' : uid(cfg.hostAccount),
+      creatorNickname: isSuperHost ? '超级管理员' : nick(cfg.hostAccount),
+      redTeam: [],
+      blueTeam: [],
+      bench: [],
+      diningCapacity: cfg.capacity,
+      diningCostMode: cfg.costMode,
+      diningMembers,
+      invites: [],
+      joinRequests: [],
+      scheduledAt: new Date(startedMs).toISOString(),
+      startedAt: new Date(startedMs).toISOString(),
+      endedAt: new Date(endedMs).toISOString(),
+      createdAt: new Date(createdMs).toISOString(),
+    };
+  };
+
   const roomHistory: MatchRoom[] = [
+    buildDiningHistoryRoom({
+      id: 'hist_dining_01',
+      title: '昨晚赛后东北铁锅炖',
+      restaurant: '园区北门山河屯铁锅炖',
+      capacity: 6,
+      costMode: 'aa',
+      hostAccount: 'YY08',
+      members: ['YY01', 'YY02', 'YY07', 'YY15', 'YY17'],
+      endedHoursAgo: 1.5,
+    }),
     buildHistoryRoom({
       id: 'hist_match_01',
       title: '午休极速3v3出汗局',
@@ -880,6 +1202,16 @@ function createInitialDatabase(): DatabaseSchema {
       red: ['YY08', 'YY01', 'YY17'],
       blue: ['YY07', 'YY15', 'YY02'],
       endedHoursAgo: 3,
+    }),
+    buildDiningHistoryRoom({
+      id: 'hist_dining_02',
+      title: '超管庆功日料自助局',
+      restaurant: '万象汇4楼大渔铁板烧',
+      capacity: 6,
+      costMode: 'host_treat',
+      hostAccount: 'SUPER_ADMIN',
+      members: ['YY05', 'YY08', 'YY04', 'YY10'],
+      endedHoursAgo: 5,
     }),
     buildHistoryRoom({
       id: 'hist_match_02',
@@ -904,6 +1236,16 @@ function createInitialDatabase(): DatabaseSchema {
       bench: ['YY11', 'YY16'],
       endedHoursAgo: 18,
     }),
+    buildDiningHistoryRoom({
+      id: 'hist_dining_03',
+      title: '午间粤式早茶点心局',
+      restaurant: '园区商业街点都德',
+      capacity: 4,
+      costMode: 'aa',
+      hostAccount: 'YY02',
+      members: ['YY06', 'YY11', 'YY16'],
+      endedHoursAgo: 20,
+    }),
     buildHistoryRoom({
       id: 'hist_match_04',
       title: '研发部vs产品部4v4友谊赛',
@@ -914,6 +1256,16 @@ function createInitialDatabase(): DatabaseSchema {
       red: ['YY02', 'YY05', 'YY12', 'YY14'],
       blue: ['YY01', 'YY06', 'YY11', 'YY13'],
       endedHoursAgo: 26,
+    }),
+    buildDiningHistoryRoom({
+      id: 'hist_dining_04',
+      title: '周末三分大赛赛后烧烤局',
+      restaurant: '科技园南门木屋烧烤',
+      capacity: 8,
+      costMode: 'host_treat',
+      hostAccount: 'YY05',
+      members: ['YY01', 'YY03', 'YY07', 'YY09', 'YY12', 'YY18'],
+      endedHoursAgo: 32,
     }),
     buildHistoryRoom({
       id: 'hist_match_05',
@@ -926,6 +1278,16 @@ function createInitialDatabase(): DatabaseSchema {
       blue: ['YY08', 'YY03', 'YY10', 'YY12', 'YY18'],
       bench: ['YY05', 'YY14'],
       endedHoursAgo: 44,
+    }),
+    buildDiningHistoryRoom({
+      id: 'hist_dining_05',
+      title: '研发球友小火锅聚餐',
+      restaurant: '园区东门呷哺呷哺',
+      capacity: 6,
+      costMode: 'aa',
+      hostAccount: 'YY08',
+      members: ['YY04', 'YY10', 'YY13', 'YY14'],
+      endedHoursAgo: 52,
     }),
     buildHistoryRoom({
       id: 'hist_match_06',
@@ -1445,6 +1807,20 @@ export class ParkHupuStore {
           sub.avatarBg = stored.avatarBg;
         }
       }
+      for (const member of room.diningMembers ?? []) {
+        if (member.userId === stored.id) {
+          member.nickname = stored.nickname;
+          member.jerseyNumber = stored.jerseyNumber;
+          member.avatarBg = stored.avatarBg;
+        }
+      }
+      for (const req of room.joinRequests ?? []) {
+        if (req.userId === stored.id) {
+          req.nickname = stored.nickname;
+          req.jerseyNumber = stored.jerseyNumber;
+          req.avatarBg = stored.avatarBg;
+        }
+      }
       for (const inv of room.invites ?? []) {
         if (inv.inviterId === stored.id) {
           inv.inviterNickname = stored.nickname;
@@ -1580,29 +1956,85 @@ export class ParkHupuStore {
       };
     };
 
-    const enrichRoom = (r: MatchRoom): MatchRoom => ({
-      ...r,
-      redTeam: r.redTeam.map(enrichSlot),
-      blueTeam: r.blueTeam.map(enrichSlot),
-      bench: r.bench.map((sub) => {
-        const latest = usersById.get(sub.userId);
-        return {
-          ...sub,
-          jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? sub.jerseyNumber),
-          avatarBg: latest?.avatarBg ?? sub.avatarBg,
-        };
-      }),
-      invites: (r.invites ?? []).map((inv) => {
-        const latest = usersById.get(inv.inviteeId);
-        return {
-          ...inv,
-          inviteeJerseyNumber: formatJerseyNumber(
-            latest?.jerseyNumber ?? inv.inviteeJerseyNumber,
-          ),
-        };
-      }),
-      scheduledAt: r.scheduledAt ?? r.createdAt,
-    });
+    const enrichRoom = (r: MatchRoom): MatchRoom => {
+      const dining = isDiningRoom(r);
+      const viewerIsHost = Boolean(currentUserId && r.creatorId === currentUserId);
+      const visibleInvites = (r.invites ?? [])
+        .filter((inv) => {
+          if (!dining) return true;
+          if (!currentUserId) return false;
+          return viewerIsHost || inv.inviteeId === currentUserId;
+        })
+        .map((inv) => {
+          const latest = usersById.get(inv.inviteeId);
+          // Never expose secretToken in public bootstrap payloads
+          const { secretToken: _stripped, ...publicInv } = inv;
+          return {
+            ...publicInv,
+            inviteeJerseyNumber: formatJerseyNumber(
+              latest?.jerseyNumber ?? inv.inviteeJerseyNumber,
+            ),
+          };
+        });
+
+      const visibleJoinRequests = dining
+        ? (r.joinRequests ?? [])
+            .filter((req) => {
+              if (!currentUserId) return false;
+              return viewerIsHost || req.userId === currentUserId;
+            })
+            .map((req) => {
+              const latest = usersById.get(req.userId);
+              return {
+                ...req,
+                nickname: latest?.nickname ?? req.nickname,
+                jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? req.jerseyNumber),
+                avatarBg: latest?.avatarBg ?? req.avatarBg,
+              };
+            })
+        : undefined;
+
+      const enrichedDiningMembers = dining
+        ? getDiningMembers(r).map((member) => {
+            const latest = usersById.get(member.userId);
+            return {
+              ...member,
+              nickname: latest?.nickname ?? member.nickname,
+              jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? member.jerseyNumber),
+              avatarBg: latest?.avatarBg ?? member.avatarBg,
+              isSystemAdmin: Boolean(latest?.hiddenFromRoster && latest?.role === 'super_admin'),
+            };
+          })
+        : undefined;
+
+      const { diningOpenInviteToken: _strippedOpenToken, ...safeRoom } = r;
+
+      return {
+        ...safeRoom,
+        roomKind: dining ? 'dining' : 'basketball',
+        redTeam: r.redTeam.map(enrichSlot),
+        blueTeam: r.blueTeam.map(enrichSlot),
+        bench: r.bench.map((sub) => {
+          const latest = usersById.get(sub.userId);
+          return {
+            ...sub,
+            jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? sub.jerseyNumber),
+            avatarBg: latest?.avatarBg ?? sub.avatarBg,
+          };
+        }),
+        ...(dining
+          ? {
+              diningCapacity: getDiningCapacity(r),
+              diningCostMode: r.diningCostMode ?? 'aa',
+              diningJoinLocked: Boolean(r.diningJoinLocked),
+              diningMembers: enrichedDiningMembers,
+              joinRequests: visibleJoinRequests,
+            }
+          : {}),
+        invites: visibleInvites,
+        scheduledAt: r.scheduledAt ?? r.createdAt,
+      };
+    };
 
     return {
       currentDate: todayKey,
@@ -1884,22 +2316,123 @@ export class ParkHupuStore {
       mode: RoomMode;
       benchLimit?: number;
       scheduledAt?: string;
+      diningCapacity?: number;
+      diningCostMode?: DiningCostMode;
     },
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    if (creator.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与约球' };
-    }
     const cfg = ROOM_MODE_CONFIGS[input.mode];
     if (!cfg) {
-      return { ok: false, error: '不支持的比赛模式' };
+      return { ok: false, error: '不支持的房间模式', status: 400 };
     }
 
-    const cleanTitle = (input.title ?? '').trim() || `${creator.nickname}的${cfg.label}房间`;
-    if (cleanTitle.length > 28) {
-      return { ok: false, error: '房间名称不能超过 28 字' };
+    const isDining = input.mode === 'dining';
+    if (isDining) {
+      const liveCreator = this.db.users.find((u) => u.id === creator.id);
+      if (!canCreateDiningRoom(liveCreator)) {
+        return {
+          ok: false,
+          error: '暂无创建约饭权限，请联系系统超级管理员开通',
+          status: 403,
+        };
+      }
+    } else if (creator.hiddenFromRoster) {
+      return { ok: false, error: '请使用球手账号参与约球房间', status: 403 };
     }
-    const cleanCourt = (input.courtNote ?? '').trim().slice(0, 32) || '园区篮球场';
+
+    const cleanTitle =
+      (input.title ?? '').trim() ||
+      (isDining ? `${creator.nickname}的约饭局` : `${creator.nickname}的${cfg.label}房间`);
+    if (cleanTitle.length > 28) {
+      return { ok: false, error: '房间名称不能超过 28 字', status: 400 };
+    }
+    const cleanCourt =
+      (input.courtNote ?? '').trim().slice(0, 32) || (isDining ? '待定餐厅' : '园区篮球场');
+
+    let scheduledIso = getDefaultRoomScheduledAt().toISOString();
+    if (input.scheduledAt && input.scheduledAt.trim()) {
+      const parsedMs = Date.parse(input.scheduledAt);
+      if (!Number.isFinite(parsedMs)) {
+        return { ok: false, error: isDining ? '开饭时间格式无效' : '开打时间格式无效', status: 400 };
+      }
+      if (parsedMs < Date.now() - 90 * 60_000) {
+        return {
+          ok: false,
+          error: isDining ? '开饭时间不能早于当前太多，请重新选择' : '开打时间不能早于当前太多，请重新选择',
+          status: 400,
+        };
+      }
+      if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
+        return {
+          ok: false,
+          error: isDining ? '最多仅支持预约未来 7 天内的约饭局' : '最多仅支持预约未来 7 天内的约球房间',
+          status: 400,
+        };
+      }
+      scheduledIso = new Date(parsedMs).toISOString();
+    }
+
+    const nowIso = new Date().toISOString();
+    const initialStatus: RoomStatus =
+      Date.parse(scheduledIso) <= Date.now() ? 'playing' : 'recruiting';
+
+    if (isDining) {
+      const rawCap =
+        input.diningCapacity === undefined || input.diningCapacity === null
+          ? DINING_DEFAULT_CAPACITY
+          : Number(input.diningCapacity);
+      if (!Number.isInteger(rawCap) || rawCap < DINING_MIN_CAPACITY || rawCap > DINING_MAX_CAPACITY) {
+        return {
+          ok: false,
+          error: `约饭人数上限需为 ${DINING_MIN_CAPACITY}-${DINING_MAX_CAPACITY} 人`,
+          status: 400,
+        };
+      }
+      const allowedCostModes: DiningCostMode[] = ['aa', 'host_treat', 'tbd'];
+      const costMode: DiningCostMode =
+        input.diningCostMode && allowedCostModes.includes(input.diningCostMode)
+          ? input.diningCostMode
+          : 'aa';
+
+      const room: MatchRoom = {
+        id: `room_${crypto.randomUUID().slice(0, 8)}`,
+        roomKind: 'dining',
+        title: cleanTitle,
+        courtNote: cleanCourt,
+        courtType: 'dining',
+        mode: 'dining',
+        teamSize: 0,
+        benchLimit: 0,
+        status: initialStatus,
+        creatorId: creator.id,
+        creatorNickname: creator.nickname,
+        redTeam: [],
+        blueTeam: [],
+        bench: [],
+        diningCapacity: rawCap,
+        diningCostMode: costMode,
+        diningJoinLocked: false,
+        diningMembers: [
+          {
+            userId: creator.id,
+            nickname: creator.nickname,
+            jerseyNumber: creator.jerseyNumber,
+            avatarBg: creator.avatarBg,
+            joinedAt: nowIso,
+          },
+        ],
+        joinRequests: [],
+        invites: [],
+        scheduledAt: scheduledIso,
+        startedAt: initialStatus === 'playing' ? scheduledIso : undefined,
+        createdAt: nowIso,
+      };
+
+      this.db.rooms.unshift(room);
+      this.saveToDisk();
+      return { ok: true, room };
+    }
+
     const allowedBench = [0, 2, 4, 6];
     const requestedBench = cfg.allowBench
       ? allowedBench.includes(Number(input.benchLimit))
@@ -1907,23 +2440,7 @@ export class ParkHupuStore {
         : 4
       : 0;
 
-    let scheduledIso = getDefaultRoomScheduledAt().toISOString();
-    if (input.scheduledAt && input.scheduledAt.trim()) {
-      const parsedMs = Date.parse(input.scheduledAt);
-      if (!Number.isFinite(parsedMs)) {
-        return { ok: false, error: '开打时间格式无效' };
-      }
-      if (parsedMs < Date.now() - 90 * 60_000) {
-        return { ok: false, error: '开打时间不能早于当前太多，请重新选择' };
-      }
-      if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
-        return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间' };
-      }
-      scheduledIso = new Date(parsedMs).toISOString();
-    }
-
     const slots = createEmptyRoomSlots(input.mode);
-    const nowIso = new Date().toISOString();
     slots.redTeam[0] = {
       userId: creator.id,
       nickname: creator.nickname,
@@ -1932,11 +2449,9 @@ export class ParkHupuStore {
       joinedAt: nowIso,
     };
 
-    const initialStatus: RoomStatus =
-      Date.parse(scheduledIso) <= Date.now() ? 'playing' : 'recruiting';
-
     const room: MatchRoom = {
       id: `room_${crypto.randomUUID().slice(0, 8)}`,
+      roomKind: 'basketball',
       title: cleanTitle,
       courtNote: cleanCourt,
       courtType: slots.courtType,
@@ -1965,20 +2480,27 @@ export class ParkHupuStore {
     roomId: string,
     team: RoomTeamSlot,
     slotIndex?: number,
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与约球' };
+      return { ok: false, error: '请使用球手账号参与约球', status: 403 };
     }
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
+    }
+    if (isDiningRoom(this.db.rooms[idx])) {
+      return {
+        ok: false,
+        error: '约饭局不可直接加入，请向房主提交入局申请或使用本人专属邀请链接',
+        status: 403,
+      };
     }
     if (isRoomStarted(this.db.rooms[idx])) {
-      return { ok: false, error: '房间已开打，暂不支持加入或换位' };
+      return { ok: false, error: '房间已开打，暂不支持加入或换位', status: 400 };
     }
     if (!['red', 'blue', 'bench'].includes(team)) {
-      return { ok: false, error: '无效的报名位置' };
+      return { ok: false, error: '无效的报名位置', status: 400 };
     }
 
     const result = joinRoomSlot(
@@ -1995,7 +2517,7 @@ export class ParkHupuStore {
     );
 
     if (!result.ok) {
-      return result;
+      return { ok: false, error: result.error, status: 400 };
     }
 
     this.db.rooms[idx] = result.room;
@@ -2013,17 +2535,42 @@ export class ParkHupuStore {
         room?: MatchRoom;
         newCreator?: { userId: string; nickname: string };
       }
-    | { ok: false; error: string } {
+    | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    if (isRoomStarted(this.db.rooms[idx])) {
+    const room = this.db.rooms[idx];
+
+    if (isDiningRoom(room)) {
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束', status: 400 };
+      }
+      if (room.creatorId === user.id) {
+        return {
+          ok: false,
+          error: '约饭房主权限不可自动转让，如需取消请点击「结束」或「解散饭局」',
+          status: 400,
+        };
+      }
+      if (!getDiningMembers(room).some((m) => m.userId === user.id)) {
+        return { ok: false, error: '你不在当前约饭局中' };
+      }
+      const nextRoom: MatchRoom = {
+        ...room,
+        diningMembers: getDiningMembers(room).filter((m) => m.userId !== user.id),
+      };
+      this.db.rooms[idx] = nextRoom;
+      this.saveToDisk();
+      return { ok: true, dissolved: false, room: nextRoom };
+    }
+
+    if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持退出，如需取消请联系房主或管理员删除' };
     }
 
-    const result = leaveRoomWithHostTransfer(this.db.rooms[idx], user.id);
+    const result = leaveRoomWithHostTransfer(room, user.id);
     if (result.dissolved || !result.room) {
       this.db.rooms.splice(idx, 1);
       this.saveToDisk();
@@ -2060,6 +2607,37 @@ export class ParkHupuStore {
       return { ok: false, error: '房间不存在或已解散', status: 404 };
     }
     const room = this.db.rooms[idx];
+
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(actor, room)) {
+        return { ok: false, error: '约饭局仅房主本人可请离成员', status: 403 };
+      }
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束', status: 400 };
+      }
+      if (!cleanTargetId || cleanTargetId === actor.id) {
+        return { ok: false, error: '房主不能请离自己，请使用结束或解散饭局', status: 400 };
+      }
+      const targetMember = getDiningMembers(room).find((m) => m.userId === cleanTargetId);
+      if (!targetMember) {
+        return { ok: false, error: '该成员不在当前约饭局中', status: 400 };
+      }
+      const cleanedRoom: MatchRoom = {
+        ...room,
+        diningMembers: getDiningMembers(room).filter((m) => m.userId !== cleanTargetId),
+        invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== cleanTargetId),
+        joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== cleanTargetId),
+      };
+      this.db.rooms[idx] = cleanedRoom;
+      this.saveToDisk();
+      return {
+        ok: true,
+        dissolved: false,
+        room: cleanedRoom,
+        kickedMember: { userId: cleanTargetId, nickname: targetMember.nickname },
+      };
+    }
+
     if (!canManageRoom(actor, room)) {
       return { ok: false, error: '仅房主或管理员可移出房间成员', status: 403 };
     }
@@ -2117,26 +2695,130 @@ export class ParkHupuStore {
       scheduledAt?: string;
       mode?: RoomMode;
       benchLimit?: number;
+      diningCapacity?: number;
+      diningCostMode?: DiningCostMode;
+      diningJoinLocked?: boolean;
     },
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (roomIdx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
     const room = this.db.rooms[roomIdx];
+
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(user, room)) {
+        return { ok: false, error: '仅房主本人可编辑约饭局信息', status: 403 };
+      }
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束，不可再修改', status: 400 };
+      }
+
+      let nextTitle = room.title;
+      if (input.title !== undefined) {
+        const cleanTitle = input.title.trim();
+        if (cleanTitle.length < 1 || cleanTitle.length > 28) {
+          return { ok: false, error: '饭局标题需为 1-28 字', status: 400 };
+        }
+        nextTitle = cleanTitle;
+      }
+
+      let nextCourtNote = room.courtNote;
+      if (input.courtNote !== undefined) {
+        nextCourtNote = input.courtNote.trim().slice(0, 32) || '待定餐厅';
+      }
+
+      let nextScheduledAt = room.scheduledAt;
+      let nextStatus = room.status;
+      let nextStartedAt = room.startedAt;
+      if (input.scheduledAt !== undefined && input.scheduledAt.trim()) {
+        const parsedMs = Date.parse(input.scheduledAt);
+        if (!Number.isFinite(parsedMs)) {
+          return { ok: false, error: '开饭时间格式无效', status: 400 };
+        }
+        if (parsedMs < Date.now() - 90 * 60_000) {
+          return { ok: false, error: '开饭时间不能早于当前太多，请重新选择', status: 400 };
+        }
+        if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
+          return { ok: false, error: '最多仅支持预约未来 7 天内的约饭局', status: 400 };
+        }
+        nextScheduledAt = new Date(parsedMs).toISOString();
+        if (parsedMs <= Date.now()) {
+          nextStatus = 'playing';
+          nextStartedAt = nextScheduledAt;
+        } else if (room.status !== 'playing') {
+          nextStatus = 'recruiting';
+          nextStartedAt = undefined;
+        }
+      }
+
+      let nextCapacity = getDiningCapacity(room);
+      if (input.diningCapacity !== undefined) {
+        const parsedCap = Number(input.diningCapacity);
+        if (
+          !Number.isInteger(parsedCap) ||
+          parsedCap < DINING_MIN_CAPACITY ||
+          parsedCap > DINING_MAX_CAPACITY
+        ) {
+          return {
+            ok: false,
+            error: `约饭人数上限需为 ${DINING_MIN_CAPACITY}-${DINING_MAX_CAPACITY} 人`,
+            status: 400,
+          };
+        }
+        const currentCount = getDiningMembers(room).length;
+        if (parsedCap < currentCount) {
+          return {
+            ok: false,
+            error: `当前已有 ${currentCount} 人入席，人数上限不能低于当前人数`,
+            status: 400,
+          };
+        }
+        nextCapacity = parsedCap;
+      }
+
+      let nextCostMode: DiningCostMode = room.diningCostMode ?? 'aa';
+      if (input.diningCostMode !== undefined) {
+        if (!['aa', 'host_treat', 'tbd'].includes(input.diningCostMode)) {
+          return { ok: false, error: '消费方式无效', status: 400 };
+        }
+        nextCostMode = input.diningCostMode;
+      }
+
+      const nextJoinLocked =
+        input.diningJoinLocked !== undefined
+          ? Boolean(input.diningJoinLocked)
+          : Boolean(room.diningJoinLocked);
+
+      const updatedRoom: MatchRoom = {
+        ...room,
+        title: nextTitle,
+        courtNote: nextCourtNote,
+        scheduledAt: nextScheduledAt,
+        status: nextStatus,
+        startedAt: nextStartedAt,
+        diningCapacity: nextCapacity,
+        diningCostMode: nextCostMode,
+        diningJoinLocked: nextJoinLocked,
+      };
+      this.db.rooms[roomIdx] = updatedRoom;
+      this.saveToDisk();
+      return { ok: true, room: updatedRoom };
+    }
+
     if (!canManageRoom(user, room)) {
-      return { ok: false, error: '仅房主或管理员可编辑房间信息' };
+      return { ok: false, error: '仅房主或管理员可编辑房间信息', status: 403 };
     }
     if (isRoomStarted(room)) {
-      return { ok: false, error: '房间已开打，不可再修改房间信息' };
+      return { ok: false, error: '房间已开打，不可再修改房间信息', status: 400 };
     }
 
     let nextTitle = room.title;
     if (input.title !== undefined) {
       const cleanTitle = input.title.trim();
       if (cleanTitle.length < 1 || cleanTitle.length > 28) {
-        return { ok: false, error: '房间标题需为 1-28 字' };
+        return { ok: false, error: '房间标题需为 1-28 字', status: 400 };
       }
       nextTitle = cleanTitle;
     }
@@ -2152,13 +2834,13 @@ export class ParkHupuStore {
     if (input.scheduledAt !== undefined && input.scheduledAt.trim()) {
       const parsedMs = Date.parse(input.scheduledAt);
       if (!Number.isFinite(parsedMs)) {
-        return { ok: false, error: '开打时间格式无效' };
+        return { ok: false, error: '开打时间格式无效', status: 400 };
       }
       if (parsedMs < Date.now() - 90 * 60_000) {
-        return { ok: false, error: '开打时间不能早于当前太多，请重新选择' };
+        return { ok: false, error: '开打时间不能早于当前太多，请重新选择', status: 400 };
       }
       if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
-        return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间' };
+        return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间', status: 400 };
       }
       nextScheduledAt = new Date(parsedMs).toISOString();
       if (parsedMs <= Date.now()) {
@@ -2175,7 +2857,7 @@ export class ParkHupuStore {
       benchLimit: input.benchLimit,
     });
     if (!modeResult.ok) {
-      return modeResult;
+      return { ok: false, error: modeResult.error, status: 400 };
     }
 
     const updatedRoom: MatchRoom = {
@@ -2197,20 +2879,54 @@ export class ParkHupuStore {
     user: PublicPlayer,
     roomId: string,
     status: RoomStatus,
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    const room = this.db.rooms.find((r) => r.id === roomId);
-    if (!room) {
-      return { ok: false, error: '房间不存在' };
+    const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (roomIdx === -1) {
+      return { ok: false, error: '房间不存在', status: 400 };
     }
+    const room = this.db.rooms[roomIdx];
+
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(user, room)) {
+        return { ok: false, error: '仅房主本人可切换约饭局状态', status: 403 };
+      }
+      if (status === 'ended') {
+        const nowIso = new Date().toISOString();
+        const { diningOpenInviteToken: _strippedOpenToken, ...cleanRoom } = room;
+        const archived: MatchRoom = {
+          ...cleanRoom,
+          status: 'ended',
+          startedAt: room.startedAt ?? nowIso,
+          endedAt: nowIso,
+          invites: [],
+          joinRequests: [],
+        };
+        this.db.rooms.splice(roomIdx, 1);
+        this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
+        this.saveToDisk();
+        return { ok: true, room: archived };
+      }
+      if (status === 'playing') {
+        if (room.status === 'playing') {
+          return { ok: false, error: '该约饭局已经开饭了', status: 400 };
+        }
+        room.status = 'playing';
+        room.startedAt = new Date().toISOString();
+        this.saveToDisk();
+        return { ok: true, room };
+      }
+      return { ok: false, error: '不支持的约饭状态变更', status: 400 };
+    }
+
     if (!canManageRoom(user, room)) {
-      return { ok: false, error: '仅房主或管理员可切换房间状态' };
+      return { ok: false, error: '仅房主或管理员可切换房间状态', status: 403 };
     }
     if (isRoomStarted(room)) {
-      return { ok: false, error: '房间已开打，状态已锁定' };
+      return { ok: false, error: '房间已开打，状态已锁定', status: 400 };
     }
     if (status !== 'playing') {
-      return { ok: false, error: '仅支持将未开打房间切换为开打中' };
+      return { ok: false, error: '仅支持将未开打房间切换为开打中', status: 400 };
     }
     room.status = 'playing';
     room.startedAt = new Date().toISOString();
@@ -2222,14 +2938,23 @@ export class ParkHupuStore {
   public deleteRoom(
     user: PublicPlayer,
     roomId: string,
-  ): { ok: true } | { ok: false; error: string } {
+  ): { ok: true } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在' };
+      return { ok: false, error: '房间不存在', status: 400 };
     }
-    if (!canManageRoom(user, this.db.rooms[idx])) {
-      return { ok: false, error: '仅房主或管理员可删除房间' };
+    const room = this.db.rooms[idx];
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(user, room) && user.role !== 'super_admin') {
+        return { ok: false, error: '仅房主本人可解散该约饭局', status: 403 };
+      }
+      this.db.rooms.splice(idx, 1);
+      this.saveToDisk();
+      return { ok: true };
+    }
+    if (!canManageRoom(user, room)) {
+      return { ok: false, error: '仅房主或管理员可删除房间', status: 403 };
     }
     this.db.rooms.splice(idx, 1);
     this.saveToDisk();
@@ -2241,22 +2966,70 @@ export class ParkHupuStore {
     roomId: string,
     targetPlayerId: string,
     team: RoomTeamSlot,
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom; inviteId: string } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    if (isRoomStarted(this.db.rooms[idx])) {
-      return { ok: false, error: '房间已开打，暂不支持发送邀请' };
-    }
-    if (!['red', 'blue', 'bench'].includes(team)) {
-      return { ok: false, error: '无效的目标队伍' };
-    }
-
+    const room = this.db.rooms[idx];
     const targetUser = this.db.users.find((u) => u.id === targetPlayerId);
     if (!targetUser || targetUser.hiddenFromRoster) {
-      return { ok: false, error: '目标球手不存在' };
+      return { ok: false, error: '目标球手不存在', status: 400 };
+    }
+
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(inviter, room)) {
+        return { ok: false, error: '约饭局仅限房主本人发送邀请', status: 403 };
+      }
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束，暂不支持发送邀请', status: 400 };
+      }
+      if (targetUser.id === inviter.id) {
+        return { ok: false, error: '不能邀请自己', status: 400 };
+      }
+      if (getDiningMembers(room).some((m) => m.userId === targetUser.id)) {
+        return { ok: false, error: `${targetUser.nickname} 已在本次约饭局中`, status: 400 };
+      }
+      if (getDiningMembers(room).length >= getDiningCapacity(room)) {
+        return { ok: false, error: '约饭席位已满，请先提高人数上限再邀请', status: 400 };
+      }
+
+      const existing = (room.invites ?? []).find((inv) => inv.inviteeId === targetUser.id);
+      if (existing) {
+        if (!existing.secretToken) {
+          existing.secretToken = generateDiningInviteToken();
+          this.saveToDisk();
+        }
+        return { ok: true, room, inviteId: existing.id };
+      }
+
+      const nowIso = new Date().toISOString();
+      const invite: RoomInviteRecord = {
+        id: `inv_${crypto.randomUUID().slice(0, 10)}`,
+        inviterId: inviter.id,
+        inviterNickname: inviter.nickname,
+        inviteeId: targetUser.id,
+        inviteeNickname: targetUser.nickname,
+        inviteeJerseyNumber: targetUser.jerseyNumber,
+        targetTeam: 'dining',
+        secretToken: generateDiningInviteToken(),
+        createdAt: nowIso,
+      };
+      const updatedRoom: MatchRoom = {
+        ...room,
+        invites: [invite, ...(room.invites ?? [])],
+      };
+      this.db.rooms[idx] = updatedRoom;
+      this.saveToDisk();
+      return { ok: true, room: updatedRoom, inviteId: invite.id };
+    }
+
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，暂不支持发送邀请', status: 400 };
+    }
+    if (!['red', 'blue', 'bench'].includes(team)) {
+      return { ok: false, error: '无效的目标队伍', status: 400 };
     }
 
     const nowIso = new Date().toISOString();
@@ -2272,14 +3045,480 @@ export class ParkHupuStore {
       createdAt: nowIso,
     };
 
-    const result = addRoomInvite(this.db.rooms[idx], invite);
+    const result = addRoomInvite(room, invite);
     if (!result.ok) {
-      return result;
+      return { ok: false, error: result.error, status: 400 };
     }
 
     this.db.rooms[idx] = result.room;
     this.saveToDisk();
-    return { ok: true, room: result.room };
+    return { ok: true, room: result.room, inviteId: invite.id };
+  }
+
+  public getDiningInviteToken(
+    actor: PublicPlayer,
+    roomId: string,
+    inviteId: string,
+  ):
+    | { ok: true; token: string; invite: RoomInviteRecord; room: MatchRoom }
+    | { ok: false; error: string; status: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const room = this.db.rooms.find((r) => r.id === roomId);
+    if (!room) {
+      return { ok: false, error: '约饭局不存在或已解散', status: 404 };
+    }
+    if (!isDiningRoom(room)) {
+      return { ok: false, error: '仅约饭局支持防篡改专属链接', status: 400 };
+    }
+    if (!isDiningHost(actor, room)) {
+      return { ok: false, error: '仅房主本人可生成和复制约饭专属邀请链接', status: 403 };
+    }
+    if (room.status === 'ended') {
+      return { ok: false, error: '该约饭局已结束', status: 400 };
+    }
+    const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
+    if (!invite) {
+      return { ok: false, error: '该邀请已失效或已被撤回', status: 404 };
+    }
+    if (!invite.secretToken) {
+      invite.secretToken = generateDiningInviteToken();
+      this.saveToDisk();
+    }
+    const { secretToken: _stripped, ...publicInvite } = invite;
+    return { ok: true, token: invite.secretToken, invite: publicInvite, room };
+  }
+
+  public getDiningOpenInviteToken(
+    actor: PublicPlayer,
+    roomId: string,
+  ):
+    | { ok: true; token: string; room: MatchRoom }
+    | { ok: false; error: string; status: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const room = this.db.rooms.find((r) => r.id === roomId);
+    if (!room) {
+      return { ok: false, error: '约饭局不存在或已解散', status: 404 };
+    }
+    if (!isDiningRoom(room)) {
+      return { ok: false, error: '仅约饭局支持该邀请链接', status: 400 };
+    }
+    if (!isDiningHost(actor, room)) {
+      return { ok: false, error: '仅房主本人可生成和复制约饭邀请链接', status: 403 };
+    }
+    if (room.status === 'ended') {
+      return { ok: false, error: '该约饭局已结束', status: 400 };
+    }
+    if (!room.diningOpenInviteToken) {
+      room.diningOpenInviteToken = generateDiningInviteToken();
+      this.saveToDisk();
+    }
+    return { ok: true, token: room.diningOpenInviteToken, room };
+  }
+
+  public requestJoinDining(
+    user: PublicPlayer,
+    roomId: string,
+    note?: string,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    if (user.hiddenFromRoster) {
+      return { ok: false, error: '请使用球手账号申请加入约饭局', status: 403 };
+    }
+    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) {
+      return { ok: false, error: '约饭局不存在或已解散', status: 404 };
+    }
+    const room = this.db.rooms[idx];
+    if (!isDiningRoom(room)) {
+      return { ok: false, error: '该房间不是约饭局', status: 400 };
+    }
+    if (room.status === 'ended') {
+      return { ok: false, error: '该约饭局已结束', status: 400 };
+    }
+    if (getDiningMembers(room).some((m) => m.userId === user.id)) {
+      return { ok: false, error: '你已在本次约饭局中', status: 400 };
+    }
+    if (room.diningJoinLocked) {
+      return { ok: false, error: '房主已锁定外部申请，暂不接受新报名', status: 403 };
+    }
+    if (getDiningMembers(room).length >= getDiningCapacity(room)) {
+      return { ok: false, error: '本次约饭席位已满', status: 400 };
+    }
+    if ((room.joinRequests ?? []).some((req) => req.userId === user.id)) {
+      return { ok: false, error: '你已提交入局申请，请等待房主审批', status: 400 };
+    }
+
+    const cleanNote = typeof note === 'string' ? note.trim().replace(/\s+/g, ' ').slice(0, 40) : '';
+    const request: DiningJoinRequest = {
+      id: `req_${crypto.randomUUID().slice(0, 10)}`,
+      userId: user.id,
+      nickname: user.nickname,
+      jerseyNumber: user.jerseyNumber,
+      avatarBg: user.avatarBg,
+      note: cleanNote || undefined,
+      createdAt: new Date().toISOString(),
+    };
+
+    const updated: MatchRoom = {
+      ...room,
+      joinRequests: [request, ...(room.joinRequests ?? [])],
+    };
+    this.db.rooms[idx] = updated;
+    this.saveToDisk();
+    return { ok: true, room: updated };
+  }
+
+  public withdrawDiningJoinRequest(
+    user: PublicPlayer,
+    roomId: string,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 404 } {
+    this.ensureDailyFreshness();
+    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) {
+      return { ok: false, error: '约饭局不存在或已解散', status: 404 };
+    }
+    const room = this.db.rooms[idx];
+    if (!isDiningRoom(room)) {
+      return { ok: false, error: '该房间不是约饭局', status: 400 };
+    }
+    const prev = room.joinRequests ?? [];
+    if (!prev.some((req) => req.userId === user.id)) {
+      return { ok: false, error: '你当前没有待审批的入局申请', status: 400 };
+    }
+    const updated: MatchRoom = {
+      ...room,
+      joinRequests: prev.filter((req) => req.userId !== user.id),
+    };
+    this.db.rooms[idx] = updated;
+    this.saveToDisk();
+    return { ok: true, room: updated };
+  }
+
+  public respondDiningJoinRequest(
+    actor: PublicPlayer,
+    roomId: string,
+    requestId: string,
+    action: 'approve' | 'reject',
+  ): { ok: true; room: MatchRoom; applicantNickname: string } | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) {
+      return { ok: false, error: '约饭局不存在或已解散', status: 404 };
+    }
+    const room = this.db.rooms[idx];
+    if (!isDiningRoom(room)) {
+      return { ok: false, error: '该房间不是约饭局', status: 400 };
+    }
+    if (!isDiningHost(actor, room)) {
+      return { ok: false, error: '仅房主本人可审批约饭入局申请', status: 403 };
+    }
+    const req = (room.joinRequests ?? []).find((r) => r.id === requestId);
+    if (!req) {
+      return { ok: false, error: '该申请不存在或已被撤回', status: 404 };
+    }
+
+    if (action === 'reject') {
+      const updated: MatchRoom = {
+        ...room,
+        joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
+      };
+      this.db.rooms[idx] = updated;
+      this.saveToDisk();
+      return { ok: true, room: updated, applicantNickname: req.nickname };
+    }
+
+    if (room.status === 'ended') {
+      return { ok: false, error: '该约饭局已结束', status: 400 };
+    }
+    const members = getDiningMembers(room);
+    if (members.some((m) => m.userId === req.userId)) {
+      const updated: MatchRoom = {
+        ...room,
+        joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
+      };
+      this.db.rooms[idx] = updated;
+      this.saveToDisk();
+      return { ok: true, room: updated, applicantNickname: req.nickname };
+    }
+    if (members.length >= getDiningCapacity(room)) {
+      return { ok: false, error: '当前席位已满，请先提高人数上限或请离成员', status: 400 };
+    }
+
+    const latestUser = this.db.users.find((u) => u.id === req.userId);
+    if (!latestUser || latestUser.hiddenFromRoster) {
+      return { ok: false, error: '申请账号已注销或无效', status: 400 };
+    }
+
+    const updated: MatchRoom = {
+      ...room,
+      diningMembers: [
+        ...members,
+        {
+          userId: latestUser.id,
+          nickname: latestUser.nickname,
+          jerseyNumber: formatJerseyNumber(latestUser.jerseyNumber),
+          avatarBg: latestUser.avatarBg,
+          joinedAt: new Date().toISOString(),
+        },
+      ],
+      joinRequests: (room.joinRequests ?? []).filter((r) => r.userId !== latestUser.id),
+      invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== latestUser.id),
+    };
+    this.db.rooms[idx] = updated;
+    this.saveToDisk();
+    return { ok: true, room: updated, applicantNickname: latestUser.nickname };
+  }
+
+  private findDiningInviteByToken(rawToken: string):
+    | {
+        kind: 'personal';
+        roomIdx: number;
+        room: MatchRoom;
+        invite: RoomInviteRecord;
+      }
+    | {
+        kind: 'open';
+        roomIdx: number;
+        room: MatchRoom;
+      }
+    | null {
+    const cleanToken = rawToken.trim();
+    if (!/^[A-Za-z0-9_-]{16,96}$/.test(cleanToken)) {
+      return null;
+    }
+    let matched:
+      | {
+          kind: 'personal';
+          roomIdx: number;
+          room: MatchRoom;
+          invite: RoomInviteRecord;
+        }
+      | {
+          kind: 'open';
+          roomIdx: number;
+          room: MatchRoom;
+        }
+      | null = null;
+    for (let i = 0; i < this.db.rooms.length; i++) {
+      const room = this.db.rooms[i];
+      if (!isDiningRoom(room)) continue;
+      if (room.diningOpenInviteToken && timingSafeTokenEquals(room.diningOpenInviteToken, cleanToken)) {
+        matched = { kind: 'open', roomIdx: i, room };
+      }
+      for (const inv of room.invites ?? []) {
+        if (inv.secretToken && timingSafeTokenEquals(inv.secretToken, cleanToken)) {
+          matched = { kind: 'personal', roomIdx: i, room, invite: inv };
+        }
+      }
+    }
+    return matched;
+  }
+
+  public resolveDiningInviteByToken(
+    currentUser: PublicPlayer | null,
+    rawToken: string,
+  ): DiningInviteResolveResponse {
+    this.ensureDailyFreshness();
+    const found = this.findDiningInviteByToken(rawToken);
+    if (!found) {
+      return {
+        status: 'invalid',
+        error: '该约饭邀请链接无效、已被使用或已失效',
+      };
+    }
+
+    if (!currentUser) {
+      return {
+        status: 'auth_required',
+        openInvite: found.kind === 'open',
+      };
+    }
+
+    if (found.kind === 'open') {
+      const { room } = found;
+      if (currentUser.hiddenFromRoster) {
+        return {
+          status: 'forbidden',
+          openInvite: true,
+          error: '请使用球手账号加入约饭局',
+        };
+      }
+      const sanitizedRoom = this.getBootstrap(currentUser).rooms.find((r) => r.id === room.id);
+      if (room.status === 'ended') {
+        return {
+          status: 'room_ended',
+          openInvite: true,
+          error: '该约饭局已结束',
+          room: sanitizedRoom,
+        };
+      }
+      if (getDiningMembers(room).some((m) => m.userId === currentUser.id)) {
+        return {
+          status: 'already_joined',
+          openInvite: true,
+          room: sanitizedRoom,
+        };
+      }
+      if (getDiningMembers(room).length >= getDiningCapacity(room)) {
+        return {
+          status: 'room_full',
+          openInvite: true,
+          error: '该约饭局席位已满，请联系房主调整人数上限',
+          room: sanitizedRoom,
+        };
+      }
+      return {
+        status: 'valid',
+        openInvite: true,
+        room: sanitizedRoom,
+      };
+    }
+
+    const { room, invite } = found;
+    if (invite.inviteeId !== currentUser.id) {
+      return {
+        status: 'forbidden',
+        error: '该约饭邀请链接仅限受邀本人使用，无法转用或通过修改链接加入',
+      };
+    }
+
+    const { secretToken: _stripped, ...publicInvite } = invite;
+    const sanitizedRoom = this.getBootstrap(currentUser).rooms.find((r) => r.id === room.id);
+
+    if (room.status === 'ended') {
+      return {
+        status: 'room_ended',
+        error: '该约饭局已结束',
+        room: sanitizedRoom,
+        invite: publicInvite,
+      };
+    }
+
+    if (getDiningMembers(room).some((m) => m.userId === currentUser.id)) {
+      return {
+        status: 'already_joined',
+        room: sanitizedRoom,
+        invite: publicInvite,
+      };
+    }
+
+    if (getDiningMembers(room).length >= getDiningCapacity(room)) {
+      return {
+        status: 'room_full',
+        error: '该约饭局席位已满，请联系房主调整人数上限',
+        room: sanitizedRoom,
+        invite: publicInvite,
+      };
+    }
+
+    return {
+      status: 'valid',
+      room: sanitizedRoom,
+      invite: publicInvite,
+    };
+  }
+
+  public respondDiningInviteByToken(
+    user: PublicPlayer,
+    rawToken: string,
+    action: 'accept' | 'decline',
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    if (user.hiddenFromRoster) {
+      return { ok: false, error: '请使用球手账号加入约饭局', status: 403 };
+    }
+    const found = this.findDiningInviteByToken(rawToken);
+    if (!found) {
+      return {
+        ok: false,
+        error: '该约饭邀请链接无效、已被使用或已失效',
+        status: 404,
+      };
+    }
+
+    if (found.kind === 'open') {
+      const { roomIdx, room } = found;
+      if (action === 'decline') {
+        return { ok: true, room };
+      }
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束，无法加入', status: 400 };
+      }
+      const members = getDiningMembers(room);
+      if (members.some((m) => m.userId === user.id)) {
+        return { ok: true, room };
+      }
+      if (members.length >= getDiningCapacity(room)) {
+        return { ok: false, error: '当前约饭席位已满，请联系房主调整人数上限', status: 400 };
+      }
+      const updated: MatchRoom = {
+        ...room,
+        diningMembers: [
+          ...members,
+          {
+            userId: user.id,
+            nickname: user.nickname,
+            jerseyNumber: formatJerseyNumber(user.jerseyNumber),
+            avatarBg: user.avatarBg,
+            joinedAt: new Date().toISOString(),
+          },
+        ],
+        invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== user.id),
+        joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
+      };
+      this.db.rooms[roomIdx] = updated;
+      this.saveToDisk();
+      return { ok: true, room: updated };
+    }
+
+    const { roomIdx, room, invite } = found;
+    if (invite.inviteeId !== user.id) {
+      return {
+        ok: false,
+        error: '该约饭邀请链接仅限受邀本人使用，无法转用或通过修改链接加入',
+        status: 403,
+      };
+    }
+
+    if (action === 'decline') {
+      const updated = removeRoomInvite(room, invite.id);
+      this.db.rooms[roomIdx] = updated;
+      this.saveToDisk();
+      return { ok: true, room: updated };
+    }
+
+    if (room.status === 'ended') {
+      return { ok: false, error: '该约饭局已结束，无法加入', status: 400 };
+    }
+    const members = getDiningMembers(room);
+    if (members.some((m) => m.userId === user.id)) {
+      const cleaned = removeRoomInvite(room, invite.id);
+      this.db.rooms[roomIdx] = cleaned;
+      this.saveToDisk();
+      return { ok: true, room: cleaned };
+    }
+    if (members.length >= getDiningCapacity(room)) {
+      return { ok: false, error: '当前约饭席位已满，请联系房主调整人数上限', status: 400 };
+    }
+
+    const updated: MatchRoom = {
+      ...room,
+      diningMembers: [
+        ...members,
+        {
+          userId: user.id,
+          nickname: user.nickname,
+          jerseyNumber: formatJerseyNumber(user.jerseyNumber),
+          avatarBg: user.avatarBg,
+          joinedAt: new Date().toISOString(),
+        },
+      ],
+      invites: (room.invites ?? []).filter((inv) => inv.id !== invite.id && inv.inviteeId !== user.id),
+      joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
+    };
+    this.db.rooms[roomIdx] = updated;
+    this.saveToDisk();
+    return { ok: true, room: updated };
   }
 
   public respondToRoomInvite(
@@ -2287,20 +3526,20 @@ export class ParkHupuStore {
     roomId: string,
     inviteId: string,
     action: 'accept' | 'decline',
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
 
     const room = this.db.rooms[idx];
     const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
     if (!invite) {
-      return { ok: false, error: '邀请已失效或被撤回' };
+      return { ok: false, error: '邀请已失效或被撤回', status: 400 };
     }
     if (invite.inviteeId !== user.id) {
-      return { ok: false, error: '只能回应发给自己的邀请' };
+      return { ok: false, error: '只能回应发给自己的邀请', status: 403 };
     }
 
     if (action === 'decline') {
@@ -2309,12 +3548,43 @@ export class ParkHupuStore {
       return { ok: true, room: this.db.rooms[idx] };
     }
 
-    if (isRoomStarted(room)) {
-      return { ok: false, error: '房间已开打，暂不支持接受邀请' };
+    if (user.hiddenFromRoster) {
+      return { ok: false, error: '请使用球手账号参与活动', status: 403 };
     }
 
-    if (user.hiddenFromRoster) {
-      return { ok: false, error: '请使用球手账号参与约球' };
+    if (isDiningRoom(room)) {
+      if (room.status === 'ended') {
+        return { ok: false, error: '该约饭局已结束，暂不支持接受邀请', status: 400 };
+      }
+      const members = getDiningMembers(room);
+      if (!members.some((m) => m.userId === user.id) && members.length >= getDiningCapacity(room)) {
+        return { ok: false, error: '当前约饭席位已满，请联系房主调整人数上限', status: 400 };
+      }
+      const nextMembers = members.some((m) => m.userId === user.id)
+        ? members
+        : [
+            ...members,
+            {
+              userId: user.id,
+              nickname: user.nickname,
+              jerseyNumber: formatJerseyNumber(user.jerseyNumber),
+              avatarBg: user.avatarBg,
+              joinedAt: new Date().toISOString(),
+            },
+          ];
+      const updated: MatchRoom = {
+        ...room,
+        diningMembers: nextMembers,
+        invites: (room.invites ?? []).filter((inv) => inv.id !== inviteId && inv.inviteeId !== user.id),
+        joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
+      };
+      this.db.rooms[idx] = updated;
+      this.saveToDisk();
+      return { ok: true, room: updated };
+    }
+
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，暂不支持接受邀请', status: 400 };
     }
 
     const accepted = acceptRoomInvite(room, inviteId, {
@@ -2325,7 +3595,7 @@ export class ParkHupuStore {
       joinedAt: new Date().toISOString(),
     });
     if (!accepted.ok) {
-      return accepted;
+      return { ok: false, error: accepted.error, status: 400 };
     }
 
     this.db.rooms[idx] = accepted.room;
@@ -2337,24 +3607,28 @@ export class ParkHupuStore {
     user: PublicPlayer,
     roomId: string,
     inviteId: string,
-  ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
-      return { ok: false, error: '房间不存在或已解散' };
+      return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
 
     const room = this.db.rooms[idx];
     const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
     if (!invite) {
-      return { ok: false, error: '邀请不存在或已处理' };
+      return { ok: false, error: '邀请不存在或已处理', status: 400 };
     }
-    if (
+    if (isDiningRoom(room)) {
+      if (!isDiningHost(user, room) && invite.inviteeId !== user.id) {
+        return { ok: false, error: '约饭局仅房主本人可撤回邀请', status: 403 };
+      }
+    } else if (
       invite.inviterId !== user.id &&
       !canManageRoom(user, room) &&
       invite.inviteeId !== user.id
     ) {
-      return { ok: false, error: '无权撤回该邀请' };
+      return { ok: false, error: '无权撤回该邀请', status: 403 };
     }
 
     this.db.rooms[idx] = removeRoomInvite(room, inviteId);
@@ -2398,6 +3672,9 @@ export class ParkHupuStore {
       for (const sub of room.bench) {
         participants.add(sub.userId);
       }
+      for (const member of room.diningMembers ?? []) {
+        participants.add(member.userId);
+      }
       for (const uid of participants) {
         joinedRoomsMap.set(uid, (joinedRoomsMap.get(uid) ?? 0) + 1);
       }
@@ -2417,6 +3694,7 @@ export class ParkHupuStore {
           ...pub,
           role,
           hiddenFromRoster: Boolean(u.hiddenFromRoster),
+          canCreateDining: Boolean(u.canCreateDining),
           isDefaultPassword: Boolean(u.isDefaultPassword),
           isOnline: this.onlinePresence.has(`user:${u.id}`),
           receivedRatingsCount: receivedRatingsMap.get(u.id) ?? 0,
@@ -2553,18 +3831,23 @@ export class ParkHupuStore {
 
     const joinedRooms: AdminActivityRoomItem[] = [];
     for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
+      const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
       const inBench = room.bench.some((b) => b.userId === targetUserId);
       const isHost = room.creatorId === targetUserId;
-      if (inRed || inBlue || inBench || isHost) {
-        const roleLabel = inRed
-          ? '红队'
-          : inBlue
-            ? '蓝队'
-            : inBench
-              ? '替补席'
-              : '房主';
+      if (inDining || inRed || inBlue || inBench || isHost) {
+        const roleLabel = isDiningRoom(room)
+          ? isHost
+            ? '约饭房主'
+            : '约饭入席'
+          : inRed
+            ? '红队'
+            : inBlue
+              ? '蓝队'
+              : inBench
+                ? '替补席'
+                : '房主';
         joinedRooms.push({
           roomId: room.id,
           title: room.title,
@@ -2708,18 +3991,23 @@ export class ParkHupuStore {
 
     const joinedRooms: AdminActivityRoomItem[] = [];
     for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
+      const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
       const inBench = room.bench.some((b) => b.userId === targetUserId);
       const isHost = room.creatorId === targetUserId;
-      if (inRed || inBlue || inBench || isHost) {
-        const roleLabel = inRed
-          ? '红队'
-          : inBlue
-            ? '蓝队'
-            : inBench
-              ? '替补席'
-              : '房主';
+      if (inDining || inRed || inBlue || inBench || isHost) {
+        const roleLabel = isDiningRoom(room)
+          ? isHost
+            ? '约饭房主'
+            : '约饭入席'
+          : inRed
+            ? '红队'
+            : inBlue
+              ? '蓝队'
+              : inBench
+                ? '替补席'
+                : '房主';
         joinedRooms.push({
           roomId: room.id,
           title: room.title,
@@ -2762,6 +4050,7 @@ export class ParkHupuStore {
       jerseyNumber?: string;
       avatarBg?: string;
       role?: UserRole;
+      canCreateDining?: boolean;
     },
   ): { ok: true; user: PublicPlayer } | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
@@ -2778,6 +4067,9 @@ export class ParkHupuStore {
     }
     if (requestedRole === 'admin' && actor.role !== 'super_admin') {
       return { ok: false, status: 403, error: '仅系统超级管理员可创建管理员账号' };
+    }
+    if (input.canCreateDining !== undefined && actor.role !== 'super_admin') {
+      return { ok: false, status: 403, error: '仅系统超级管理员可指定约饭创建权限' };
     }
 
     const check = validateAdminCreateUserInput(input, this.db.users);
@@ -2806,6 +4098,7 @@ export class ParkHupuStore {
       avatarBg,
       role: requestedRole,
       hiddenFromRoster: false,
+      canCreateDining: actor.role === 'super_admin' ? Boolean(input.canCreateDining) : false,
       isDefaultPassword: input.password === DEFAULT_INITIAL_PASSWORD,
       createdAt: new Date().toISOString(),
       passwordSalt: salt,
@@ -2828,6 +4121,7 @@ export class ParkHupuStore {
       jerseyNumber?: string;
       avatarBg?: string;
       role?: UserRole;
+      canCreateDining?: boolean;
     },
   ):
     | { ok: true; user: PublicPlayer; token?: string; passwordReset: boolean }
@@ -2863,6 +4157,18 @@ export class ParkHupuStore {
       }
     }
 
+    const changingDiningPermission =
+      input.canCreateDining !== undefined &&
+      Boolean(input.canCreateDining) !== Boolean(target.canCreateDining);
+    if (changingDiningPermission) {
+      if (actor.role !== 'super_admin') {
+        return { ok: false, status: 403, error: '仅系统超级管理员可分配或撤销约饭创建权限' };
+      }
+      if (target.hiddenFromRoster) {
+        return { ok: false, status: 400, error: '系统超级管理员不参与球手花名册约饭创建' };
+      }
+    }
+
     // Atomic validation before mutating any field
     const check = validateProfileUpdateInput(input, this.db.users, target.id);
     if (!check.valid) {
@@ -2883,6 +4189,9 @@ export class ParkHupuStore {
     }
     if (changingRole && (input.role === 'admin' || input.role === 'player')) {
       target.role = input.role;
+    }
+    if (changingDiningPermission && actor.role === 'super_admin' && !target.hiddenFromRoster) {
+      target.canCreateDining = Boolean(input.canCreateDining);
     }
 
     let rotatedToken: string | undefined;
@@ -2932,22 +4241,27 @@ export class ParkHupuStore {
       return { ok: false, status, error: deletePermission.reason ?? '无权删除该账号' };
     }
 
-    // 1. Clean room invites & remove user from all match rooms with host transfer / dissolve
+    // 1. Clean room invites, join requests & remove user from all match/dining rooms
     const nextRooms: MatchRoom[] = [];
     for (const room of this.db.rooms) {
       const cleanedInvites = (room.invites ?? []).filter(
         (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
       );
+      const cleanedJoinRequests = (room.joinRequests ?? []).filter(
+        (req) => req.userId !== target.id,
+      );
       const roomWithCleanInvites: MatchRoom = {
         ...room,
         invites: cleanedInvites,
+        ...(isDiningRoom(room) ? { joinRequests: cleanedJoinRequests } : {}),
       };
 
       const isInRoom =
         roomWithCleanInvites.creatorId === target.id ||
         roomWithCleanInvites.redTeam.some((s) => s?.userId === target.id) ||
         roomWithCleanInvites.blueTeam.some((s) => s?.userId === target.id) ||
-        roomWithCleanInvites.bench.some((b) => b.userId === target.id);
+        roomWithCleanInvites.bench.some((b) => b.userId === target.id) ||
+        getDiningMembers(roomWithCleanInvites).some((m) => m.userId === target.id);
 
       if (isInRoom) {
         const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);

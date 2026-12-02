@@ -1,4 +1,11 @@
-import { ROOM_MODE_CONFIGS, sortLeaderboard } from '../src/shared/scoring';
+import {
+  DINING_COST_MODE_LABELS,
+  ROOM_MODE_CONFIGS,
+  getDiningCapacity,
+  getDiningMembers,
+  isDiningRoom,
+  sortLeaderboard,
+} from '../src/shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from '../src/shared/types';
 
 function formatShortTime(iso?: string): string {
@@ -44,6 +51,14 @@ export function buildParkScoutSystemPrompt(
     .join('、');
 
   const activeRooms = bootstrap.rooms.slice(0, 8).map((r) => {
+    if (isDiningRoom(r)) {
+      const members = getDiningMembers(r);
+      const capacity = getDiningCapacity(r);
+      const costLabel = DINING_COST_MODE_LABELS[r.diningCostMode ?? 'aa'] ?? 'AA 制';
+      const statusLabel = r.status === 'playing' ? '已开饭' : members.length >= capacity ? '已满席' : `空${capacity - members.length}席`;
+      const names = members.map((m) => m.nickname).slice(0, 8);
+      return `- 《${r.title}》[约饭 · ${costLabel} · ${statusLabel}] 餐厅:${r.courtNote || '待定'}，时间:${formatShortTime(r.scheduledAt)}，房主:${r.creatorNickname}，已入局(${members.length}/${capacity}): ${names.join('、') || '暂无'}`;
+    }
     const redCount = r.redTeam.filter(Boolean).length;
     const blueCount = r.blueTeam.filter(Boolean).length;
     const totalCapacity = r.teamSize * 2;
@@ -58,6 +73,10 @@ export function buildParkScoutSystemPrompt(
   });
 
   const recentHistory = (bootstrap.roomHistory ?? []).slice(0, 4).map((r) => {
+    if (isDiningRoom(r)) {
+      const participantCount = getDiningMembers(r).length;
+      return `- 《${r.title}》[约饭] 餐厅:${r.courtNote}，参与${participantCount}人，结束于:${formatShortTime(r.endedAt ?? r.scheduledAt)}`;
+    }
     const modeLabel = ROOM_MODE_CONFIGS[r.mode]?.shortLabel ?? r.mode;
     const participantCount =
       r.redTeam.filter(Boolean).length + r.blueTeam.filter(Boolean).length + r.bench.length;
@@ -74,14 +93,16 @@ export function buildParkScoutSystemPrompt(
     const myRooms = bootstrap.rooms
       .filter(
         (r) =>
+          getDiningMembers(r).some((m) => m.userId === currentUser.id) ||
           r.redTeam.some((s) => s?.userId === currentUser.id) ||
           r.blueTeam.some((s) => s?.userId === currentUser.id) ||
           r.bench.some((b) => b.userId === currentUser.id),
       )
-      .map((r) => `《${r.title}》(${r.status === 'playing' ? '进行中' : '等待中'})`);
+      .map((r) => `《${r.title}》(${isDiningRoom(r) ? '约饭' : r.status === 'playing' ? '进行中' : '等待中'})`);
 
     const myHistoryCount = (bootstrap.roomHistory ?? []).filter(
       (r) =>
+        getDiningMembers(r).some((m) => m.userId === currentUser.id) ||
         r.redTeam.some((s) => s?.userId === currentUser.id) ||
         r.blueTeam.some((s) => s?.userId === currentUser.id) ||
         r.bench.some((b) => b.userId === currentUser.id),
@@ -91,7 +112,7 @@ export function buildParkScoutSystemPrompt(
       `当前登录球手：${currentUser.nickname}（#${currentUser.jerseyNumber}）`,
       `本周均分：${mySummary?.averageScore !== null && mySummary?.averageScore !== undefined ? `${mySummary.averageScore.toFixed(1)}分（${mySummary.ratingCount}次评分）` : '暂无评分'}`,
       `实时热度排名：${myRank > 0 ? `第 ${myRank} 名 / 共 ${bootstrap.players.length} 人` : '未上榜'}（热度值 ${mySummary?.heatScore ?? 0}）`,
-      `今日已给 ${myRatedCount} 位球友打分；当前已报名约球房：${myRooms.join('、') || '暂无'}；历史完赛约球场次：${myHistoryCount} 场`,
+      `今日已给 ${myRatedCount} 位球友打分；当前已报名房间：${myRooms.join('、') || '暂无'}；历史参与场次：${myHistoryCount} 场`,
     ].join('；');
   }
 

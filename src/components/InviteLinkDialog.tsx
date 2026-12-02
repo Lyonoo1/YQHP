@@ -4,6 +4,7 @@ import { api, setAuthToken } from '../lib/api';
 import {
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  isDiningRoom,
   isRoomStarted,
   ROOM_MODE_CONFIGS,
   type ParsedRoomInviteLink,
@@ -31,6 +32,7 @@ const TEAM_LABELS: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  dining: '约饭席位',
 };
 
 function formatScheduleLabel(iso?: string): string {
@@ -132,6 +134,44 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
           >
             查看当前约球房
           </button>
+      </BottomSheetModal>
+    );
+  }
+
+  if (isDiningRoom(room)) {
+    return (
+      <BottomSheetModal
+        ariaLabel="约饭局不支持通用链接加入"
+        onClose={onClose}
+        panelClassName="w-full max-w-[440px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
+      >
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-3 cursor-grab active:cursor-grabbing touch-none select-none"
+        >
+          <div className="flex items-center gap-2 text-[#141518]">
+            <Lock className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
+            <h2 className="text-base font-bold">约饭专属验证保护</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭提示"
+            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-[#6B7280]"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <p className="text-sm text-[#4B5563] leading-relaxed">
+          「{room.title}」为房主集权管理的约饭局，不支持通过普通约球链接直接加入。请向房主获取本人专属防篡改邀请链接，或在房间列表中提交入局申请等待房主审批。
+        </p>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full mt-5 h-11 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-sm font-semibold"
+        >
+          前往约球房列表
+        </button>
       </BottomSheetModal>
     );
   }

@@ -10,6 +10,7 @@ import {
 import {
   isAdminRole,
   isValidBootstrapResponse,
+  parseDiningInviteSearch,
   parseRoomInviteSearch,
   type ParsedRoomInviteLink,
 } from './shared/scoring';
@@ -17,6 +18,7 @@ import type { AiPublicStatus, BootstrapResponse, PublicPlayer } from './shared/t
 import { AiChatSheet } from './components/AiChatSheet';
 import { AiFloatingBall } from './components/AiFloatingBall';
 import { AuthModal } from './components/AuthModal';
+import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
 import { LeaderboardView } from './components/LeaderboardView';
 import { PlayerDetailSheet } from './components/PlayerDetailSheet';
@@ -47,11 +49,18 @@ function formatCountdown(ms: number): string {
 }
 
 export default function App() {
+  const [pendingDiningInviteToken, setPendingDiningInviteToken] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parseDiningInviteSearch(window.location.search) : null,
+  );
   const [pendingLinkInvite, setPendingLinkInvite] = useState<ParsedRoomInviteLink | null>(() =>
-    typeof window !== 'undefined' ? parseRoomInviteSearch(window.location.search) : null,
+    typeof window !== 'undefined' && !parseDiningInviteSearch(window.location.search)
+      ? parseRoomInviteSearch(window.location.search)
+      : null,
   );
   const [activeTab, setActiveTab] = useState<TabKey>(() =>
-    typeof window !== 'undefined' && parseRoomInviteSearch(window.location.search)
+    typeof window !== 'undefined' &&
+    (parseDiningInviteSearch(window.location.search) ||
+      parseRoomInviteSearch(window.location.search))
       ? 'rooms'
       : 'ratings',
   );
@@ -93,6 +102,7 @@ export default function App() {
 
   const dismissInviteLink = useCallback(() => {
     setPendingLinkInvite(null);
+    setPendingDiningInviteToken(null);
     if (typeof window !== 'undefined' && window.location.search) {
       window.history.replaceState({}, '', window.location.pathname);
     }
@@ -556,9 +566,9 @@ export default function App() {
           <AiChatSheet
             open={aiChatOpen}
             currentUser={data.currentUser}
+            players={data.players}
+            rooms={data.rooms}
             aiStatus={aiStatus}
-            onlineCount={data.onlineCount}
-            activeRoomsCount={data.rooms.length}
             enableThinking={aiPrefs.enableThinking}
             onToggleThinking={(next) =>
               updateAiPrefs((prev) => ({ ...prev, enableThinking: next }))
@@ -568,7 +578,7 @@ export default function App() {
           />
         )}
 
-        {/* Shared Invite Link Landing Dialog */}
+        {/* Shared Invite Link Landing Dialog (Basketball) */}
         {pendingLinkInvite && data && (
           <InviteLinkDialog
             inviteLink={pendingLinkInvite}
@@ -579,6 +589,19 @@ export default function App() {
             onDataUpdate={handleDataUpdate}
             onRequireRegister={() => openAuth('register')}
             onToast={showToast}
+          />
+        )}
+
+        {/* Anti-Tamper Single-Recipient Dining Invite Verification Dialog */}
+        {pendingDiningInviteToken && data && (
+          <DiningInviteDialog
+            token={pendingDiningInviteToken}
+            currentUser={data.currentUser}
+            onClose={dismissInviteLink}
+            onDataUpdate={handleDataUpdate}
+            onRequireRegister={() => openAuth('register')}
+            onToast={showToast}
+            onJumpToRoom={handleJumpToRoom}
           />
         )}
 

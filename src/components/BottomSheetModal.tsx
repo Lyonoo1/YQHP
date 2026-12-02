@@ -405,10 +405,12 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     };
   };
 
+  const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
+
   const backdropStyle: React.CSSProperties = {
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
-    willChange: 'opacity',
+    willChange: isAnimatingOrDragging ? 'opacity' : 'auto',
     ...(viewportLayout.shouldLockViewport
       ? {
           top: `${viewportLayout.top}px`,
@@ -424,16 +426,18 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const panelStyle: React.CSSProperties = {
     transform: isClosing
       ? 'translate3d(0, 100%, 0)'
-      : isEntered
-        ? 'translate3d(0, 0, 0)'
-        : 'translate3d(0, 28px, 0)',
+      : !isEntered
+        ? 'translate3d(0, 28px, 0)'
+        : isDragging
+          ? undefined
+          : 'none',
     opacity: isEntered && !isClosing ? 1 : isClosing ? 0.92 : 0.72,
     transition: isDragging
       ? 'none'
       : isClosing
         ? 'transform 180ms ease-out, opacity 180ms ease-out'
         : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
-    willChange: 'transform',
+    willChange: isAnimatingOrDragging ? 'transform' : 'auto',
     ...(viewportLayout.isKeyboardOpen
       ? {
           maxHeight: '100%',
@@ -461,13 +465,13 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ref={panelRef}
         onPointerDown={handlePanelPointerDown}
         data-sheet-panel="true"
-        className={`sheet-panel-gpu will-change-transform ${panelClassName}`}
+        className={`sheet-panel-gpu ${panelClassName}`}
         style={panelStyle}
       >
         {showHandle && (
           <div
             data-sheet-handle="true"
-            className="w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
+            className="relative z-10 w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
             title="向下滑动关闭"
           >
             <div className="w-10 h-1 bg-[#D8DCE2] rounded-full" />

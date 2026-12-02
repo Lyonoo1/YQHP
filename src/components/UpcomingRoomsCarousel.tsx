@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clock, Flame, MapPin } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, Flame, MapPin, UtensilsCrossed } from 'lucide-react';
 import {
+  DINING_COST_MODE_LABELS,
   formatUpcomingCountdown,
+  getDiningCapacity,
+  getDiningMembers,
   getShanghaiDateKey,
   getUpcomingSoonRooms,
+  isDiningRoom,
   ROOM_MODE_CONFIGS,
 } from '../shared/scoring';
 import type { MatchRoom } from '../shared/types';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 
 interface UpcomingRoomsCarouselProps {
   rooms: MatchRoom[];
@@ -95,9 +99,11 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
     return null;
   }
 
+  const hasUpcomingDining = upcoming.some((item) => isDiningRoom(item.room));
+
   return (
     <section
-      aria-label="近期比赛预告"
+      aria-label={hasUpcomingDining ? '近期日程预告' : '近期比赛预告'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onTouchStart={handleTouchStart}
@@ -109,10 +115,10 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Flame className="w-3.5 h-3.5 text-[#FDE047] shrink-0" aria-hidden="true" />
           <h2 className="text-xs font-bold tracking-wide text-white shrink-0">
-            近期比赛预告
+            {hasUpcomingDining ? '近期预告' : '近期比赛预告'}
           </h2>
           <span className="text-[11px] text-white/80 tabular-nums truncate">
-            · 2小时内 {upcoming.length} 场即将开打
+            · 2小时内 {upcoming.length} 场即将{hasUpcomingDining ? '开始' : '开打'}
           </span>
         </div>
 
@@ -150,16 +156,21 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
           {upcoming.map((item) => {
             const { room, msUntilStart, displayState, urgency } = item;
             const isImminent = urgency === 'imminent';
+            const dining = isDiningRoom(room);
             const cfg = ROOM_MODE_CONFIGS[room.mode];
+            const diningMembers = dining ? getDiningMembers(room) : [];
+            const diningCap = dining ? getDiningCapacity(room) : 0;
             const redCount = room.redTeam.filter(Boolean).length;
             const blueCount = room.blueTeam.filter(Boolean).length;
-            const filledStarters = redCount + blueCount;
-            const totalStarters = room.teamSize * 2;
+            const filledStarters = dining ? diningMembers.length : redCount + blueCount;
+            const totalStarters = dining ? diningCap : room.teamSize * 2;
             const missingCount = Math.max(0, totalStarters - filledStarters);
-            const sampleMembers = [
-              ...room.redTeam.filter((m): m is NonNullable<typeof m> => m !== null),
-              ...room.blueTeam.filter((m): m is NonNullable<typeof m> => m !== null),
-            ].slice(0, 4);
+            const sampleMembers = dining
+              ? diningMembers.slice(0, 4)
+              : [
+                  ...room.redTeam.filter((m): m is NonNullable<typeof m> => m !== null),
+                  ...room.blueTeam.filter((m): m is NonNullable<typeof m> => m !== null),
+                ].slice(0, 4);
 
             return (
               <div key={room.id} className="w-full shrink-0 px-3 py-3">
@@ -167,7 +178,7 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                   type="button"
                   data-urgency={urgency}
                   onClick={() => onSelectRoom(room.id)}
-                  aria-label={`定位到即将开打的房间：${room.title}，${formatUpcomingCountdown(msUntilStart)}`}
+                  aria-label={`定位到即将开始的房间：${room.title}，${formatUpcomingCountdown(msUntilStart, dining ? '开饭' : '开打')}`}
                   className={`w-full text-left rounded-xl border-[1.5px] bg-[#1B1E26] px-3 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-[#FDE047] ${
                     isImminent ? 'upcoming-breath-gold' : 'upcoming-breath-red'
                   }`}
@@ -186,7 +197,7 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                           isImminent ? 'text-[#FDE047]' : 'text-[#FCA5A5]'
                         }`}
                       >
-                        {formatUpcomingCountdown(msUntilStart)}
+                        {formatUpcomingCountdown(msUntilStart, dining ? '开饭' : '开打')}
                       </span>
                       <span className="text-white/45" aria-hidden="true">
                         ·
@@ -205,15 +216,29 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                             : 'text-[#FCA5A5]'
                       }`}
                     >
-                      {displayState === 'full' ? '已满员待开打' : `还差 ${missingCount} 人`}
+                      {displayState === 'full'
+                        ? dining
+                          ? '已满席待开饭'
+                          : '已满员待开打'
+                        : dining
+                          ? `余 ${missingCount} 席`
+                          : `还差 ${missingCount} 人`}
                     </span>
                   </div>
 
                   {/* Title + Jump Arrow */}
                   <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <h3 className="text-[16px] font-bold text-white leading-snug truncate">
-                      {room.title}
-                    </h3>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {dining && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#C60100] text-white text-[10px] font-bold shrink-0">
+                          <UtensilsCrossed className="w-2.5 h-2.5" aria-hidden="true" />
+                          约饭
+                        </span>
+                      )}
+                      <h3 className="text-[16px] font-bold text-white leading-snug truncate">
+                        {room.title}
+                      </h3>
+                    </div>
                     <span className="text-[11px] font-medium text-white/75 flex items-center gap-0.5 shrink-0">
                       <span>定位房间</span>
                       <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -224,8 +249,11 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                   <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-white/10">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-[11px] text-white/80 tabular-nums truncate">
-                        {cfg.label} · 红 {redCount}/{room.teamSize} vs 蓝 {blueCount}/{room.teamSize}
-                        {room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : ''}
+                        {dining
+                          ? `约饭 · ${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · 已入局 ${filledStarters}/${totalStarters}`
+                          : `${cfg.label} · 红 ${redCount}/${room.teamSize} vs 蓝 ${blueCount}/${room.teamSize}${
+                              room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : ''
+                            }`}
                       </p>
                       <p className="text-[11px] text-white/60 flex items-center gap-1 truncate">
                         <MapPin className="w-3 h-3 shrink-0 text-white/50" aria-hidden="true" />
@@ -240,12 +268,18 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                             key={member.userId}
                             className="rounded-lg ring-2 ring-[#1B1E26]"
                           >
-                            <PlayerAvatar
-                              nickname={member.nickname}
-                              jerseyNumber={member.jerseyNumber}
-                              avatarBg={member.avatarBg}
-                              size="sm"
-                            />
+                            {member.isSystemAdmin ? (
+                              <div className="w-9 h-9 rounded-lg overflow-hidden flex items-center justify-center">
+                                <SuperAdminAvatar size="sm" />
+                              </div>
+                            ) : (
+                              <PlayerAvatar
+                                nickname={member.nickname}
+                                jerseyNumber={member.jerseyNumber}
+                                avatarBg={member.avatarBg}
+                                size="sm"
+                              />
+                            )}
                           </div>
                         ))}
                       </div>
