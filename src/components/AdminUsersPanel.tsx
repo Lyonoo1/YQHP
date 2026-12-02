@@ -716,7 +716,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         <span>约饭发起权限</span>
                       </span>
                       <p className="text-[11px] text-[#78350F]/80 mt-1 leading-relaxed">
-                        开启后可在创建房间时发起「约饭」局，并独享邀请、防篡改专属链接与入局审批权限。
+                        开启后可在创建房间时发起「约饭」局，并独享邀请、专属链接与入局审批权限。
                       </p>
                     </div>
                     <button

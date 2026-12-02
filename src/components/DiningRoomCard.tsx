@@ -419,7 +419,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                       type="button"
                       disabled={isBusy}
                       onClick={() => onCopyInviteLink(room, inv)}
-                      aria-label={`复制给 ${inv.inviteeNickname} 的专属防篡改链接`}
+                      aria-label={`复制给 ${inv.inviteeNickname} 的专属链接`}
                       className="min-h-[32px] px-2 rounded-md border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] text-[11px] font-semibold flex items-center gap-0.5 whitespace-nowrap"
                     >
                       <Link2 className="w-3 h-3" />

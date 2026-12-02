@@ -3128,7 +3128,7 @@ export class ParkHupuStore {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
     if (!isDiningRoom(room)) {
-      return { ok: false, error: '仅约饭局支持防篡改专属链接', status: 400 };
+      return { ok: false, error: '仅约饭局支持专属链接', status: 400 };
     }
     if (!canManageRoom(liveActor, room)) {
       return { ok: false, error: '仅房主或超级管理员可生成和复制约饭专属邀请链接', status: 403 };

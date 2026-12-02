@@ -163,7 +163,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
           </button>
         </div>
         <p className="text-sm text-[#4B5563] leading-relaxed">
-          「{room.title}」为房主集权管理的约饭局，不支持通过普通约球链接直接加入。请向房主获取本人专属防篡改邀请链接，或在房间列表中提交入局申请等待房主审批。
+          「{room.title}」为房主集权管理的约饭局，不支持通过普通约球链接直接加入。请向房主获取本人专属邀请链接，或在房间列表中提交入局申请等待房主审批。
         </p>
         <button
           type="button"

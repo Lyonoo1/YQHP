@@ -208,7 +208,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         markCopied(targetPlayer.id);
         onToast(
           ok
-            ? `已复制给 ${targetPlayer.nickname} 的本人专属防篡改链接`
+            ? `已复制给 ${targetPlayer.nickname} 的一对一专属链接`
             : `已为 ${targetPlayer.nickname} 生成专属邀请`,
         );
         return;
@@ -301,7 +301,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
           <div className="rounded-xl border border-[#F3E2DF] bg-[#FFFBF9] px-3 py-2 flex items-start gap-2">
             <Lock className="w-3.5 h-3.5 text-[#C60100] shrink-0 mt-0.5" aria-hidden="true" />
             <p className="text-[11px] text-[#6B7280] leading-relaxed">
-              可直接复制上方公开链接发群邀请，也可在下方为指定好友发送或复制<span className="font-semibold text-[#141518]">一对一防篡改专属链接</span>（仅受邀本人可入局）。
+              可直接复制上方公开链接发群邀请，也可在下方为指定好友发送或复制<span className="font-semibold text-[#141518]">一对一专属链接</span>（仅受邀本人可入局）。
             </p>
           </div>
         </div>
@@ -407,7 +407,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             const existingInvite = invites.find((inv) => inv.inviteeId === player.id);
             const alreadyInTarget = currentTeam === effectiveTeam;
             const alreadyInvitedToTarget = existingInvite?.targetTeam === effectiveTeam;
-            const disabledAll = remainingSlots <= 0 || alreadyInTarget || busyKey !== null;
+            // 顶部「复制所有人链接」生成期间，下方球手行的按钮保持不变
+            const rowBusy = busyKey !== null && busyKey !== 'dining-open-link';
+            const disabledAll = remainingSlots <= 0 || alreadyInTarget || rowBusy;
             const isLinkCopied = copiedKey === player.id;
 
             const statusText = currentTeam
@@ -468,7 +470,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                       onClick={() => handleCopyPlayerInviteLink(player)}
                       aria-label={
                         dining
-                          ? `复制给 ${player.nickname} 的本人专属防篡改链接`
+                          ? `复制给 ${player.nickname} 的一对一专属链接`
                           : `复制给 ${player.nickname} 的专属邀请链接`
                       }
                       className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap ${

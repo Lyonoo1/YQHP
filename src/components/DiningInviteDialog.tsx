@@ -211,7 +211,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
                   <>请先登录你的球手账号，验证后即可直接加入本次约饭局。</>
                 ) : (
                   <>
-                    该约饭邀请为<span className="font-bold">一对一本人专属防篡改链接</span>
+                    该约饭邀请为<span className="font-bold">一对一专属链接</span>
                     ，请使用受邀本人账号与密码登录核验身份。非受邀本人无法进入。
                   </>
                 )}

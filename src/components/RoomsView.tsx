@@ -409,7 +409,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setCourtNote('');
       onToast(
         creatingDining
-          ? '约饭局已发起！仅你可发送邀请、生成防篡改专属链接与审批申请'
+          ? '约饭局已发起！仅你可发送邀请、生成专属链接与审批申请'
           : '比赛房间已创建，你已自动加入红队 1 号位',
       );
     } catch (err) {
@@ -711,7 +711,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       const ok = await copyTextToClipboard(shareText);
       onToast(
         ok
-          ? `已复制给 ${inv.inviteeNickname} 的本人专属防篡改链接`
+          ? `已复制给 ${inv.inviteeNickname} 的一对一专属链接`
           : '专属邀请链接已生成，请手动复制',
       );
     } catch (err) {
@@ -2162,7 +2162,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             {courtType === 'dining' ? (
               <>
                 <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/80 px-3 py-2.5 text-[11px] text-[#78350F] leading-relaxed">
-                  约饭局由房主与系统超级管理员管理：支持发送邀请、生成防篡改专属链接、审批加入申请、请离成员及锁单解散。
+                  约饭局由房主与系统超级管理员管理：支持发送邀请、生成专属链接、审批加入申请、请离成员及锁单解散。
                 </div>
 
                 {/* Dining Seat Capacity */}
