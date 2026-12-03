@@ -46,14 +46,27 @@ import {
   getDefaultRoomScheduledAt,
   getDiningCapacity,
   getDiningMembers,
+  getMemberRoomTeam,
   getPerTeamBenchLimit,
   getRecentEndedMatchBannerState,
+  getRoomAllStarterMembers,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
+  getRoomTeamCount,
+  getRoomTeamCountChangeBlockReason,
+  getRoomTeamLabel,
+  getRoomTeams,
+  getRoomTeamTextColor,
+  getRoomTotalStarterSlots,
+  getTeamSlotIndex,
   isBenchTeamSlot,
   isDiningRoom,
+  isMultiTeamMode,
+  isStarterTeamSlot,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
+  ROOM_TEAM_COUNT_DEFAULT,
+  ROOM_TEAM_COUNT_OPTIONS,
   sortActiveRoomsBySchedule,
 } from '../shared/scoring';
 import type {
@@ -96,14 +109,6 @@ interface RoomsViewProps {
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
 const DINING_COST_OPTIONS: DiningCostMode[] = ['aa', 'host_treat', 'tbd'];
 const HISTORY_PAGE_SIZE = 10;
-const TEAM_LABEL_MAP: Record<RoomTeamSlot, string> = {
-  red: '红队',
-  blue: '蓝队',
-  bench: '替补席',
-  bench_red: '红队替补',
-  bench_blue: '蓝队替补',
-  dining: '约饭席位',
-};
 
 function toLocalDateTimeInputValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -150,6 +155,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [createOpen, setCreateOpen] = useState(false);
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
   const [mode, setMode] = useState<RoomMode>('half_3v3');
+  const [teamCount, setTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
   const [benchLimit, setBenchLimit] = useState<number>(4);
   const [diningCapacity, setDiningCapacity] = useState<number>(DINING_DEFAULT_CAPACITY);
   const [diningCostMode, setDiningCostMode] = useState<DiningCostMode>('aa');
@@ -160,6 +166,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   );
   const [editingRoom, setEditingRoom] = useState<MatchRoom | null>(null);
   const [editMode, setEditMode] = useState<RoomMode>('half_3v3');
+  const [editTeamCount, setEditTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
   const [editTitle, setEditTitle] = useState('');
   const [editCourtNote, setEditCourtNote] = useState('');
   const [editScheduledAt, setEditScheduledAt] = useState('');
@@ -272,11 +279,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       if (isDiningRoom(r) || dismissedSet.has(r.id)) continue;
       const banner = getRecentEndedMatchBannerState(r.endedAt ?? r.scheduledAt ?? r.createdAt, now);
       if (!banner.visible) continue;
-      const inMatch =
-        r.redTeam.some((s) => s?.userId === currentUser.id) ||
-        r.blueTeam.some((s) => s?.userId === currentUser.id) ||
-        r.bench.some((b) => b.userId === currentUser.id);
-      if (!inMatch) continue;
+      if (getMemberRoomTeam(r, currentUser.id) === null) continue;
       result.push({ room: r, label: banner.label });
       if (result.length >= 2) break;
     }
@@ -369,8 +372,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       }
       const rosterNames = [
         ...getDiningMembers(room).map((m) => m.nickname),
-        ...room.redTeam.filter(Boolean).map((m) => m!.nickname),
-        ...room.blueTeam.filter(Boolean).map((m) => m!.nickname),
+        ...getRoomAllStarterMembers(room).map((m) => m.nickname),
         ...room.bench.map((b) => b.nickname),
       ];
       return rosterNames.some((name) => name.toLowerCase().includes(q));
@@ -380,6 +382,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const openEditModal = (room: MatchRoom) => {
     setEditingRoom(room);
     setEditMode(room.mode);
+    setEditTeamCount(getRoomTeamCount(room));
     setEditTitle(room.title);
     setEditCourtNote(room.courtNote);
     const parsedMs = room.scheduledAt ? Date.parse(room.scheduledAt) : Number.NaN;
@@ -398,6 +401,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     const wasAllowBench = ROOM_MODE_CONFIGS[editMode].allowBench;
     const nextAllowBench = ROOM_MODE_CONFIGS[nextMode].allowBench;
     setEditMode(nextMode);
+    if (!isMultiTeamMode(nextMode)) {
+      setEditTeamCount(ROOM_TEAM_COUNT_DEFAULT);
+    }
     if (nextAllowBench && !wasAllowBench) {
       setEditBenchLimit(liveEditingRoom.mode === 'full_5v5' ? liveEditingRoom.benchLimit : 4);
     }
@@ -433,6 +439,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         courtNote: editCourtNote.trim(),
         scheduledAt,
         mode: isPlaying ? undefined : editMode,
+        teamCount:
+          !isPlaying && isMultiTeamMode(effectiveMode) ? editTeamCount : undefined,
         benchLimit: ROOM_MODE_CONFIGS[effectiveMode].allowBench ? editBenchLimit : undefined,
       });
       onDataUpdate(next);
@@ -566,8 +574,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setMode('half_3v3');
     } else if (nextType === 'full') {
       setMode('full_5v5');
+      setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
     } else {
       setMode('dining');
+      setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
+    }
+  };
+
+  const handleHalfModeSelect = (nextMode: RoomMode) => {
+    setMode(nextMode);
+    if (!isMultiTeamMode(nextMode)) {
+      setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
     }
   };
 
@@ -585,10 +602,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           ? parsedDate.toISOString()
           : undefined;
       const creatingDining = courtType === 'dining' || mode === 'dining';
+      const effectiveTeamCount =
+        !creatingDining && isMultiTeamMode(mode) ? teamCount : ROOM_TEAM_COUNT_DEFAULT;
       const next = await api.createRoom({
         title,
         courtNote,
         mode: creatingDining ? 'dining' : mode,
+        teamCount: !creatingDining && isMultiTeamMode(mode) ? effectiveTeamCount : undefined,
         benchLimit: !creatingDining && mode === 'full_5v5' ? benchLimit : 0,
         scheduledAt,
         diningCapacity: creatingDining ? diningCapacity : undefined,
@@ -598,10 +618,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setCreateOpen(false);
       setTitle('');
       setCourtNote('');
+      setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
       onToast(
         creatingDining
           ? '约饭局已发起！仅你可发送邀请、生成专属链接与审批申请'
-          : '比赛房间已创建，你已自动加入红队 1 号位',
+          : `比赛房间已创建，你已自动加入${getRoomTeamLabel('red', effectiveTeamCount)} 1 号位`,
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '创建失败');
@@ -619,12 +640,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
+    const targetRoom = rooms.find((r) => r.id === roomId);
+    const targetTeamCount = targetRoom ? getRoomTeamCount(targetRoom) : ROOM_TEAM_COUNT_DEFAULT;
     setBusyRoomId(roomId);
     try {
       const next = await api.joinRoom(roomId, team, slotIndex);
       onDataUpdate(next);
-      const label =
-        team === 'red' ? '红队' : team === 'blue' ? '蓝队' : '替补席';
+      const label = getRoomTeamLabel(team, targetTeamCount);
       onToast(`已报名进入${label}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '报名失败');
@@ -667,9 +689,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     const dining = isDiningRoom(room);
     const totalSeated = dining
       ? getDiningMembers(room).length
-      : room.redTeam.filter(Boolean).length +
-        room.blueTeam.filter(Boolean).length +
-        room.bench.length;
+      : getRoomAllStarterMembers(room).length + room.bench.length;
     setKickTarget({
       roomId: room.id,
       roomTitle: room.title,
@@ -756,6 +776,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
+    const targetRoom = rooms.find((r) => r.id === roomId);
+    const targetTeamCount = targetRoom ? getRoomTeamCount(targetRoom) : ROOM_TEAM_COUNT_DEFAULT;
     setBusyRoomId(roomId);
     try {
       const next = await api.respondToRoomInvite(roomId, invite.id, action);
@@ -765,7 +787,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         action === 'accept'
           ? isDiningInvite
             ? '已接受邀请，直接入局成功'
-            : `已接受邀请并加入${TEAM_LABEL_MAP[invite.targetTeam]}`
+            : `已接受邀请并加入${getRoomTeamLabel(invite.targetTeam, targetTeamCount)}`
           : isDiningInvite
             ? '已婉拒该约饭邀请'
             : '已婉拒该约球邀请',
@@ -1014,14 +1036,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const isMemberInRoom = (room: MatchRoom, userId: string | undefined): boolean => {
     if (!userId) return false;
-    if (isDiningRoom(room)) {
-      return getDiningMembers(room).some((m) => m.userId === userId);
-    }
-    return (
-      room.redTeam.some((s) => s?.userId === userId) ||
-      room.blueTeam.some((s) => s?.userId === userId) ||
-      room.bench.some((b) => b.userId === userId)
-    );
+    return getMemberRoomTeam(room, userId) !== null;
   };
 
   const handleCopyPendingInviteLink = async (room: MatchRoom, inv: RoomInviteRecord) => {
@@ -1066,6 +1081,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               <div className="space-y-2">
                 {myIncomingInvites.map(({ room, invite }) => {
                   const diningInvite = isDiningRoom(room);
+                  const inviteTeamCount = diningInvite ? 0 : getRoomTeamCount(room);
+                  const inviteTeamLabel = getRoomTeamLabel(invite.targetTeam, inviteTeamCount);
                   return (
                     <div
                       key={invite.id}
@@ -1087,17 +1104,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           ) : (
                             <>
                               {invite.inviterNickname} 邀请你加入「{room.title}」
-                              <span
-                                className={
-                                  invite.targetTeam === 'red' || invite.targetTeam === 'bench_red'
-                                    ? 'text-[#B91C1C] ml-1'
-                                    : invite.targetTeam === 'blue' ||
-                                        invite.targetTeam === 'bench_blue'
-                                      ? 'text-[#1D4ED8] ml-1'
-                                      : 'text-[#374151] ml-1'
-                                }
-                              >
-                                {TEAM_LABEL_MAP[invite.targetTeam]}
+                              <span className={`${getRoomTeamTextColor(invite.targetTeam)} ml-1`}>
+                                {inviteTeamLabel}
                               </span>
                             </>
                           )}
@@ -1105,7 +1113,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
                           {diningInvite
                             ? `${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · ${room.courtNote || '餐厅待定'} · 本人确认直接入局`
-                            : `${ROOM_MODE_CONFIGS[room.mode].label} · ${room.courtNote}`}
+                            : `${ROOM_MODE_CONFIGS[room.mode].label}${
+                                inviteTeamCount > ROOM_TEAM_COUNT_DEFAULT
+                                  ? ` · ${inviteTeamCount}队接波`
+                                  : ''
+                              } · ${room.courtNote}`}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1116,7 +1128,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           aria-label={
                             diningInvite
                               ? `接受 ${invite.inviterNickname} 的约饭邀请直接入局`
-                              : `接受 ${invite.inviterNickname} 的邀请加入${TEAM_LABEL_MAP[invite.targetTeam]}`
+                              : `接受 ${invite.inviterNickname} 的邀请加入${inviteTeamLabel}`
                           }
                           className={`min-h-[36px] px-2.5 rounded-lg text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
                             diningInvite ? 'bg-[#D97706] hover:bg-[#B45309]' : 'bg-[#C60100]'
@@ -1156,6 +1168,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   endedRoom.mode === 'full_5v5' &&
                   typeof endedRoom.scoreRed === 'number' &&
                   typeof endedRoom.scoreBlue === 'number';
+                const endedTeamCount = getRoomTeamCount(endedRoom);
                 return (
                   <div
                     key={endedRoom.id}
@@ -1183,7 +1196,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         )}
                       </div>
                       <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
-                        {ROOM_MODE_CONFIGS[endedRoom.mode]?.label} · {endedRoom.courtNote}
+                        {ROOM_MODE_CONFIGS[endedRoom.mode]?.label}
+                        {endedTeamCount > ROOM_TEAM_COUNT_DEFAULT ? ` · ${endedTeamCount}队接波` : ''} ·{' '}
+                        {endedRoom.courtNote}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1254,10 +1269,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   );
                 }
                 const cfg = ROOM_MODE_CONFIGS[room.mode];
-                const redCount = room.redTeam.filter(Boolean).length;
-                const blueCount = room.blueTeam.filter(Boolean).length;
-                const totalStarters = room.teamSize * 2;
-                const filledStarters = redCount + blueCount;
+                const roomTeams = getRoomTeams(room);
+                const teamCount = getRoomTeamCount(room);
+                const totalStarters = getRoomTotalStarterSlots(room);
+                const filledStarters = getRoomAllStarterMembers(room).length;
                 const inRoom = isMemberInRoom(room, currentUser?.id);
                 const canManage = canManageRoom(currentUser, room);
                 const isBusy = busyRoomId === room.id;
@@ -1313,6 +1328,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         </div>
                         <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
                           {cfg.label}
+                          {teamCount > ROOM_TEAM_COUNT_DEFAULT ? ` · ${teamCount}队接波` : ''}
                           {room.benchLimit > 0 ? ` · 替补${room.bench.length}/${room.benchLimit}` : ''} ·{' '}
                           {room.courtNote}
                         </p>
@@ -1343,230 +1359,129 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* LoL-Style Red vs Blue Custom Lobby Grid */}
+                    {/* Multi-Team Custom Lobby Grid (2 columns per row) */}
                     <div className="p-3 bg-[#FAFBFD]">
                       <div className="grid grid-cols-2 gap-2.5">
-                        {/* Red Team Column */}
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between px-1">
-                            <span className="text-xs font-bold text-[#B91C1C]">
-                              红队 ({redCount}/{room.teamSize})
-                            </span>
-                            {!isStarted && redCount < room.teamSize && (
-                              <button
-                                type="button"
-                                onClick={() => openInviteModal(room.id, 'red')}
-                                aria-label={`邀请球手加入 ${room.title} 红队`}
-                                className="text-[11px] font-semibold text-[#B91C1C] hover:underline px-1 py-0.5 flex items-center gap-0.5"
-                              >
-                                <UserPlus className="w-3 h-3" />
-                                <span>邀人</span>
-                              </button>
-                            )}
-                          </div>
-                          {room.redTeam.map((member, slotIdx) => {
-                            const isMe = member?.userId === currentUser?.id;
-                            const isRoomHost = member?.userId === room.creatorId;
-                            if (member) {
-                              const canKick = canKickRoomMember(
-                                currentUser,
-                                room,
-                                member.userId,
-                                now,
-                              );
-                              return (
-                                <div
-                                  key={`red-${slotIdx}`}
-                                  className={`min-h-[46px] ${
-                                    canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                                  } py-1.5 rounded-xl bg-white border flex items-center ${
-                                    isMe ? 'border-[#C60100]' : 'border-[#E6E8EC]'
-                                  }`}
-                                >
+                        {roomTeams.map((team) => {
+                          const teamFilled = team.members.filter(Boolean).length;
+                          return (
+                            <div key={team.slot} className="space-y-1.5">
+                              <div className="flex items-center justify-between px-1">
+                                <span className={`text-xs font-bold ${team.theme.text}`}>
+                                  {team.label} ({teamFilled}/{room.teamSize})
+                                </span>
+                                {!isStarted && teamFilled < room.teamSize && (
                                   <button
                                     type="button"
-                                    onClick={() => onViewActivity(member.userId)}
-                                    aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                    className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                    onClick={() => openInviteModal(room.id, team.slot)}
+                                    aria-label={`邀请球手加入 ${room.title} ${team.label}`}
+                                    className={`text-[11px] font-semibold ${team.theme.text} hover:underline px-1 py-0.5 flex items-center gap-0.5`}
                                   >
-                                    <PlayerAvatar
-                                      nickname={member.nickname}
-                                      jerseyNumber={member.jerseyNumber}
-                                      avatarBg={member.avatarBg}
-                                      size="sm"
-                                    />
+                                    <UserPlus className="w-3 h-3" />
+                                    <span>邀人</span>
                                   </button>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1 min-w-0">
-                                      <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
-                                        {member.nickname}
-                                      </p>
-                                      {isRoomHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
-                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          房主
-                                        </span>
+                                )}
+                              </div>
+                              {team.members.map((member, slotIdx) => {
+                                const isMe = member?.userId === currentUser?.id;
+                                const isRoomHost = member?.userId === room.creatorId;
+                                if (member) {
+                                  const canKick = canKickRoomMember(
+                                    currentUser,
+                                    room,
+                                    member.userId,
+                                    now,
+                                  );
+                                  return (
+                                    <div
+                                      key={`${team.slot}-${slotIdx}`}
+                                      className={`min-h-[46px] ${
+                                        canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                                      } py-1.5 rounded-xl bg-white border flex items-center ${
+                                        isMe ? team.theme.meBorder : 'border-[#E6E8EC]'
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => onViewActivity(member.userId)}
+                                        aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                        className={`shrink-0 rounded-lg hover:ring-2 ${team.theme.hoverRing} active:scale-95 transition-all`}
+                                      >
+                                        <PlayerAvatar
+                                          nickname={member.nickname}
+                                          jerseyNumber={member.jerseyNumber}
+                                          avatarBg={member.avatarBg}
+                                          size="sm"
+                                        />
+                                      </button>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1 min-w-0">
+                                          <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
+                                            {member.nickname}
+                                          </p>
+                                          {isRoomHost && (
+                                            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
+                                              <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                              房主
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
+                                          {isMe ? '我' : `${slotIdx + 1}号位`}
+                                        </p>
+                                      </div>
+                                      {canKick && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            openKickConfirm(
+                                              room,
+                                              member,
+                                              `${team.label} ${slotIdx + 1}号位`,
+                                            )
+                                          }
+                                          aria-label={`移出 ${member.nickname}`}
+                                          title={`将 ${member.nickname} 移出房间`}
+                                          className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                        >
+                                          <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                                        </button>
                                       )}
                                     </div>
-                                    <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
-                                      {isMe ? '我' : `${slotIdx + 1}号位`}
-                                    </p>
-                                  </div>
-                                  {canKick && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        openKickConfirm(room, member, `红队 ${slotIdx + 1}号位`)
-                                      }
-                                      aria-label={`移出 ${member.nickname}`}
-                                      title={`将 ${member.nickname} 移出房间`}
-                                      className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                  );
+                                }
+
+                                if (isStarted) {
+                                  return (
+                                    <div
+                                      key={`${team.slot}-locked-${slotIdx}`}
+                                      className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
                                     >
-                                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            }
+                                      空位
+                                    </div>
+                                  );
+                                }
 
-                            if (isStarted) {
-                              return (
-                                <div
-                                  key={`red-locked-${slotIdx}`}
-                                  className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
-                                >
-                                  空位
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <button
-                                key={`red-empty-${slotIdx}`}
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleJoinSlot(room.id, 'red', slotIdx)}
-                                aria-label={`加入 ${room.title} 红队 ${slotIdx + 1}号位`}
-                                className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/40 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>加入红队 {slotIdx + 1}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Blue Team Column */}
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between px-1">
-                            <span className="text-xs font-bold text-[#1D4ED8]">
-                              蓝队 ({blueCount}/{room.teamSize})
-                            </span>
-                            {!isStarted && blueCount < room.teamSize && (
-                              <button
-                                type="button"
-                                onClick={() => openInviteModal(room.id, 'blue')}
-                                aria-label={`邀请球手加入 ${room.title} 蓝队`}
-                                className="text-[11px] font-semibold text-[#1D4ED8] hover:underline px-1 py-0.5 flex items-center gap-0.5"
-                              >
-                                <UserPlus className="w-3 h-3" />
-                                <span>邀人</span>
-                              </button>
-                            )}
-                          </div>
-                          {room.blueTeam.map((member, slotIdx) => {
-                            const isMe = member?.userId === currentUser?.id;
-                            const isRoomHost = member?.userId === room.creatorId;
-                            if (member) {
-                              const canKick = canKickRoomMember(
-                                currentUser,
-                                room,
-                                member.userId,
-                                now,
-                              );
-                              return (
-                                <div
-                                  key={`blue-${slotIdx}`}
-                                  className={`min-h-[46px] ${
-                                    canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                                  } py-1.5 rounded-xl bg-white border flex items-center ${
-                                    isMe ? 'border-[#1D4ED8]' : 'border-[#E6E8EC]'
-                                  }`}
-                                >
+                                return (
                                   <button
+                                    key={`${team.slot}-empty-${slotIdx}`}
                                     type="button"
-                                    onClick={() => onViewActivity(member.userId)}
-                                    aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                    className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#1D4ED8]/35 active:scale-95 transition-all"
+                                    disabled={isBusy}
+                                    onClick={() => handleJoinSlot(room.id, team.slot, slotIdx)}
+                                    aria-label={`加入 ${room.title} ${team.label} ${slotIdx + 1}号位`}
+                                    className={`w-full min-h-[46px] px-2.5 rounded-xl border border-dashed text-xs font-medium flex items-center justify-center gap-1 transition-colors ${team.theme.emptySlot}`}
                                   >
-                                    <PlayerAvatar
-                                      nickname={member.nickname}
-                                      jerseyNumber={member.jerseyNumber}
-                                      avatarBg={member.avatarBg}
-                                      size="sm"
-                                    />
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>
+                                      加入{team.label} {slotIdx + 1}
+                                    </span>
                                   </button>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1 min-w-0">
-                                      <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
-                                        {member.nickname}
-                                      </p>
-                                      {isRoomHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
-                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          房主
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
-                                      {isMe ? '我' : `${slotIdx + 1}号位`}
-                                    </p>
-                                  </div>
-                                  {canKick && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        openKickConfirm(room, member, `蓝队 ${slotIdx + 1}号位`)
-                                      }
-                                      aria-label={`移出 ${member.nickname}`}
-                                      title={`将 ${member.nickname} 移出房间`}
-                                      className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
-                                    >
-                                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            }
-
-                            if (isStarted) {
-                              return (
-                                <div
-                                  key={`blue-locked-${slotIdx}`}
-                                  className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
-                                >
-                                  空位
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <button
-                                key={`blue-empty-${slotIdx}`}
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleJoinSlot(room.id, 'blue', slotIdx)}
-                                aria-label={`加入 ${room.title} 蓝队 ${slotIdx + 1}号位`}
-                                className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>加入蓝队 {slotIdx + 1}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {/* Full-Court 5v5 Bench Section (Red / Blue Columns) */}
@@ -1778,17 +1693,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       {inv.inviteeNickname}
                                     </span>
                                     <span className="text-[#9CA3AF] mx-1">受邀加入</span>
-                                    <span
-                                      className={
-                                        inv.targetTeam === 'red' || inv.targetTeam === 'bench_red'
-                                          ? 'font-semibold text-[#B91C1C]'
-                                          : inv.targetTeam === 'blue' ||
-                                              inv.targetTeam === 'bench_blue'
-                                            ? 'font-semibold text-[#1D4ED8]'
-                                            : 'font-semibold text-[#374151]'
-                                      }
-                                    >
-                                      {TEAM_LABEL_MAP[inv.targetTeam]}
+                                    <span className={`font-semibold ${getRoomTeamTextColor(inv.targetTeam)}`}>
+                                      {getRoomTeamLabel(inv.targetTeam, teamCount)}
                                     </span>
                                   </p>
 
@@ -1900,16 +1806,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               const { red: redBench, blue: blueBench } =
                                 getBenchMembersBySide(room);
                               const perTeamLimit = getPerTeamBenchLimit(room);
-                              const defaultTeam: RoomTeamSlot =
-                                redCount < room.teamSize
-                                  ? 'red'
-                                  : blueCount < room.teamSize
-                                    ? 'blue'
-                                    : redBench.length < perTeamLimit
-                                      ? 'bench_red'
-                                      : blueBench.length < perTeamLimit
-                                        ? 'bench_blue'
-                                        : 'bench_red';
+                              const openStarterTeam = roomTeams.find(
+                                (t) => t.members.filter(Boolean).length < room.teamSize,
+                              );
+                              const defaultTeam: RoomTeamSlot = openStarterTeam
+                                ? openStarterTeam.slot
+                                : room.benchLimit > 0
+                                  ? redBench.length < perTeamLimit
+                                    ? 'bench_red'
+                                    : blueBench.length < perTeamLimit
+                                      ? 'bench_blue'
+                                      : 'bench_red'
+                                  : 'red';
                               openInviteModal(room.id, defaultTeam);
                             }}
                             aria-label={`邀请球手进入 ${room.title}`}
@@ -2069,15 +1977,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 const dining = isDiningRoom(room);
                 const cfg = ROOM_MODE_CONFIGS[room.mode];
                 const diningMembers = dining ? getDiningMembers(room) : [];
-                const redMembers = room.redTeam.filter(
-                  (m): m is NonNullable<typeof m> => Boolean(m),
-                );
-                const blueMembers = room.blueTeam.filter(
-                  (m): m is NonNullable<typeof m> => Boolean(m),
-                );
+                const historyTeams = dining ? [] : getRoomTeams(room);
+                const historyTeamCount = dining ? 0 : getRoomTeamCount(room);
                 const totalParticipants = dining
                   ? diningMembers.length
-                  : redMembers.length + blueMembers.length + room.bench.length;
+                  : getRoomAllStarterMembers(room).length + room.bench.length;
                 const isHighlighted = highlightedRoomId === room.id;
 
                 return (
@@ -2109,7 +2013,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
                           {dining
                             ? `${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · ${room.courtNote || '餐厅待定'} · 共 ${totalParticipants} 人参加`
-                            : `${cfg.label} · ${room.courtNote} · 共 ${totalParticipants} 人参赛`}
+                            : `${cfg.label}${
+                                historyTeamCount > ROOM_TEAM_COUNT_DEFAULT
+                                  ? ` · ${historyTeamCount}队接波`
+                                  : ''
+                              } · ${room.courtNote} · 共 ${totalParticipants} 人参赛`}
                         </p>
                         <p className="text-[11px] text-[#6B7280] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
                           <span className="inline-flex items-center gap-1">
@@ -2218,145 +2126,81 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     ) : (
                     <div className="p-3 bg-[#FAFBFD] space-y-2.5">
                       <div className="grid grid-cols-2 gap-2.5">
-                        {/* Red Team */}
-                        <div className="space-y-1.5">
-                          <span className="block px-1 text-xs font-bold text-[#B91C1C]">
-                            红队 ({redMembers.length}人)
-                          </span>
-                          {redMembers.length === 0 ? (
-                            <p className="px-2.5 py-2 rounded-xl border border-dashed border-[#E6E8EC] text-[11px] text-[#9CA3AF] text-center">
-                              无参赛记录
-                            </p>
-                          ) : (
-                            redMembers.map((member, idx) => {
-                              const isHost = member.userId === room.creatorId;
-                              const isDeleted = member.userId === 'deleted';
-                              if (isDeleted) {
-                                return (
-                                  <div
-                                    key={`hist-red-${member.userId}-${idx}`}
-                                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
-                                  >
-                                    <PlayerAvatar
-                                      nickname={member.nickname}
-                                      jerseyNumber={member.jerseyNumber}
-                                      avatarBg={member.avatarBg}
-                                      size="sm"
-                                    />
-                                    <div className="min-w-0 flex-1 flex items-center gap-1">
-                                      <span className="text-xs font-semibold text-[#141518] truncate">
-                                        {member.nickname}
-                                      </span>
-                                      {isHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          房主
+                        {historyTeams.map((team) => {
+                          const teamMembers = team.members.filter(
+                            (m): m is NonNullable<typeof m> => Boolean(m),
+                          );
+                          return (
+                            <div key={`hist-${team.slot}`} className="space-y-1.5">
+                              <span className={`block px-1 text-xs font-bold ${team.theme.text}`}>
+                                {team.label} ({teamMembers.length}人)
+                              </span>
+                              {teamMembers.length === 0 ? (
+                                <p className="px-2.5 py-2 rounded-xl border border-dashed border-[#E6E8EC] text-[11px] text-[#9CA3AF] text-center">
+                                  无参赛记录
+                                </p>
+                              ) : (
+                                teamMembers.map((member, idx) => {
+                                  const isHost = member.userId === room.creatorId;
+                                  const isDeleted = member.userId === 'deleted';
+                                  if (isDeleted) {
+                                    return (
+                                      <div
+                                        key={`hist-${team.slot}-${member.userId}-${idx}`}
+                                        className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                      >
+                                        <PlayerAvatar
+                                          nickname={member.nickname}
+                                          jerseyNumber={member.jerseyNumber}
+                                          avatarBg={member.avatarBg}
+                                          size="sm"
+                                        />
+                                        <div className="min-w-0 flex-1 flex items-center gap-1">
+                                          <span className="text-xs font-semibold text-[#141518] truncate">
+                                            {member.nickname}
+                                          </span>
+                                          {isHost && (
+                                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                              <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                              房主
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <button
+                                      key={`hist-${team.slot}-${member.userId}-${idx}`}
+                                      type="button"
+                                      onClick={() => onViewActivity(member.userId)}
+                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                      className={`w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] ${team.theme.histHoverBorder} active:scale-[0.99] transition-all flex items-center gap-2 text-left`}
+                                    >
+                                      <PlayerAvatar
+                                        nickname={member.nickname}
+                                        jerseyNumber={member.jerseyNumber}
+                                        avatarBg={member.avatarBg}
+                                        size="sm"
+                                      />
+                                      <div className="min-w-0 flex-1 flex items-center gap-1">
+                                        <span className="text-xs font-semibold text-[#141518] truncate">
+                                          {member.nickname}
                                         </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              }
-                              return (
-                                <button
-                                  key={`hist-red-${member.userId}-${idx}`}
-                                  type="button"
-                                  onClick={() => onViewActivity(member.userId)}
-                                  aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                  className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#C60100]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
-                                >
-                                  <PlayerAvatar
-                                    nickname={member.nickname}
-                                    jerseyNumber={member.jerseyNumber}
-                                    avatarBg={member.avatarBg}
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0 flex-1 flex items-center gap-1">
-                                    <span className="text-xs font-semibold text-[#141518] truncate">
-                                      {member.nickname}
-                                    </span>
-                                    {isHost && (
-                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                        房主
-                                      </span>
-                                    )}
-                                  </div>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-
-                        {/* Blue Team */}
-                        <div className="space-y-1.5">
-                          <span className="block px-1 text-xs font-bold text-[#1D4ED8]">
-                            蓝队 ({blueMembers.length}人)
-                          </span>
-                          {blueMembers.length === 0 ? (
-                            <p className="px-2.5 py-2 rounded-xl border border-dashed border-[#E6E8EC] text-[11px] text-[#9CA3AF] text-center">
-                              无参赛记录
-                            </p>
-                          ) : (
-                            blueMembers.map((member, idx) => {
-                              const isHost = member.userId === room.creatorId;
-                              const isDeleted = member.userId === 'deleted';
-                              if (isDeleted) {
-                                return (
-                                  <div
-                                    key={`hist-blue-${member.userId}-${idx}`}
-                                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
-                                  >
-                                    <PlayerAvatar
-                                      nickname={member.nickname}
-                                      jerseyNumber={member.jerseyNumber}
-                                      avatarBg={member.avatarBg}
-                                      size="sm"
-                                    />
-                                    <div className="min-w-0 flex-1 flex items-center gap-1">
-                                      <span className="text-xs font-semibold text-[#141518] truncate">
-                                        {member.nickname}
-                                      </span>
-                                      {isHost && (
-                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          房主
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              }
-                              return (
-                                <button
-                                  key={`hist-blue-${member.userId}-${idx}`}
-                                  type="button"
-                                  onClick={() => onViewActivity(member.userId)}
-                                  aria-label={`查看 ${member.nickname} 的个人活动记录`}
-                                  className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#1D4ED8]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
-                                >
-                                  <PlayerAvatar
-                                    nickname={member.nickname}
-                                    jerseyNumber={member.jerseyNumber}
-                                    avatarBg={member.avatarBg}
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0 flex-1 flex items-center gap-1">
-                                    <span className="text-xs font-semibold text-[#141518] truncate">
-                                      {member.nickname}
-                                    </span>
-                                    {isHost && (
-                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
-                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                        房主
-                                      </span>
-                                    )}
-                                  </div>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
+                                        {isHost && (
+                                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
+                                            <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                            房主
+                                          </span>
+                                        )}
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {room.bench.length > 0 && (
@@ -2696,26 +2540,60 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 </div>
               </>
             ) : courtType === 'half' ? (
-              <div>
-                <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                  半场人数
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {HALF_MODES.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMode(m)}
-                      className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
-                        mode === m
-                          ? 'border-[#141518] bg-[#141518] text-white'
-                          : 'border-[#DCE0E6] bg-white text-[#374151]'
-                      }`}
-                    >
-                      {ROOM_MODE_CONFIGS[m].shortLabel}
-                    </button>
-                  ))}
+              <div className="space-y-3">
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                    半场人数
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {HALF_MODES.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => handleHalfModeSelect(m)}
+                        className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                          mode === m
+                            ? 'border-[#141518] bg-[#141518] text-white'
+                            : 'border-[#DCE0E6] bg-white text-[#374151]'
+                        }`}
+                      >
+                        {ROOM_MODE_CONFIGS[m].shortLabel}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                {isMultiTeamMode(mode) && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold text-[#4B5563]">
+                        队伍数量（接波）
+                      </span>
+                      <span className="text-xs font-bold text-[#141518] tabular-nums">
+                        {teamCount === ROOM_TEAM_COUNT_DEFAULT
+                          ? `2 队（红/蓝）· 共 ${ROOM_MODE_CONFIGS[mode].teamSize * 2} 人`
+                          : `${teamCount} 队接波 · 共 ${ROOM_MODE_CONFIGS[mode].teamSize * teamCount} 人`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {ROOM_TEAM_COUNT_OPTIONS.map((count) => (
+                        <button
+                          key={count}
+                          type="button"
+                          data-testid={`create-team-count-${count}`}
+                          onClick={() => setTeamCount(count)}
+                          className={`min-h-[40px] rounded-xl border text-xs font-semibold tabular-nums transition-colors ${
+                            teamCount === count
+                              ? 'border-[#141518] bg-[#141518] text-white'
+                              : 'border-[#DCE0E6] bg-white text-[#374151]'
+                          }`}
+                        >
+                          {count}队
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (() => {
               const benchPerTeam = Math.floor(benchLimit / 2);
@@ -2867,7 +2745,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 ? '创建中...'
                 : courtType === 'dining'
                   ? '确认发起约饭局'
-                  : '确认创建并占座红队1号位'}
+                  : `确认创建并占座${getRoomTeamLabel('red', isMultiTeamMode(mode) ? teamCount : ROOM_TEAM_COUNT_DEFAULT)}1号位`}
             </button>
           </form>
         </BottomSheetModal>
@@ -3028,30 +2906,40 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         const isPlaying = getRoomDisplayState(liveEditingRoom, now) === 'playing';
         const effectiveMode = isPlaying ? liveEditingRoom.mode : editMode;
         const effectiveCfg = ROOM_MODE_CONFIGS[effectiveMode];
-        const redCount = liveEditingRoom.redTeam.filter(Boolean).length;
-        const blueCount = liveEditingRoom.blueTeam.filter(Boolean).length;
+        const effectiveTeamCount = effectiveCfg.allowMultiTeam
+          ? isPlaying
+            ? getRoomTeamCount(liveEditingRoom)
+            : editTeamCount
+          : ROOM_TEAM_COUNT_DEFAULT;
         const benchCount = liveEditingRoom.bench.length;
-        const hasCapacityBlockedMode =
-          !isPlaying &&
-          ROOM_MODES.some(
-            (m) => m !== liveEditingRoom.mode && getRoomModeChangeBlockReason(liveEditingRoom, m, now) !== null,
-          );
+        const firstBlockedModeReason = !isPlaying
+          ? ROOM_MODES.map((m) =>
+              m === liveEditingRoom.mode
+                ? null
+                : getRoomModeChangeBlockReason(liveEditingRoom, m, now),
+            ).find((reason): reason is string => Boolean(reason)) ?? null
+          : null;
         const modeLimitHint = isPlaying
           ? '房间已开打，赛制已锁定不可更改'
           : benchCount > 0
             ? `替补席已有 ${benchCount} 人，暂不可切回半场`
-            : hasCapacityBlockedMode
-              ? redCount === blueCount
-                ? `红蓝队均已有 ${redCount} 人，不可缩至更小赛制`
-                : redCount > blueCount
-                  ? `红队已有 ${redCount} 人，不可缩至更小赛制`
-                  : `蓝队已有 ${blueCount} 人，不可缩至更小赛制`
-              : null;
+            : firstBlockedModeReason;
+        const firstBlockedTeamCountReason =
+          !isPlaying && effectiveCfg.allowMultiTeam
+            ? ROOM_TEAM_COUNT_OPTIONS.map((count) =>
+                getRoomTeamCountChangeBlockReason(liveEditingRoom, count, effectiveMode, now),
+              ).find((reason): reason is string => Boolean(reason)) ?? null
+            : null;
         const pendingBenchInvites = (liveEditingRoom.invites ?? []).filter((inv) =>
           isBenchTeamSlot(inv.targetTeam),
         ).length;
         const willClearBenchInvites =
           pendingBenchInvites > 0 && (!effectiveCfg.allowBench || editBenchLimit === 0);
+        const pendingTrimmedTeamInvites = (liveEditingRoom.invites ?? []).filter(
+          (inv) =>
+            isStarterTeamSlot(inv.targetTeam) &&
+            getTeamSlotIndex(inv.targetTeam) >= effectiveTeamCount,
+        ).length;
         const { red: editRedBench, blue: editBlueBench } =
           getBenchMembersBySide(liveEditingRoom);
         const minBenchPerTeam = Math.max(
@@ -3112,6 +3000,56 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     <p className="text-[11px] text-[#6B7280] mt-1.5">{modeLimitHint}</p>
                   )}
                 </div>
+
+                {effectiveCfg.allowMultiTeam && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold text-[#4B5563]">
+                        队伍数量（接波）
+                      </span>
+                      <span className="text-xs font-bold text-[#141518] tabular-nums">
+                        {effectiveTeamCount === ROOM_TEAM_COUNT_DEFAULT
+                          ? `2 队（红/蓝）· 共 ${effectiveCfg.teamSize * 2} 人`
+                          : `${effectiveTeamCount} 队接波 · 共 ${effectiveCfg.teamSize * effectiveTeamCount} 人`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {ROOM_TEAM_COUNT_OPTIONS.map((count) => {
+                        const blockReason = getRoomTeamCountChangeBlockReason(
+                          liveEditingRoom,
+                          count,
+                          effectiveMode,
+                          now,
+                        );
+                        const disabled = isPlaying
+                          ? count !== getRoomTeamCount(liveEditingRoom)
+                          : blockReason !== null;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            data-testid={`edit-team-count-${count}`}
+                            disabled={disabled || isPlaying}
+                            title={blockReason ?? undefined}
+                            onClick={() => setEditTeamCount(count)}
+                            className={`min-h-[40px] rounded-xl border text-xs font-semibold tabular-nums transition-colors disabled:opacity-40 ${
+                              effectiveTeamCount === count
+                                ? 'border-[#141518] bg-[#141518] text-white'
+                                : 'border-[#DCE0E6] bg-white text-[#374151]'
+                            }`}
+                          >
+                            {count}队
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {firstBlockedTeamCountReason && (
+                      <p className="text-[11px] text-[#6B7280] mt-1.5">
+                        {firstBlockedTeamCountReason}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {effectiveCfg.allowBench && (
                   <div>
@@ -3185,6 +3123,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 {willClearBenchInvites && (
                   <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2">
                     保存后将自动撤回 {pendingBenchInvites} 条替补席待确认邀请
+                  </p>
+                )}
+
+                {pendingTrimmedTeamInvites > 0 && (
+                  <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2">
+                    保存后将自动撤回 {pendingTrimmedTeamInvites} 条被裁减队伍的待确认邀请
                   </p>
                 )}
 

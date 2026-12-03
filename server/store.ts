@@ -20,6 +20,9 @@ import {
   DINING_MIN_CAPACITY,
   MIN_RANKED_RATINGS,
   ROOM_MODE_CONFIGS,
+  ROOM_TEAM_COUNT_DEFAULT,
+  ROOM_TEAM_COUNT_MAX,
+  ROOM_TEAM_COUNT_MIN,
   acceptRoomInvite,
   addRoomInvite,
   archiveExpiredRooms,
@@ -34,16 +37,22 @@ import {
   getDiningMembers,
   getMemberRoomTeam,
   getRatingDateKey,
+  getRoomAllStarterMembers,
+  getRoomTeamCount,
+  getRoomTeamLabel,
   getShanghaiDateKey,
   getShanghaiNextMondayMidnight,
   getShanghaiWeekKeyFromDateKey,
   getShanghaiWeekRange,
   isAdminRole,
+  isBenchTeamSlot,
   isDiningRoom,
   isRoomStarted,
   isRosterUser,
+  isStarterTeamSlot,
   isSuperAdminRole,
   isValidBenchLimit,
+  isValidTeamCount,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
@@ -1612,6 +1621,13 @@ export class ParkHupuStore {
           slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
         }
       }
+      for (const extraTeam of room.extraTeams ?? []) {
+        for (const slot of extraTeam) {
+          if (slot && byId.has(slot.userId)) {
+            slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+          }
+        }
+      }
       for (const sub of room.bench) {
         if (byId.has(sub.userId)) {
           sub.jerseyNumber = byId.get(sub.userId)!.jerseyNumber;
@@ -2254,6 +2270,15 @@ export class ParkHupuStore {
           slot.avatarBg = stored.avatarBg;
         }
       }
+      for (const extraTeam of room.extraTeams ?? []) {
+        for (const slot of extraTeam) {
+          if (slot && slot.userId === stored.id) {
+            slot.nickname = stored.nickname;
+            slot.jerseyNumber = stored.jerseyNumber;
+            slot.avatarBg = stored.avatarBg;
+          }
+        }
+      }
       for (const sub of room.bench) {
         if (sub.userId === stored.id) {
           sub.nickname = stored.nickname;
@@ -2463,11 +2488,19 @@ export class ParkHupuStore {
 
       const { diningOpenInviteToken: _strippedOpenToken, ...safeRoom } = r;
 
+      const normalizedTeamCount = dining ? undefined : getRoomTeamCount(r);
+      const enrichedExtraTeams =
+        !dining && Array.isArray(r.extraTeams) && r.extraTeams.length > 0
+          ? r.extraTeams.map((team) => team.map(enrichSlot))
+          : undefined;
+
       return {
         ...safeRoom,
         roomKind: dining ? 'dining' : 'basketball',
+        ...(normalizedTeamCount !== undefined ? { teamCount: normalizedTeamCount } : {}),
         redTeam: r.redTeam.map(enrichSlot),
         blueTeam: r.blueTeam.map(enrichSlot),
+        ...(enrichedExtraTeams ? { extraTeams: enrichedExtraTeams } : {}),
         bench: r.bench.map((sub) => {
           const latest = usersById.get(sub.userId);
           return {
@@ -3062,6 +3095,7 @@ export class ParkHupuStore {
       title: string;
       courtNote?: string;
       mode: RoomMode;
+      teamCount?: number;
       benchLimit?: number;
       scheduledAt?: string;
       diningCapacity?: number;
@@ -3185,6 +3219,21 @@ export class ParkHupuStore {
       return { ok: true, room };
     }
 
+    let requestedTeamCount = ROOM_TEAM_COUNT_DEFAULT;
+    if (input.teamCount !== undefined) {
+      const parsedTeamCount = Number(input.teamCount);
+      if (!isValidTeamCount(parsedTeamCount, input.mode)) {
+        return {
+          ok: false,
+          error: cfg.allowMultiTeam
+            ? `队伍数量需为 ${ROOM_TEAM_COUNT_MIN}-${ROOM_TEAM_COUNT_MAX} 队`
+            : `${cfg.label}仅支持 2 队对局`,
+          status: 400,
+        };
+      }
+      requestedTeamCount = parsedTeamCount;
+    }
+
     const parsedBench = Number(input.benchLimit);
     const requestedBench = cfg.allowBench
       ? isValidBenchLimit(parsedBench)
@@ -3192,7 +3241,7 @@ export class ParkHupuStore {
         : BENCH_DEFAULT_PER_TEAM * 2
       : 0;
 
-    const slots = createEmptyRoomSlots(input.mode);
+    const slots = createEmptyRoomSlots(input.mode, requestedTeamCount);
     slots.redTeam[0] = {
       userId: creator.id,
       nickname: creator.nickname,
@@ -3209,12 +3258,14 @@ export class ParkHupuStore {
       courtType: slots.courtType,
       mode: input.mode,
       teamSize: slots.teamSize,
+      teamCount: slots.teamCount,
       benchLimit: requestedBench,
       status: initialStatus,
       creatorId: creator.id,
       creatorNickname: creator.nickname,
       redTeam: slots.redTeam,
       blueTeam: slots.blueTeam,
+      ...(slots.extraTeams ? { extraTeams: slots.extraTeams } : {}),
       bench: [],
       invites: [],
       scheduledAt: scheduledIso,
@@ -3256,7 +3307,7 @@ export class ParkHupuStore {
     if (isRoomStarted(this.db.rooms[idx])) {
       return { ok: false, error: '房间已开打，暂不支持加入或换位', status: 400 };
     }
-    if (!['red', 'blue', 'bench', 'bench_red', 'bench_blue'].includes(team)) {
+    if (!isStarterTeamSlot(team) && !isBenchTeamSlot(team)) {
       return { ok: false, error: '无效的报名位置', status: 400 };
     }
 
@@ -3437,8 +3488,7 @@ export class ParkHupuStore {
     }
 
     const targetSlot =
-      room.redTeam.find((s) => s?.userId === cleanTargetId) ??
-      room.blueTeam.find((s) => s?.userId === cleanTargetId) ??
+      getRoomAllStarterMembers(room).find((s) => s.userId === cleanTargetId) ??
       room.bench.find((b) => b.userId === cleanTargetId);
     const kickedMember = {
       userId: cleanTargetId,
@@ -3475,6 +3525,7 @@ export class ParkHupuStore {
       courtNote?: string;
       scheduledAt?: string;
       mode?: RoomMode;
+      teamCount?: number;
       benchLimit?: number;
       diningCapacity?: number;
       diningCostMode?: DiningCostMode;
@@ -3644,6 +3695,7 @@ export class ParkHupuStore {
     const modeResult = updateRoomModeAndBench(room, {
       mode: input.mode,
       benchLimit: input.benchLimit,
+      teamCount: input.teamCount,
     });
     if (!modeResult.ok) {
       return { ok: false, error: modeResult.error, status: 400 };
@@ -3947,7 +3999,7 @@ export class ParkHupuStore {
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持发送邀请', status: 400 };
     }
-    if (!['red', 'blue', 'bench', 'bench_red', 'bench_blue'].includes(team)) {
+    if (!isStarterTeamSlot(team) && !isBenchTeamSlot(team)) {
       return { ok: false, error: '无效的目标队伍', status: 400 };
     }
 
@@ -4612,11 +4664,8 @@ export class ParkHupuStore {
     const joinedRoomsMap = new Map<string, number>();
     for (const room of this.db.rooms) {
       const participants = new Set<string>();
-      for (const slot of room.redTeam) {
-        if (slot) participants.add(slot.userId);
-      }
-      for (const slot of room.blueTeam) {
-        if (slot) participants.add(slot.userId);
+      for (const slot of getRoomAllStarterMembers(room)) {
+        participants.add(slot.userId);
       }
       for (const sub of room.bench) {
         participants.add(sub.userId);
@@ -4781,28 +4830,16 @@ export class ParkHupuStore {
 
     const joinedRooms: AdminActivityRoomItem[] = [];
     for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
-      const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
-      const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
-      const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
-      const benchMember = room.bench.find((b) => b.userId === targetUserId);
-      const inBench = Boolean(benchMember);
+      const memberTeam = getMemberRoomTeam(room, targetUserId);
       const isHost = room.creatorId === targetUserId;
-      if (inDining || inRed || inBlue || inBench || isHost) {
+      if (memberTeam !== null || isHost) {
         const roleLabel = isDiningRoom(room)
           ? isHost
             ? '约饭房主'
             : '约饭入席'
-          : inRed
-            ? '红队'
-            : inBlue
-              ? '蓝队'
-              : inBench
-                ? benchMember?.benchTeam === 'red'
-                  ? '红队替补'
-                  : benchMember?.benchTeam === 'blue'
-                    ? '蓝队替补'
-                    : '替补席'
-                : '房主';
+          : memberTeam !== null
+            ? getRoomTeamLabel(memberTeam, getRoomTeamCount(room))
+            : '房主';
         joinedRooms.push({
           roomId: room.id,
           title: room.title,
@@ -4946,28 +4983,16 @@ export class ParkHupuStore {
 
     const joinedRooms: AdminActivityRoomItem[] = [];
     for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
-      const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
-      const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
-      const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
-      const benchMember = room.bench.find((b) => b.userId === targetUserId);
-      const inBench = Boolean(benchMember);
+      const memberTeam = getMemberRoomTeam(room, targetUserId);
       const isHost = room.creatorId === targetUserId;
-      if (inDining || inRed || inBlue || inBench || isHost) {
+      if (memberTeam !== null || isHost) {
         const roleLabel = isDiningRoom(room)
           ? isHost
             ? '约饭房主'
             : '约饭入席'
-          : inRed
-            ? '红队'
-            : inBlue
-              ? '蓝队'
-              : inBench
-                ? benchMember?.benchTeam === 'red'
-                  ? '红队替补'
-                  : benchMember?.benchTeam === 'blue'
-                    ? '蓝队替补'
-                    : '替补席'
-                : '房主';
+          : memberTeam !== null
+            ? getRoomTeamLabel(memberTeam, getRoomTeamCount(room))
+            : '房主';
         joinedRooms.push({
           roomId: room.id,
           title: room.title,
@@ -5238,10 +5263,7 @@ export class ParkHupuStore {
 
       const isInRoom =
         roomWithCleanInvites.creatorId === target.id ||
-        roomWithCleanInvites.redTeam.some((s) => s?.userId === target.id) ||
-        roomWithCleanInvites.blueTeam.some((s) => s?.userId === target.id) ||
-        roomWithCleanInvites.bench.some((b) => b.userId === target.id) ||
-        getDiningMembers(roomWithCleanInvites).some((m) => m.userId === target.id);
+        getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
 
       if (isInRoom) {
         const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
@@ -5271,6 +5293,17 @@ export class ParkHupuStore {
             ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
             : slot,
         ),
+        ...(Array.isArray(room.extraTeams)
+          ? {
+              extraTeams: room.extraTeams.map((team) =>
+                team.map((slot) =>
+                  slot && slot.userId === target.id
+                    ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+                    : slot,
+                ),
+              ),
+            }
+          : {}),
         bench: room.bench.map((sub) =>
           sub.userId === target.id
             ? { ...sub, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }

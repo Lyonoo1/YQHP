@@ -5,10 +5,14 @@ import {
   formatUpcomingCountdown,
   getDiningCapacity,
   getDiningMembers,
+  getRoomAllStarterMembers,
+  getRoomTeamCount,
+  getRoomTotalStarterSlots,
   getShanghaiDateKey,
   getUpcomingSoonRooms,
   isDiningRoom,
   ROOM_MODE_CONFIGS,
+  ROOM_TEAM_COUNT_DEFAULT,
 } from '../shared/scoring';
 import type { MatchRoom } from '../shared/types';
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
@@ -160,17 +164,16 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
             const cfg = ROOM_MODE_CONFIGS[room.mode];
             const diningMembers = dining ? getDiningMembers(room) : [];
             const diningCap = dining ? getDiningCapacity(room) : 0;
+            const teamCount = dining ? 0 : getRoomTeamCount(room);
+            const allStarters = dining ? [] : getRoomAllStarterMembers(room);
             const redCount = room.redTeam.filter(Boolean).length;
             const blueCount = room.blueTeam.filter(Boolean).length;
-            const filledStarters = dining ? diningMembers.length : redCount + blueCount;
-            const totalStarters = dining ? diningCap : room.teamSize * 2;
+            const filledStarters = dining ? diningMembers.length : allStarters.length;
+            const totalStarters = dining ? diningCap : getRoomTotalStarterSlots(room);
             const missingCount = Math.max(0, totalStarters - filledStarters);
             const sampleMembers = dining
               ? diningMembers.slice(0, 4)
-              : [
-                  ...room.redTeam.filter((m): m is NonNullable<typeof m> => m !== null),
-                  ...room.blueTeam.filter((m): m is NonNullable<typeof m> => m !== null),
-                ].slice(0, 4);
+              : allStarters.slice(0, 4);
 
             return (
               <div key={room.id} className="w-full shrink-0 px-3 py-3">
@@ -251,9 +254,11 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                       <p className="text-[11px] text-white/80 tabular-nums truncate">
                         {dining
                           ? `约饭 · ${DINING_COST_MODE_LABELS[room.diningCostMode ?? 'aa'] ?? 'AA 制'} · 已入局 ${filledStarters}/${totalStarters}`
-                          : `${cfg.label} · 红 ${redCount}/${room.teamSize} vs 蓝 ${blueCount}/${room.teamSize}${
-                              room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : ''
-                            }`}
+                          : teamCount > ROOM_TEAM_COUNT_DEFAULT
+                            ? `${cfg.label} · ${teamCount}队接波 · 已报 ${filledStarters}/${totalStarters}`
+                            : `${cfg.label} · 红 ${redCount}/${room.teamSize} vs 蓝 ${blueCount}/${room.teamSize}${
+                                room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : ''
+                              }`}
                       </p>
                       <p className="text-[11px] text-white/60 flex items-center gap-1 truncate">
                         <MapPin className="w-3 h-3 shrink-0 text-white/50" aria-hidden="true" />

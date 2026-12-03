@@ -1331,4 +1331,121 @@ test('5v5 room supports custom per-team bench limit and red/blue bench joining a
   }
 });
 
+test('multi-team half-court 3v3/4v4 end-to-end: create, join, invite, resize, kick, activity labels', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '多队房主', account: 'MT01', password: 'pass1234' });
+    const p2Reg = store.register({ nickname: '三队大将', account: 'MT02', password: 'pass1234' });
+    const p3Reg = store.register({ nickname: '四队射手', account: 'MT03', password: 'pass1234' });
+    const p4Reg = store.register({ nickname: '受邀五队', account: 'MT04', password: 'pass1234' });
+    assert.equal(hostReg.ok && p2Reg.ok && p3Reg.ok && p4Reg.ok, true);
+    if (!hostReg.ok || !p2Reg.ok || !p3Reg.ok || !p4Reg.ok) return;
 
+    const scheduledAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    // half_2v2 & full_5v5 reject teamCount > 2
+    const reject2v2 = store.createRoom(hostReg.user, {
+      mode: 'half_2v2',
+      title: '非法多队2v2',
+      teamCount: 3,
+      scheduledAt,
+    });
+    assert.equal(reject2v2.ok, false);
+
+    const reject5v5 = store.createRoom(hostReg.user, {
+      mode: 'full_5v5',
+      title: '非法多队5v5',
+      teamCount: 3,
+      scheduledAt,
+    });
+    assert.equal(reject5v5.ok, false);
+
+    // Out-of-range teamCount rejected for half_3v3
+    const reject7 = store.createRoom(hostReg.user, {
+      mode: 'half_3v3',
+      title: '超限队数',
+      teamCount: 7,
+      scheduledAt,
+    });
+    assert.equal(reject7.ok, false);
+
+    // Create 4-team 3v3 room
+    const created = store.createRoom(hostReg.user, {
+      mode: 'half_3v3',
+      title: '野区四队接波3v3',
+      courtNote: '东区2号半场',
+      teamCount: 4,
+      scheduledAt,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    assert.equal(created.room.teamCount, 4);
+    assert.equal(created.room.extraTeams?.length, 2);
+    const roomId = created.room.id;
+
+    // Join team_3 directly and invite p3 into team_4
+    const joinT3 = store.joinRoom(p2Reg.user, roomId, 'team_3', 1);
+    assert.equal(joinT3.ok, true);
+    if (!joinT3.ok) return;
+    assert.equal(joinT3.room.extraTeams?.[0]?.[1]?.userId, p2Reg.user.id);
+
+    // Joining unopened team_5 fails
+    const joinT5Fail = store.joinRoom(p3Reg.user, roomId, 'team_5');
+    assert.equal(joinT5Fail.ok, false);
+
+    const invT4 = store.inviteToRoom(hostReg.user, roomId, p3Reg.user.id, 'team_4');
+    assert.equal(invT4.ok, true);
+    if (!invT4.ok) return;
+    const accT4 = store.respondToRoomInvite(p3Reg.user, roomId, invT4.inviteId, 'accept');
+    assert.equal(accT4.ok, true);
+    if (!accT4.ok) return;
+    assert.equal(accT4.room.extraTeams?.[1]?.[0]?.userId, p3Reg.user.id);
+
+    // Activity role labels show numbered teams (1队 / 3队 / 4队)
+    const p2Act = store.getPublicPlayerActivity(p2Reg.user.id);
+    assert.equal(p2Act.ok, true);
+    if (p2Act.ok) {
+      const entry = p2Act.activity.joinedRooms.find((r) => r.roomId === roomId);
+      assert.equal(entry?.roleLabel, '3队');
+    }
+    const hostAct = store.getPublicPlayerActivity(hostReg.user.id);
+    assert.equal(hostAct.ok, true);
+    if (hostAct.ok) {
+      const entry = hostAct.activity.joinedRooms.find((r) => r.roomId === roomId);
+      assert.equal(entry?.roleLabel, '1队');
+    }
+
+    // Cannot shrink to 3 teams while p3 is in team_4
+    const shrinkBlocked = store.updateRoom(hostReg.user, roomId, { teamCount: 3 });
+    assert.equal(shrinkBlocked.ok, false);
+
+    // Expand to 5 teams and send invite to team_5
+    const expand5 = store.updateRoom(hostReg.user, roomId, { teamCount: 5 });
+    assert.equal(expand5.ok, true);
+    if (!expand5.ok) return;
+    assert.equal(expand5.room.teamCount, 5);
+    assert.equal(expand5.room.extraTeams?.length, 3);
+
+    const invT5 = store.inviteToRoom(hostReg.user, roomId, p4Reg.user.id, 'team_5');
+    assert.equal(invT5.ok, true);
+
+    // Kick p3 from team_4, then shrink from 5 -> 3 succeeds and clears team_5 invite
+    const kickP3 = store.kickRoomMember(hostReg.user, roomId, p3Reg.user.id);
+    assert.equal(kickP3.ok, true);
+
+    const shrink3 = store.updateRoom(hostReg.user, roomId, { teamCount: 3 });
+    assert.equal(shrink3.ok, true);
+    if (!shrink3.ok) return;
+    assert.equal(shrink3.room.teamCount, 3);
+    assert.equal(shrink3.room.extraTeams?.length, 1);
+    assert.equal(shrink3.room.invites?.length, 0);
+
+    // Bootstrap payload enriches extraTeams properly
+    const boot = store.getBootstrap(hostReg.user);
+    const liveRoom = boot.rooms.find((r) => r.id === roomId);
+    assert.equal(liveRoom?.teamCount, 3);
+    assert.equal(liveRoom?.extraTeams?.[0]?.[1]?.userId, p2Reg.user.id);
+  } finally {
+    cleanup();
+  }
+});

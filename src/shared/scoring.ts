@@ -12,6 +12,7 @@ import type {
   RoomInviteRecord,
   RoomMode,
   RoomSlotMember,
+  RoomStarterTeamSlot,
   RoomTeamSlot,
   StarBreakdown,
   UserRole,
@@ -168,6 +169,7 @@ export interface RoomModeConfig {
   shortLabel: string;
   teamSize: number;
   allowBench: boolean;
+  allowMultiTeam: boolean;
 }
 
 export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
@@ -178,6 +180,7 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     shortLabel: '2v2',
     teamSize: 2,
     allowBench: false,
+    allowMultiTeam: false,
   },
   half_3v3: {
     mode: 'half_3v3',
@@ -186,6 +189,7 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     shortLabel: '3v3',
     teamSize: 3,
     allowBench: false,
+    allowMultiTeam: true,
   },
   half_4v4: {
     mode: 'half_4v4',
@@ -194,6 +198,7 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     shortLabel: '4v4',
     teamSize: 4,
     allowBench: false,
+    allowMultiTeam: true,
   },
   full_5v5: {
     mode: 'full_5v5',
@@ -202,6 +207,7 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     shortLabel: '5v5',
     teamSize: 5,
     allowBench: true,
+    allowMultiTeam: false,
   },
   dining: {
     mode: 'dining',
@@ -210,10 +216,215 @@ export const ROOM_MODE_CONFIGS: Record<RoomMode, RoomModeConfig> = {
     shortLabel: '约饭',
     teamSize: 0,
     allowBench: false,
+    allowMultiTeam: false,
   },
 };
 
 export const ROOM_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4', 'full_5v5'];
+export const ROOM_TEAM_COUNT_MIN = 2;
+export const ROOM_TEAM_COUNT_MAX = 6;
+export const ROOM_TEAM_COUNT_DEFAULT = 2;
+export const ROOM_TEAM_COUNT_OPTIONS = [2, 3, 4, 5, 6] as const;
+export const ROOM_STARTER_TEAM_SLOTS: readonly RoomStarterTeamSlot[] = [
+  'red',
+  'blue',
+  'team_3',
+  'team_4',
+  'team_5',
+  'team_6',
+];
+
+export interface RoomTeamTheme {
+  text: string;
+  badge: string;
+  meBorder: string;
+  hoverRing: string;
+  histHoverBorder: string;
+  emptySlot: string;
+}
+
+export const ROOM_TEAM_THEMES: Record<RoomStarterTeamSlot, RoomTeamTheme> = {
+  red: {
+    text: 'text-[#B91C1C]',
+    badge: 'text-[#C60100] bg-[#FEF2F2]',
+    meBorder: 'border-[#C60100]',
+    hoverRing: 'hover:ring-[#C60100]/35',
+    histHoverBorder: 'hover:border-[#C60100]/45',
+    emptySlot: 'border-[#FCA5A5] bg-[#FEF2F2]/40 hover:bg-[#FEF2F2] text-[#B91C1C]',
+  },
+  blue: {
+    text: 'text-[#1D4ED8]',
+    badge: 'text-[#1D4ED8] bg-[#EFF6FF]',
+    meBorder: 'border-[#1D4ED8]',
+    hoverRing: 'hover:ring-[#1D4ED8]/35',
+    histHoverBorder: 'hover:border-[#1D4ED8]/45',
+    emptySlot: 'border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-[#1D4ED8]',
+  },
+  team_3: {
+    text: 'text-[#047857]',
+    badge: 'text-[#047857] bg-[#ECFDF5]',
+    meBorder: 'border-[#059669]',
+    hoverRing: 'hover:ring-[#059669]/35',
+    histHoverBorder: 'hover:border-[#059669]/45',
+    emptySlot: 'border-[#6EE7B7] bg-[#ECFDF5]/50 hover:bg-[#ECFDF5] text-[#047857]',
+  },
+  team_4: {
+    text: 'text-[#B45309]',
+    badge: 'text-[#B45309] bg-[#FFFBEB]',
+    meBorder: 'border-[#D97706]',
+    hoverRing: 'hover:ring-[#D97706]/35',
+    histHoverBorder: 'hover:border-[#D97706]/45',
+    emptySlot: 'border-[#FCD34D] bg-[#FFFBEB]/55 hover:bg-[#FFFBEB] text-[#B45309]',
+  },
+  team_5: {
+    text: 'text-[#6D28D9]',
+    badge: 'text-[#6D28D9] bg-[#F5F3FF]',
+    meBorder: 'border-[#7C3AED]',
+    hoverRing: 'hover:ring-[#7C3AED]/35',
+    histHoverBorder: 'hover:border-[#7C3AED]/45',
+    emptySlot: 'border-[#C4B5FD] bg-[#F5F3FF]/55 hover:bg-[#F5F3FF] text-[#6D28D9]',
+  },
+  team_6: {
+    text: 'text-[#0E7490]',
+    badge: 'text-[#0E7490] bg-[#ECFEFF]',
+    meBorder: 'border-[#0891B2]',
+    hoverRing: 'hover:ring-[#0891B2]/35',
+    histHoverBorder: 'hover:border-[#0891B2]/45',
+    emptySlot: 'border-[#67E8F9] bg-[#ECFEFF]/55 hover:bg-[#ECFEFF] text-[#0E7490]',
+  },
+};
+
+export function isMultiTeamMode(mode: RoomMode): boolean {
+  return Boolean(ROOM_MODE_CONFIGS[mode]?.allowMultiTeam);
+}
+
+export function isValidTeamCount(value: number, mode?: RoomMode): boolean {
+  if (!Number.isInteger(value) || value < ROOM_TEAM_COUNT_MIN || value > ROOM_TEAM_COUNT_MAX) {
+    return false;
+  }
+  if (mode !== undefined && !isMultiTeamMode(mode)) {
+    return value === ROOM_TEAM_COUNT_DEFAULT;
+  }
+  return true;
+}
+
+export function isStarterTeamSlot(team: RoomTeamSlot): team is RoomStarterTeamSlot {
+  return (ROOM_STARTER_TEAM_SLOTS as readonly string[]).includes(team);
+}
+
+export function getTeamSlotIndex(team: RoomStarterTeamSlot): number {
+  return ROOM_STARTER_TEAM_SLOTS.indexOf(team);
+}
+
+export function getRoomTeamCount(
+  room: Partial<Pick<MatchRoom, 'roomKind' | 'mode' | 'teamCount' | 'extraTeams'>>,
+): number {
+  if (isDiningRoom(room)) return 0;
+  if (room.mode && !isMultiTeamMode(room.mode)) {
+    return ROOM_TEAM_COUNT_DEFAULT;
+  }
+  if (
+    typeof room.teamCount === 'number' &&
+    Number.isInteger(room.teamCount) &&
+    room.teamCount >= ROOM_TEAM_COUNT_MIN &&
+    room.teamCount <= ROOM_TEAM_COUNT_MAX
+  ) {
+    return room.teamCount;
+  }
+  if (Array.isArray(room.extraTeams) && room.extraTeams.length > 0) {
+    return Math.min(ROOM_TEAM_COUNT_MAX, ROOM_TEAM_COUNT_DEFAULT + room.extraTeams.length);
+  }
+  return ROOM_TEAM_COUNT_DEFAULT;
+}
+
+export function getRoomTeamLabel(team: RoomTeamSlot, teamCount: number = ROOM_TEAM_COUNT_DEFAULT): string {
+  if (team === 'dining') return '约饭席位';
+  if (team === 'bench') return '替补席';
+  if (team === 'bench_red') return '红队替补';
+  if (team === 'bench_blue') return '蓝队替补';
+  const idx = getTeamSlotIndex(team);
+  if (idx === -1) return '替补席';
+  if (teamCount > ROOM_TEAM_COUNT_DEFAULT || idx >= ROOM_TEAM_COUNT_DEFAULT) {
+    return `${idx + 1}队`;
+  }
+  return idx === 0 ? '红队' : '蓝队';
+}
+
+export function getRoomTeamTextColor(team: RoomTeamSlot): string {
+  if (isStarterTeamSlot(team)) {
+    return ROOM_TEAM_THEMES[team].text;
+  }
+  if (team === 'bench_red') return 'text-[#B91C1C]';
+  if (team === 'bench_blue') return 'text-[#1D4ED8]';
+  return 'text-[#374151]';
+}
+
+export interface RoomTeamView {
+  slot: RoomStarterTeamSlot;
+  index: number;
+  label: string;
+  theme: RoomTeamTheme;
+  members: (RoomSlotMember | null)[];
+}
+
+export function getRoomStarterTeamSlots(
+  room: Partial<Pick<MatchRoom, 'roomKind' | 'mode' | 'teamCount' | 'extraTeams'>>,
+): RoomStarterTeamSlot[] {
+  const count = getRoomTeamCount(room);
+  return ROOM_STARTER_TEAM_SLOTS.slice(0, count);
+}
+
+export function getRoomTeams(
+  room: Pick<MatchRoom, 'mode' | 'teamSize' | 'redTeam' | 'blueTeam'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'teamCount' | 'extraTeams'>>,
+): RoomTeamView[] {
+  if (isDiningRoom(room)) return [];
+  const teamCount = getRoomTeamCount(room);
+  const result: RoomTeamView[] = [];
+  for (let idx = 0; idx < teamCount; idx += 1) {
+    const slot = ROOM_STARTER_TEAM_SLOTS[idx];
+    let members: (RoomSlotMember | null)[];
+    if (idx === 0) {
+      members = room.redTeam;
+    } else if (idx === 1) {
+      members = room.blueTeam;
+    } else {
+      const existing = room.extraTeams?.[idx - 2];
+      members = Array.isArray(existing)
+        ? existing
+        : Array.from({ length: room.teamSize }, () => null);
+    }
+    result.push({
+      slot,
+      index: idx,
+      label: getRoomTeamLabel(slot, teamCount),
+      theme: ROOM_TEAM_THEMES[slot],
+      members,
+    });
+  }
+  return result;
+}
+
+export function getRoomAllStarterMembers(
+  room: Pick<MatchRoom, 'mode' | 'teamSize' | 'redTeam' | 'blueTeam'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'teamCount' | 'extraTeams'>>,
+): RoomSlotMember[] {
+  const members: RoomSlotMember[] = [];
+  for (const team of getRoomTeams(room)) {
+    for (const slot of team.members) {
+      if (slot) members.push(slot);
+    }
+  }
+  return members;
+}
+
+export function getRoomTotalStarterSlots(
+  room: Pick<MatchRoom, 'mode' | 'teamSize'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'teamCount' | 'extraTeams'>>,
+): number {
+  return room.teamSize * getRoomTeamCount(room);
+}
+
 export const BENCH_MIN_PER_TEAM = 0;
 export const BENCH_MAX_PER_TEAM = 10;
 export const BENCH_DEFAULT_PER_TEAM = 2;
@@ -714,26 +925,94 @@ export function sortPlayerComments(
   return list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-export function createEmptyRoomSlots(mode: RoomMode): {
+export function createEmptyRoomSlots(
+  mode: RoomMode,
+  teamCount?: number,
+): {
   teamSize: number;
+  teamCount: number;
   courtType: RoomCourtType;
   redTeam: (RoomSlotMember | null)[];
   blueTeam: (RoomSlotMember | null)[];
+  extraTeams?: (RoomSlotMember | null)[][];
 } {
   const cfg = ROOM_MODE_CONFIGS[mode];
+  const effectiveTeamCount =
+    cfg.allowMultiTeam &&
+    typeof teamCount === 'number' &&
+    isValidTeamCount(teamCount, mode)
+      ? teamCount
+      : ROOM_TEAM_COUNT_DEFAULT;
+  const extraCount = Math.max(0, effectiveTeamCount - ROOM_TEAM_COUNT_DEFAULT);
   return {
     teamSize: cfg.teamSize,
+    teamCount: effectiveTeamCount,
     courtType: cfg.courtType,
     redTeam: Array.from({ length: cfg.teamSize }, () => null),
     blueTeam: Array.from({ length: cfg.teamSize }, () => null),
+    ...(extraCount > 0
+      ? {
+          extraTeams: Array.from({ length: extraCount }, () =>
+            Array.from({ length: cfg.teamSize }, () => null),
+          ),
+        }
+      : {}),
   };
+}
+
+export function getRoomTeamCountChangeBlockReason(
+  room: Pick<
+    MatchRoom,
+    'mode' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam'
+  > &
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind'>>,
+  targetTeamCount: number,
+  targetMode: RoomMode = room.mode,
+  now: Date = new Date(),
+): string | null {
+  const targetCfg = ROOM_MODE_CONFIGS[targetMode];
+  if (!targetCfg) {
+    return '无效的比赛赛制';
+  }
+  if (!isValidTeamCount(targetTeamCount, targetMode)) {
+    return targetCfg.allowMultiTeam
+      ? `队伍数量需为 ${ROOM_TEAM_COUNT_MIN}-${ROOM_TEAM_COUNT_MAX} 队`
+      : `${targetCfg.label}仅支持 2 队对局`;
+  }
+  const currentTeamCount = getRoomTeamCount(room);
+  if (targetTeamCount === currentTeamCount) return null;
+  if (isRoomStarted(room, now)) {
+    return '房间已开打，队伍数量不可更改';
+  }
+  if (targetTeamCount < currentTeamCount) {
+    const teams = getRoomTeams({
+      ...room,
+      teamSize: room.teamSize ?? ROOM_MODE_CONFIGS[room.mode]?.teamSize ?? room.redTeam.length,
+    });
+    const occupiedDropped = teams
+      .slice(targetTeamCount)
+      .map((team) => ({
+        label: team.label,
+        count: team.members.filter(Boolean).length,
+      }))
+      .filter((item) => item.count > 0);
+    if (occupiedDropped.length === 1) {
+      return `${occupiedDropped[0].label}已有 ${occupiedDropped[0].count} 人，无法缩减为 ${targetTeamCount} 队`;
+    }
+    if (occupiedDropped.length > 1) {
+      const names = occupiedDropped.map((item) => `${item.label}(${item.count}人)`).join('、');
+      return `${names}已有球友，无法缩减为 ${targetTeamCount} 队`;
+    }
+  }
+  return null;
 }
 
 export function getRoomModeChangeBlockReason(
   room: Pick<
     MatchRoom,
     'mode' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'bench'
-  >,
+  > &
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind'>>,
   targetMode: RoomMode,
   now: Date = new Date(),
 ): string | null {
@@ -748,16 +1027,56 @@ export function getRoomModeChangeBlockReason(
   if (!targetCfg.allowBench && room.bench.length > 0) {
     return `当前替补席已有 ${room.bench.length} 人，无法切换为${targetCfg.label}`;
   }
-  const redCount = room.redTeam.filter(Boolean).length;
-  const blueCount = room.blueTeam.filter(Boolean).length;
-  if (redCount > targetCfg.teamSize && blueCount > targetCfg.teamSize) {
-    return `红队已有 ${redCount} 人、蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+  const currentTeamCount = getRoomTeamCount(room);
+  const teams = getRoomTeams({
+    ...room,
+    teamSize: room.teamSize ?? ROOM_MODE_CONFIGS[room.mode]?.teamSize ?? room.redTeam.length,
+  });
+
+  if (!targetCfg.allowMultiTeam && currentTeamCount > ROOM_TEAM_COUNT_DEFAULT) {
+    const occupiedExtra = teams
+      .slice(ROOM_TEAM_COUNT_DEFAULT)
+      .map((team) => ({
+        label: team.label,
+        count: team.members.filter(Boolean).length,
+      }))
+      .filter((item) => item.count > 0);
+    if (occupiedExtra.length === 1) {
+      return `${occupiedExtra[0].label}已有 ${occupiedExtra[0].count} 人，无法切换为${targetCfg.label}`;
+    }
+    if (occupiedExtra.length > 1) {
+      const names = occupiedExtra.map((item) => `${item.label}(${item.count}人)`).join('、');
+      return `${names}已有球友，无法切换为${targetCfg.label}`;
+    }
   }
-  if (redCount > targetCfg.teamSize) {
-    return `红队已有 ${redCount} 人，无法切换为${targetCfg.label}`;
+
+  if (currentTeamCount <= ROOM_TEAM_COUNT_DEFAULT) {
+    const redCount = room.redTeam.filter(Boolean).length;
+    const blueCount = room.blueTeam.filter(Boolean).length;
+    if (redCount > targetCfg.teamSize && blueCount > targetCfg.teamSize) {
+      return `红队已有 ${redCount} 人、蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+    }
+    if (redCount > targetCfg.teamSize) {
+      return `红队已有 ${redCount} 人，无法切换为${targetCfg.label}`;
+    }
+    if (blueCount > targetCfg.teamSize) {
+      return `蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+    }
+    return null;
   }
-  if (blueCount > targetCfg.teamSize) {
-    return `蓝队已有 ${blueCount} 人，无法切换为${targetCfg.label}`;
+
+  const overcrowded = teams
+    .map((team) => ({
+      label: team.label,
+      count: team.members.filter(Boolean).length,
+    }))
+    .filter((item) => item.count > targetCfg.teamSize);
+  if (overcrowded.length === 1) {
+    return `${overcrowded[0].label}已有 ${overcrowded[0].count} 人，无法切换为${targetCfg.label}`;
+  }
+  if (overcrowded.length > 1) {
+    const detail = overcrowded.map((item) => `${item.label}已有 ${item.count} 人`).join('、');
+    return `${detail}，无法切换为${targetCfg.label}`;
   }
   return null;
 }
@@ -786,7 +1105,7 @@ export function resizeTeamSlots(
 
 export function updateRoomModeAndBench(
   room: MatchRoom,
-  options: { mode?: RoomMode; benchLimit?: number },
+  options: { mode?: RoomMode; benchLimit?: number; teamCount?: number },
   now: Date = new Date(),
 ): { ok: true; room: MatchRoom } | { ok: false; error: string } {
   const nextMode = options.mode ?? room.mode;
@@ -800,6 +1119,34 @@ export function updateRoomModeAndBench(
     if (blockReason) {
       return { ok: false, error: blockReason };
     }
+  }
+
+  const currentTeamCount = getRoomTeamCount(room);
+  let nextTeamCount: number;
+  if (nextCfg.allowMultiTeam) {
+    if (options.teamCount !== undefined) {
+      const parsedTeamCount = Number(options.teamCount);
+      const teamCountBlock = getRoomTeamCountChangeBlockReason(
+        room,
+        parsedTeamCount,
+        nextMode,
+        now,
+      );
+      if (teamCountBlock) {
+        return { ok: false, error: teamCountBlock };
+      }
+      nextTeamCount = parsedTeamCount;
+    } else {
+      nextTeamCount = currentTeamCount;
+    }
+  } else {
+    if (
+      options.teamCount !== undefined &&
+      Number(options.teamCount) !== ROOM_TEAM_COUNT_DEFAULT
+    ) {
+      return { ok: false, error: `${nextCfg.label}仅支持 2 队对局` };
+    }
+    nextTeamCount = ROOM_TEAM_COUNT_DEFAULT;
   }
 
   let nextBenchLimit: number;
@@ -844,23 +1191,51 @@ export function updateRoomModeAndBench(
   const nextBlueTeam =
     nextMode !== room.mode ? resizeTeamSlots(room.blueTeam, nextCfg.teamSize) : [...room.blueTeam];
 
-  const nextInvites =
-    nextBenchLimit <= 0
-      ? (room.invites ?? []).filter((inv) => !isBenchTeamSlot(inv.targetTeam))
-      : [...(room.invites ?? [])];
+  const existingExtraTeams = Array.isArray(room.extraTeams) ? room.extraTeams : [];
+  const nextExtraCount = Math.max(0, nextTeamCount - ROOM_TEAM_COUNT_DEFAULT);
+  const nextExtraTeams: (RoomSlotMember | null)[][] | undefined =
+    nextExtraCount > 0
+      ? Array.from({ length: nextExtraCount }, (_, idx) => {
+          const existing = existingExtraTeams[idx];
+          if (Array.isArray(existing)) {
+            return nextMode !== room.mode
+              ? resizeTeamSlots(existing, nextCfg.teamSize)
+              : [...existing];
+          }
+          return Array.from({ length: nextCfg.teamSize }, () => null);
+        })
+      : undefined;
+
+  const nextInvites = (room.invites ?? []).filter((inv) => {
+    if (nextBenchLimit <= 0 && isBenchTeamSlot(inv.targetTeam)) {
+      return false;
+    }
+    if (isStarterTeamSlot(inv.targetTeam) && getTeamSlotIndex(inv.targetTeam) >= nextTeamCount) {
+      return false;
+    }
+    return true;
+  });
+
+  const nextRoom: MatchRoom = {
+    ...room,
+    mode: nextMode,
+    courtType: nextCfg.courtType,
+    teamSize: nextCfg.teamSize,
+    teamCount: nextTeamCount,
+    benchLimit: nextBenchLimit,
+    redTeam: nextRedTeam,
+    blueTeam: nextBlueTeam,
+    invites: nextInvites,
+  };
+  if (nextExtraTeams) {
+    nextRoom.extraTeams = nextExtraTeams;
+  } else {
+    delete nextRoom.extraTeams;
+  }
 
   return {
     ok: true,
-    room: {
-      ...room,
-      mode: nextMode,
-      courtType: nextCfg.courtType,
-      teamSize: nextCfg.teamSize,
-      benchLimit: nextBenchLimit,
-      redTeam: nextRedTeam,
-      blueTeam: nextBlueTeam,
-      invites: nextInvites,
-    },
+    room: nextRoom,
   };
 }
 
@@ -872,10 +1247,14 @@ export function removeMemberFromRoom(room: MatchRoom, userId: string): MatchRoom
       joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== userId),
     };
   }
+  const nextExtraTeams = Array.isArray(room.extraTeams)
+    ? room.extraTeams.map((team) => team.map((slot) => (slot?.userId === userId ? null : slot)))
+    : undefined;
   return {
     ...room,
     redTeam: room.redTeam.map((slot) => (slot?.userId === userId ? null : slot)),
     blueTeam: room.blueTeam.map((slot) => (slot?.userId === userId ? null : slot)),
+    ...(nextExtraTeams ? { extraTeams: nextExtraTeams } : {}),
     bench: room.bench.filter((m) => m.userId !== userId),
   };
 }
@@ -901,8 +1280,7 @@ export function leaveRoomWithHostTransfer(
 
   const nextRoom = removeMemberFromRoom(room, userId);
   const remaining: RoomSlotMember[] = [
-    ...nextRoom.redTeam.filter((s): s is RoomSlotMember => s !== null),
-    ...nextRoom.blueTeam.filter((s): s is RoomSlotMember => s !== null),
+    ...getRoomAllStarterMembers(nextRoom),
     ...nextRoom.bench,
   ];
 
@@ -939,8 +1317,11 @@ export function getMemberRoomTeam(room: MatchRoom, userId: string): RoomTeamSlot
   if (isDiningRoom(room)) {
     return getDiningMembers(room).some((m) => m.userId === userId) ? 'dining' : null;
   }
-  if (room.redTeam.some((s) => s?.userId === userId)) return 'red';
-  if (room.blueTeam.some((s) => s?.userId === userId)) return 'blue';
+  for (const team of getRoomTeams(room)) {
+    if (team.members.some((s) => s?.userId === userId)) {
+      return team.slot;
+    }
+  }
   const benchMember = room.bench.find((b) => b.userId === userId);
   if (benchMember) {
     if (benchMember.benchTeam === 'red') return 'bench_red';
@@ -954,8 +1335,12 @@ export function getAvailableSlotsForTeam(room: MatchRoom, targetTeam: RoomTeamSl
   if (isDiningRoom(room) || targetTeam === 'dining') {
     return Math.max(0, getDiningCapacity(room) - getDiningMembers(room).length);
   }
-  if (targetTeam === 'red') return room.redTeam.filter((s) => s === null).length;
-  if (targetTeam === 'blue') return room.blueTeam.filter((s) => s === null).length;
+  if (isStarterTeamSlot(targetTeam)) {
+    const teamIdx = getTeamSlotIndex(targetTeam);
+    const teams = getRoomTeams(room);
+    if (teamIdx < 0 || teamIdx >= teams.length) return 0;
+    return teams[teamIdx].members.filter((s) => s === null).length;
+  }
   const totalRemaining = Math.max(0, room.benchLimit - room.bench.length);
   if (totalRemaining <= 0) return 0;
   const perTeamLimit = getPerTeamBenchLimit(room);
@@ -1032,7 +1417,18 @@ export function joinRoomSlot(
     };
   }
 
-  const teamSlots = targetTeam === 'red' ? [...cleaned.redTeam] : [...cleaned.blueTeam];
+  if (!isStarterTeamSlot(targetTeam)) {
+    return { ok: false, error: '无效的报名位置' };
+  }
+
+  const teamCount = getRoomTeamCount(cleaned);
+  const teamIdx = getTeamSlotIndex(targetTeam);
+  if (teamIdx < 0 || teamIdx >= teamCount) {
+    return { ok: false, error: '该房间未开启该队伍' };
+  }
+
+  const teams = getRoomTeams(cleaned);
+  const teamSlots = [...teams[teamIdx].members];
   let chosenIndex = -1;
 
   if (typeof slotIndex === 'number' && slotIndex >= 0 && slotIndex < teamSlots.length) {
@@ -1043,19 +1439,33 @@ export function joinRoomSlot(
   } else {
     chosenIndex = teamSlots.findIndex((s) => s === null);
     if (chosenIndex === -1) {
-      return { ok: false, error: targetTeam === 'red' ? '红队已满员' : '蓝队已满员' };
+      return { ok: false, error: `${getRoomTeamLabel(targetTeam, teamCount)}已满员` };
     }
   }
 
   const starterMember: RoomSlotMember = { ...member };
   delete starterMember.benchTeam;
   teamSlots[chosenIndex] = starterMember;
+
+  if (teamIdx === 0) {
+    return { ok: true, room: { ...cleaned, redTeam: teamSlots, invites: nextInvites } };
+  }
+  if (teamIdx === 1) {
+    return { ok: true, room: { ...cleaned, blueTeam: teamSlots, invites: nextInvites } };
+  }
+  const extraCount = Math.max(0, teamCount - ROOM_TEAM_COUNT_DEFAULT);
+  const nextExtraTeams = Array.from({ length: extraCount }, (_, idx) => {
+    if (idx === teamIdx - ROOM_TEAM_COUNT_DEFAULT) {
+      return teamSlots;
+    }
+    const existing = cleaned.extraTeams?.[idx];
+    return Array.isArray(existing)
+      ? [...existing]
+      : Array.from({ length: cleaned.teamSize }, () => null);
+  });
   return {
     ok: true,
-    room:
-      targetTeam === 'red'
-        ? { ...cleaned, redTeam: teamSlots, invites: nextInvites }
-        : { ...cleaned, blueTeam: teamSlots, invites: nextInvites },
+    room: { ...cleaned, extraTeams: nextExtraTeams, invites: nextInvites },
   };
 }
 
@@ -1069,8 +1479,12 @@ export function addRoomInvite(
   if (invite.inviterId === invite.inviteeId) {
     return { ok: false, error: '不能邀请自己，直接点击空位即可入座' };
   }
+  const teamCount = getRoomTeamCount(room);
+  if (isStarterTeamSlot(invite.targetTeam) && getTeamSlotIndex(invite.targetTeam) >= teamCount) {
+    return { ok: false, error: '该房间未开启该队伍' };
+  }
   const currentTeam = getMemberRoomTeam(room, invite.inviteeId);
-  const label = INVITE_TEAM_LABEL[invite.targetTeam] ?? '替补席';
+  const label = getRoomTeamLabel(invite.targetTeam, teamCount);
   if (
     currentTeam === invite.targetTeam ||
     (invite.targetTeam === 'bench' && currentTeam !== null && isBenchTeamSlot(currentTeam))
@@ -1171,7 +1585,8 @@ export function canKickRoomMember(
     | 'roomKind'
     | 'mode'
     | 'diningMembers'
-  >,
+  > &
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams'>>,
   targetUserId: string,
   now: Date = new Date(),
 ): boolean {
@@ -1289,7 +1704,8 @@ export function getRoomDisplayState(
     | 'mode'
     | 'diningCapacity'
     | 'diningMembers'
-  >,
+  > &
+    Partial<Pick<MatchRoom, 'teamCount' | 'extraTeams'>>,
   now: Date = new Date(),
 ): RoomDisplayState {
   if (room.status === 'ended') {
@@ -1304,9 +1720,11 @@ export function getRoomDisplayState(
     }
     return 'waiting';
   }
-  const redCount = room.redTeam.filter(Boolean).length;
-  const blueCount = room.blueTeam.filter(Boolean).length;
-  if (redCount >= room.teamSize && blueCount >= room.teamSize) {
+  const teams = getRoomTeams(room);
+  if (
+    teams.length > 0 &&
+    teams.every((team) => team.members.filter(Boolean).length >= room.teamSize)
+  ) {
     return 'full';
   }
   return 'waiting';
@@ -1510,6 +1928,10 @@ export function parseRoomInviteSearch(search: string): ParsedRoomInviteLink | nu
     !roomId ||
     (teamRaw !== 'red' &&
       teamRaw !== 'blue' &&
+      teamRaw !== 'team_3' &&
+      teamRaw !== 'team_4' &&
+      teamRaw !== 'team_5' &&
+      teamRaw !== 'team_6' &&
       teamRaw !== 'bench' &&
       teamRaw !== 'bench_red' &&
       teamRaw !== 'bench_blue')
@@ -1596,6 +2018,10 @@ export function parseDiningInviteSearch(search: string): string | null {
 export const INVITE_TEAM_LABEL: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
+  team_3: '3队',
+  team_4: '4队',
+  team_5: '5队',
+  team_6: '6队',
   bench: '替补席',
   bench_red: '红队替补',
   bench_blue: '蓝队替补',
@@ -1662,13 +2088,14 @@ export function formatRoomInviteShareText(
   },
 ): string {
   const cfg = ROOM_MODE_CONFIGS[room.mode];
-  const teamLabel = INVITE_TEAM_LABEL[options.team];
+  const teamCount = getRoomTeamCount(room);
+  const teamLabel = getRoomTeamLabel(options.team, teamCount);
   const scheduleText = formatRoomScheduleLabel(room.scheduledAt, options.now);
-  const filledStarters =
-    room.redTeam.filter(Boolean).length + room.blueTeam.filter(Boolean).length;
-  const totalStarters = room.teamSize * 2;
+  const filledStarters = getRoomAllStarterMembers(room).length;
+  const totalStarters = getRoomTotalStarterSlots(room);
   const benchText =
     room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : '';
+  const modeSummary = teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
 
   const inviteLine = options.inviteeNickname
     ? `${options.inviterNickname ? `${options.inviterNickname} ` : ''}邀你（@${options.inviteeNickname}）加入【${teamLabel}】`
@@ -1676,7 +2103,7 @@ export function formatRoomInviteShareText(
 
   return [
     '🏀【园区虎扑约球邀请】',
-    `球局：${room.title}（${cfg.label}）`,
+    `球局：${room.title}（${modeSummary}）`,
     `时间：${scheduleText} 开打`,
     `场地：${room.courtNote || '园区篮球场'}`,
     `人数：主力 ${filledStarters}/${totalStarters}${benchText}（房主：${room.creatorNickname}）`,

@@ -1550,6 +1550,173 @@ test('getRecentEndedMatchBannerState labels same-day as 刚结束, next-morning 
   assert.equal(twoDaysLater.visible, false);
 });
 
+test('multi-team half-court 3v3/4v4 supports 2-6 teams, labels, joining, full state, invite links, and resize protection', async () => {
+  const {
+    createEmptyRoomSlots,
+    getRoomTeamCount,
+    getRoomTeamLabel,
+    getRoomTeams,
+    getRoomTotalStarterSlots,
+    getMemberRoomTeam,
+    getAvailableSlotsForTeam,
+    getRoomDisplayState,
+    joinRoomSlot,
+    addRoomInvite,
+    updateRoomModeAndBench,
+    leaveRoomWithHostTransfer,
+    buildRoomInviteLink,
+    parseRoomInviteSearch,
+    formatRoomInviteShareText,
+  } = await import('./scoring');
+
+  // 2v2 / 5v5 always normalize to 2 teams; 3v3 / 4v4 allow 2..6
+  const slots2v2 = createEmptyRoomSlots('half_2v2', 4);
+  assert.equal(slots2v2.teamCount, 2);
+  assert.equal(slots2v2.extraTeams, undefined);
+
+  const slots3v3 = createEmptyRoomSlots('half_3v3', 4);
+  assert.equal(slots3v3.teamCount, 4);
+  assert.equal(slots3v3.extraTeams?.length, 2);
+  assert.equal(slots3v3.extraTeams?.[0]?.length, 3);
+
+  // Team labels: 2 teams -> 红队/蓝队, 3+ teams -> 1队..6队
+  assert.equal(getRoomTeamLabel('red', 2), '红队');
+  assert.equal(getRoomTeamLabel('blue', 2), '蓝队');
+  assert.equal(getRoomTeamLabel('red', 3), '1队');
+  assert.equal(getRoomTeamLabel('blue', 3), '2队');
+  assert.equal(getRoomTeamLabel('team_3', 3), '3队');
+  assert.equal(getRoomTeamLabel('team_6', 6), '6队');
+
+  const futureScheduledAt = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+  let room: MatchRoom = {
+    id: 'room_multi_3v3',
+    roomKind: 'basketball',
+    title: '野区3v3接波局',
+    courtNote: '东区2号半场',
+    courtType: 'half',
+    mode: 'half_3v3',
+    teamSize: 3,
+    teamCount: 3,
+    benchLimit: 0,
+    status: 'recruiting',
+    creatorId: 'u1',
+    creatorNickname: '球手1',
+    redTeam: slots3v3.redTeam,
+    blueTeam: slots3v3.blueTeam,
+    extraTeams: [Array.from({ length: 3 }, () => null)],
+    bench: [],
+    invites: [],
+    scheduledAt: futureScheduledAt,
+    createdAt: new Date(Date.now() - 60_000).toISOString(),
+  };
+
+  assert.equal(getRoomTeamCount(room), 3);
+  assert.equal(getRoomTeams(room).length, 3);
+  assert.equal(getRoomTotalStarterSlots(room), 9);
+
+  const mk = (n: number, offsetSec: number) => ({
+    userId: `u${n}`,
+    nickname: `球手${n}`,
+    jerseyNumber: String(n).padStart(2, '0'),
+    joinedAt: new Date(Date.now() - offsetSec * 1000).toISOString(),
+  });
+
+  // Joining unopened team_4 fails
+  const joinUnopened = joinRoomSlot(room, mk(1, 90), 'team_4');
+  assert.equal(joinUnopened.ok, false);
+
+  // Fill team 1 and team 2 completely (6/9) -> still waiting until team 3 is also full
+  for (let i = 1; i <= 3; i += 1) {
+    const r = joinRoomSlot(room, mk(i, 100 - i), 'red');
+    assert.equal(r.ok, true);
+    if (r.ok) room = r.room;
+  }
+  for (let i = 4; i <= 6; i += 1) {
+    const r = joinRoomSlot(room, mk(i, 100 - i), 'blue');
+    assert.equal(r.ok, true);
+    if (r.ok) room = r.room;
+  }
+  assert.equal(getRoomDisplayState(room), 'waiting');
+  assert.equal(getAvailableSlotsForTeam(room, 'team_3'), 3);
+
+  // Fill team 3 (9/9) -> full
+  for (let i = 7; i <= 9; i += 1) {
+    const r = joinRoomSlot(room, mk(i, 100 - i), 'team_3');
+    assert.equal(r.ok, true);
+    if (r.ok) room = r.room;
+  }
+  assert.equal(getMemberRoomTeam(room, 'u8'), 'team_3');
+  assert.equal(getRoomDisplayState(room), 'full');
+
+  // Cannot shrink to 2 teams or switch to half_2v2/full_5v5 while team_3 has players
+  const shrinkBlocked = updateRoomModeAndBench(room, { teamCount: 2 });
+  assert.equal(shrinkBlocked.ok, false);
+  if (!shrinkBlocked.ok) assert.match(shrinkBlocked.error, /3队已有 3 人/);
+
+  const switchTo5v5Blocked = updateRoomModeAndBench(room, { mode: 'full_5v5' });
+  assert.equal(switchTo5v5Blocked.ok, false);
+
+  // Expanding to 4v4 preserves 3 teams and resizes extraTeams to 4 slots each
+  const expand4v4 = updateRoomModeAndBench(room, { mode: 'half_4v4' });
+  assert.equal(expand4v4.ok, true);
+  if (!expand4v4.ok) return;
+  assert.equal(expand4v4.room.teamCount, 3);
+  assert.equal(expand4v4.room.extraTeams?.[0]?.length, 4);
+  room = expand4v4.room;
+
+  // Expand to 4 teams, invite u10 to team_4, then shrink back to 3 teams -> succeeds & clears team_4 invite
+  const expand4Teams = updateRoomModeAndBench(room, { teamCount: 4 });
+  assert.equal(expand4Teams.ok, true);
+  if (!expand4Teams.ok) return;
+  room = expand4Teams.room;
+
+  const inv4 = addRoomInvite(room, {
+    id: 'inv_t4',
+    inviterId: 'u1',
+    inviterNickname: '球手1',
+    inviteeId: 'u10',
+    inviteeNickname: '球手10',
+    inviteeJerseyNumber: '10',
+    targetTeam: 'team_4',
+    createdAt: new Date().toISOString(),
+  });
+  assert.equal(inv4.ok, true);
+  if (!inv4.ok) return;
+  room = inv4.room;
+
+  // Invite link & share text for team_4
+  const link = buildRoomInviteLink('https://example.com/yqhp/', {
+    roomId: room.id,
+    team: 'team_4',
+    inviteId: 'inv_t4',
+  });
+  const parsed = parseRoomInviteSearch(new URL(link).search);
+  assert.equal(parsed?.team, 'team_4');
+  const shareText = formatRoomInviteShareText(room, link, { team: 'team_4' });
+  assert.match(shareText, /4队接波/);
+  assert.match(shareText, /【4队】/);
+  assert.match(shareText, /主力 9\/16/);
+
+  const shrinkTo3 = updateRoomModeAndBench(room, { teamCount: 3 });
+  assert.equal(shrinkTo3.ok, true);
+  if (!shrinkTo3.ok) return;
+  assert.equal(shrinkTo3.room.teamCount, 3);
+  assert.equal(shrinkTo3.room.extraTeams?.length, 1);
+  assert.equal(shrinkTo3.room.invites?.length, 0);
+
+  // Host transfer works when only member left is in team_3
+  const hostOnlyRoom: MatchRoom = {
+    ...shrinkTo3.room,
+    redTeam: [mk(1, 50), null, null, null],
+    blueTeam: [null, null, null, null],
+    extraTeams: [[mk(7, 40), null, null, null]],
+  };
+  const transferred = leaveRoomWithHostTransfer(hostOnlyRoom, 'u1');
+  assert.equal(transferred.dissolved, false);
+  assert.equal(transferred.newCreator?.userId, 'u7');
+  assert.equal(transferred.room?.creatorId, 'u7');
+});
+
 
 
 

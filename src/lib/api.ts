@@ -325,6 +325,7 @@ export const api = {
     title: string;
     courtNote: string;
     mode: RoomMode;
+    teamCount?: number;
     benchLimit: number;
     scheduledAt?: string;
     diningCapacity?: number;
@@ -365,6 +366,7 @@ export const api = {
       courtNote?: string;
       scheduledAt?: string;
       mode?: RoomMode;
+      teamCount?: number;
       benchLimit?: number;
       diningCapacity?: number;
       diningCostMode?: DiningCostMode;

@@ -1,7 +1,13 @@
 export type RoomKind = 'basketball' | 'dining';
 export type RoomCourtType = 'half' | 'full' | 'dining';
 export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5' | 'dining';
-export type RoomTeamSlot = 'red' | 'blue' | 'bench' | 'bench_red' | 'bench_blue' | 'dining';
+export type RoomStarterTeamSlot = 'red' | 'blue' | 'team_3' | 'team_4' | 'team_5' | 'team_6';
+export type RoomTeamSlot =
+  | RoomStarterTeamSlot
+  | 'bench'
+  | 'bench_red'
+  | 'bench_blue'
+  | 'dining';
 export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
@@ -242,12 +248,14 @@ export interface MatchRoom {
   courtType: RoomCourtType;
   mode: RoomMode;
   teamSize: number;
+  teamCount?: number;
   benchLimit: number;
   status: RoomStatus;
   creatorId: string;
   creatorNickname: string;
   redTeam: (RoomSlotMember | null)[];
   blueTeam: (RoomSlotMember | null)[];
+  extraTeams?: (RoomSlotMember | null)[][];
   bench: RoomSlotMember[];
   diningCapacity?: number;
   diningCostMode?: DiningCostMode;

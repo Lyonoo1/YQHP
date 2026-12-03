@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "tsx watch --clear-screen=false --include server.ts --include 'server/**' --include 'src/shared/**' --exclude 'data/**' --exclude 'dist/**' --exclude 'public/**' --exclude 'src/components/**' --exclude 'src/lib/**' --exclude 'src/assets/**' --exclude 'src/*.tsx' --exclude 'src/*.css' server.ts",
     "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "build:yqhp": "VITE_BASE_PATH=/yqhp/ vite build",

@@ -645,6 +645,7 @@ async function startServer() {
       title,
       courtNote,
       mode,
+      teamCount,
       benchLimit,
       scheduledAt,
       diningCapacity,
@@ -654,6 +655,8 @@ async function startServer() {
       title: String(title ?? ''),
       courtNote: typeof courtNote === 'string' ? courtNote : undefined,
       mode: mode as RoomMode,
+      teamCount:
+        teamCount === undefined || teamCount === null ? undefined : Number(teamCount),
       benchLimit: typeof benchLimit === 'number' ? benchLimit : Number(benchLimit ?? 0),
       scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
       diningCapacity:
@@ -719,6 +722,7 @@ async function startServer() {
       courtNote,
       scheduledAt,
       mode,
+      teamCount,
       benchLimit,
       diningCapacity,
       diningCostMode,
@@ -729,6 +733,8 @@ async function startServer() {
       courtNote: typeof courtNote === 'string' ? courtNote : undefined,
       scheduledAt: typeof scheduledAt === 'string' ? scheduledAt : undefined,
       mode: typeof mode === 'string' ? (mode as RoomMode) : undefined,
+      teamCount:
+        teamCount === undefined || teamCount === null ? undefined : Number(teamCount),
       benchLimit:
         benchLimit === undefined || benchLimit === null ? undefined : Number(benchLimit),
       diningCapacity:

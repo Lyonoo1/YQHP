@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
-import { isRosterUser, starsToHupuScore } from '../shared/scoring';
+import { getRoomTeams, isRosterUser, starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
   MatchRoom,
@@ -26,7 +26,7 @@ interface PostMatchRateSheetProps {
 
 interface RateableMember {
   userId: string;
-  teamLabel: '红队' | '蓝队' | '替补';
+  teamLabel: string;
   teamTone: string;
   player: PlayerSummary;
 }
@@ -58,7 +58,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 
     const pushMember = (
       userId: string | undefined,
-      teamLabel: '红队' | '蓝队' | '替补',
+      teamLabel: string,
       teamTone: string,
     ) => {
       if (!userId || seen.has(userId)) return;
@@ -69,11 +69,10 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
       list.push({ userId, teamLabel, teamTone, player: summary });
     };
 
-    for (const slot of room.redTeam) {
-      if (slot) pushMember(slot.userId, '红队', 'text-[#C60100] bg-[#FEF2F2]');
-    }
-    for (const slot of room.blueTeam) {
-      if (slot) pushMember(slot.userId, '蓝队', 'text-[#1D4ED8] bg-[#EFF6FF]');
+    for (const team of getRoomTeams(room)) {
+      for (const slot of team.members) {
+        if (slot) pushMember(slot.userId, team.label, team.theme.badge);
+      }
     }
     for (const slot of room.bench) {
       pushMember(slot.userId, '替补', 'text-[#4B5563] bg-[#F3F4F6]');

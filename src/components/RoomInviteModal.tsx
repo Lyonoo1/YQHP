@@ -11,6 +11,10 @@ import {
   formatRoomInviteShareText,
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  getRoomStarterTeamSlots,
+  getRoomTeamCount,
+  getRoomTeamLabel,
+  getRoomTeamTextColor,
   isDiningRoom,
   isRosterUser,
 } from '../shared/scoring';
@@ -32,15 +36,6 @@ interface RoomInviteModalProps {
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
 }
-
-const TEAM_LABELS: Record<RoomTeamSlot, string> = {
-  red: '红队',
-  blue: '蓝队',
-  bench: '替补席',
-  bench_red: '红队替补',
-  bench_blue: '蓝队替补',
-  dining: '约饭席位',
-};
 
 export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   room,
@@ -79,19 +74,25 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     if (room) {
       if (isDiningRoom(room)) {
         setTargetTeam('dining');
-      } else if (
-        (initialTeam === 'bench' || initialTeam === 'bench_red' || initialTeam === 'bench_blue') &&
-        room.benchLimit <= 0
-      ) {
-        setTargetTeam('red');
       } else {
-        setTargetTeam(initialTeam === 'bench' ? 'bench_red' : initialTeam);
+        const starterSlots = getRoomStarterTeamSlots(room);
+        const validOptions: RoomTeamSlot[] =
+          room.benchLimit > 0
+            ? [...starterSlots, 'bench_red', 'bench_blue']
+            : starterSlots;
+        const normalizedInitial: RoomTeamSlot =
+          initialTeam === 'bench' ? 'bench_red' : initialTeam;
+        if (validOptions.includes(normalizedInitial)) {
+          setTargetTeam(normalizedInitial);
+        } else {
+          setTargetTeam('red');
+        }
       }
       setQuery('');
       setCopiedKey(null);
       setBusyKeys(new Set());
     }
-  }, [room?.id, initialTeam, room?.benchLimit]);
+  }, [room?.id, initialTeam, room?.benchLimit, room?.teamCount]);
 
   useEffect(() => {
     return () => {
@@ -136,9 +137,16 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     return null;
   }
 
-  const effectiveTeam: RoomTeamSlot = dining ? 'dining' : targetTeam;
+  const teamCount = dining ? 0 : getRoomTeamCount(room);
+  const starterTeamOptions = dining ? [] : getRoomStarterTeamSlots(room);
   const teamOptions: RoomTeamSlot[] =
-    room.benchLimit > 0 ? ['red', 'blue', 'bench_red', 'bench_blue'] : ['red', 'blue'];
+    room.benchLimit > 0 ? [...starterTeamOptions, 'bench_red', 'bench_blue'] : starterTeamOptions;
+  const effectiveTeam: RoomTeamSlot = dining
+    ? 'dining'
+    : teamOptions.includes(targetTeam)
+      ? targetTeam
+      : 'red';
+  const teamLabelOf = (slot: RoomTeamSlot) => getRoomTeamLabel(slot, teamCount);
 
   const remainingSlots = getAvailableSlotsForTeam(room, effectiveTeam);
   const invites = room.invites ?? [];
@@ -152,7 +160,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       onToast(
         dining
           ? `已向 ${targetPlayer.nickname} 发送约饭专属邀请，对方确认后可直接入局`
-          : `已向 ${targetPlayer.nickname} 发送加入${TEAM_LABELS[effectiveTeam]}邀请，等待对方确认`,
+          : `已向 ${targetPlayer.nickname} 发送加入${teamLabelOf(effectiveTeam)}邀请，等待对方确认`,
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
@@ -175,7 +183,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     markCopied('team');
     onToast(
       ok
-        ? `已复制${TEAM_LABELS[effectiveTeam]}邀请链接`
+        ? `已复制${teamLabelOf(effectiveTeam)}邀请链接`
         : '邀请链接已生成，请手动复制',
     );
   };
@@ -192,7 +200,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       markCopied('dining-open');
       onToast(
         ok
-          ? '已复制约饭公开邀请链接（所有人点击均可直接加入）'
+          ? '已复制约饭公开邀请链接（所有人均可直接加入）'
           : '约饭公开邀请链接已生成，请手动复制',
       );
     } catch (err) {
@@ -332,7 +340,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
           {/* Target Team Selector */}
           <div
             className={`grid gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-2.5 shrink-0 ${
-              teamOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+              teamOptions.length === 3 || teamOptions.length >= 5 ? 'grid-cols-3' : 'grid-cols-2'
             }`}
             role="tablist"
             aria-label="选择邀请加入的队伍"
@@ -340,12 +348,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             {teamOptions.map((team) => {
               const active = effectiveTeam === team;
               const free = getAvailableSlotsForTeam(room, team);
-              const activeColor =
-                team === 'red' || team === 'bench_red'
-                  ? 'text-[#B91C1C]'
-                  : team === 'blue' || team === 'bench_blue'
-                    ? 'text-[#1D4ED8]'
-                    : 'text-[#141518]';
+              const activeColor = getRoomTeamTextColor(team);
               return (
                 <button
                   key={team}
@@ -353,11 +356,11 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTargetTeam(team)}
-                  className={`min-h-[40px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  className={`min-h-[38px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     active ? `bg-white ${activeColor} shadow-xs` : 'text-[#6B7280]'
                   }`}
                 >
-                  {TEAM_LABELS[team]}（余{free}）
+                  {teamLabelOf(team)}（余{free}）
                 </button>
               );
             })}
@@ -378,7 +381,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             ) : (
               <>
                 <Link2 className="w-4 h-4 shrink-0" />
-                <span>复制{TEAM_LABELS[effectiveTeam]}邀请链接</span>
+                <span>复制{teamLabelOf(effectiveTeam)}邀请链接</span>
               </>
             )}
           </button>
@@ -410,7 +413,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         <p className="text-xs text-[#B91C1C] mb-2 px-1 shrink-0">
           {dining
             ? '当前约饭局席位已满，请先在编辑中上调人数上限'
-            : `${TEAM_LABELS[effectiveTeam]}当前已满员，可切换上方队伍继续邀请`}
+            : `${teamLabelOf(effectiveTeam)}当前已满员，可切换上方队伍继续邀请`}
         </p>
       )}
 
@@ -437,11 +440,11 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             const statusText = currentTeam
               ? dining
                 ? '已入局'
-                : `当前在${TEAM_LABELS[currentTeam]}`
+                : `当前在${teamLabelOf(currentTeam)}`
               : existingInvite
                 ? dining
                   ? '已发专属邀请（待确认）'
-                  : `已邀进${TEAM_LABELS[existingInvite.targetTeam]}（待确认）`
+                  : `已邀进${teamLabelOf(existingInvite.targetTeam)}（待确认）`
                 : player.account;
 
             return (
@@ -463,7 +466,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
                 {alreadyInTarget ? (
                   <span className="text-xs font-medium text-[#9CA3AF] px-2 shrink-0">
-                    {dining ? '已入局' : `已在${TEAM_LABELS[effectiveTeam]}`}
+                    {dining ? '已入局' : `已在${teamLabelOf(effectiveTeam)}`}
                   </span>
                 ) : (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -474,7 +477,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                       aria-label={
                         dining
                           ? `邀请 ${player.nickname} 加入约饭`
-                          : `邀请 ${player.nickname} 加入${TEAM_LABELS[effectiveTeam]}`
+                          : `邀请 ${player.nickname} 加入${teamLabelOf(effectiveTeam)}`
                       }
                       className={`min-h-[36px] px-2.5 rounded-lg text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap ${
                         dining

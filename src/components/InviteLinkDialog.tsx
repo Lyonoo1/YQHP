@@ -4,9 +4,13 @@ import { api, setAuthToken } from '../lib/api';
 import {
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  getRoomTeamCount,
+  getRoomTeamLabel,
+  getRoomTeamTextColor,
   isDiningRoom,
   isRoomStarted,
   ROOM_MODE_CONFIGS,
+  ROOM_TEAM_COUNT_DEFAULT,
   type ParsedRoomInviteLink,
 } from '../shared/scoring';
 import type {
@@ -27,15 +31,6 @@ interface InviteLinkDialogProps {
   onRequireRegister: () => void;
   onToast: (msg: string) => void;
 }
-
-const TEAM_LABELS: Record<RoomTeamSlot, string> = {
-  red: '红队',
-  blue: '蓝队',
-  bench: '替补席',
-  bench_red: '红队替补',
-  bench_blue: '蓝队替补',
-  dining: '约饭席位',
-};
 
 function formatScheduleLabel(iso?: string): string {
   if (!iso) return '即将开打';
@@ -163,9 +158,12 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   }
 
   const targetTeam: RoomTeamSlot = matchingInvite?.targetTeam ?? inviteLink.team;
-  const resolvedTeamLabel = TEAM_LABELS[targetTeam];
+  const teamCount = getRoomTeamCount(room);
+  const resolvedTeamLabel = getRoomTeamLabel(targetTeam, teamCount);
   const remainingSlots = getAvailableSlotsForTeam(room, targetTeam);
   const cfg = ROOM_MODE_CONFIGS[room.mode];
+  const modeSummary =
+    teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
   const roomStarted = isRoomStarted(room);
   const isTargetSelf = Boolean(currentUser && targetInvitee && currentUser.id === targetInvitee.id);
   const alreadyInTargetTeam = Boolean(
@@ -264,12 +262,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     }
   };
 
-  const teamColorClass =
-    targetTeam === 'red' || targetTeam === 'bench_red'
-      ? 'text-[#B91C1C]'
-      : targetTeam === 'blue' || targetTeam === 'bench_blue'
-        ? 'text-[#1D4ED8]'
-        : 'text-[#141518]';
+  const teamColorClass = getRoomTeamTextColor(targetTeam);
 
   const needsPasswordForm = !currentUser || showSwitchLogin;
 
@@ -310,7 +303,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
             <p className="flex items-center gap-1.5 tabular-nums">
               <Users className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" aria-hidden="true" />
               <span>
-                {cfg.label} · {room.courtNote} · {resolvedTeamLabel}余 {remainingSlots} 位
+                {modeSummary} · {room.courtNote} · {resolvedTeamLabel}余 {remainingSlots} 位
               </span>
             </p>
           </div>

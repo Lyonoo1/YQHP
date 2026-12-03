@@ -1,8 +1,14 @@
 import {
   DINING_COST_MODE_LABELS,
   ROOM_MODE_CONFIGS,
+  ROOM_TEAM_COUNT_DEFAULT,
   getDiningCapacity,
   getDiningMembers,
+  getMemberRoomTeam,
+  getRoomAllStarterMembers,
+  getRoomTeamCount,
+  getRoomTeams,
+  getRoomTotalStarterSlots,
   isDiningRoom,
   sortLeaderboard,
 } from '../src/shared/scoring';
@@ -59,17 +65,18 @@ export function buildParkScoutSystemPrompt(
       const names = members.map((m) => m.nickname).slice(0, 8);
       return `- 《${r.title}》[约饭 · ${costLabel} · ${statusLabel}] 餐厅:${r.courtNote || '待定'}，时间:${formatShortTime(r.scheduledAt)}，房主:${r.creatorNickname}，已入局(${members.length}/${capacity}): ${names.join('、') || '暂无'}`;
     }
-    const redCount = r.redTeam.filter(Boolean).length;
-    const blueCount = r.blueTeam.filter(Boolean).length;
-    const totalCapacity = r.teamSize * 2;
-    const openSlots = Math.max(0, totalCapacity - redCount - blueCount);
-    const modeLabel = ROOM_MODE_CONFIGS[r.mode]?.shortLabel ?? r.mode;
+    const teamCount = getRoomTeamCount(r);
+    const teams = getRoomTeams(r);
+    const teamCountsStr = teams.map((t) => t.members.filter(Boolean).length).join('+');
+    const allStarters = getRoomAllStarterMembers(r);
+    const totalCapacity = getRoomTotalStarterSlots(r);
+    const openSlots = Math.max(0, totalCapacity - allStarters.length);
+    const baseModeLabel = ROOM_MODE_CONFIGS[r.mode]?.shortLabel ?? r.mode;
+    const modeLabel =
+      teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${baseModeLabel}·${teamCount}队` : baseModeLabel;
     const statusLabel = r.status === 'playing' ? '已开打' : openSlots === 0 ? '已满员' : `缺${openSlots}人`;
-    const playersInRoom = [
-      ...r.redTeam.filter(Boolean).map((m) => m!.nickname),
-      ...r.blueTeam.filter(Boolean).map((m) => m!.nickname),
-    ].slice(0, 8);
-    return `- 《${r.title}》[${modeLabel} · ${statusLabel}] 场地:${r.courtNote || '待定'}，时间:${formatShortTime(r.scheduledAt)}，房主:${r.creatorNickname}，已占座(${redCount}+${blueCount}/${totalCapacity}): ${playersInRoom.join('、') || '暂无'}`;
+    const playersInRoom = allStarters.map((m) => m.nickname).slice(0, 8);
+    return `- 《${r.title}》[${modeLabel} · ${statusLabel}] 场地:${r.courtNote || '待定'}，时间:${formatShortTime(r.scheduledAt)}，房主:${r.creatorNickname}，已占座(${teamCountsStr}/${totalCapacity}): ${playersInRoom.join('、') || '暂无'}`;
   });
 
   const recentHistory = (bootstrap.roomHistory ?? []).slice(0, 4).map((r) => {
@@ -77,9 +84,11 @@ export function buildParkScoutSystemPrompt(
       const participantCount = getDiningMembers(r).length;
       return `- 《${r.title}》[约饭] 餐厅:${r.courtNote}，参与${participantCount}人，结束于:${formatShortTime(r.endedAt ?? r.scheduledAt)}`;
     }
-    const modeLabel = ROOM_MODE_CONFIGS[r.mode]?.shortLabel ?? r.mode;
-    const participantCount =
-      r.redTeam.filter(Boolean).length + r.blueTeam.filter(Boolean).length + r.bench.length;
+    const teamCount = getRoomTeamCount(r);
+    const baseModeLabel = ROOM_MODE_CONFIGS[r.mode]?.shortLabel ?? r.mode;
+    const modeLabel =
+      teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${baseModeLabel}·${teamCount}队` : baseModeLabel;
+    const participantCount = getRoomAllStarterMembers(r).length + r.bench.length;
     return `- 《${r.title}》[${modeLabel}] 场地:${r.courtNote}，参战${participantCount}人，结束于:${formatShortTime(r.endedAt ?? r.scheduledAt)}`;
   });
 
@@ -91,21 +100,11 @@ export function buildParkScoutSystemPrompt(
     const myRank = heatRanked.findIndex((p) => p.id === currentUser.id) + 1;
     const myRatedCount = bootstrap.players.filter((p) => p.myStars !== null).length;
     const myRooms = bootstrap.rooms
-      .filter(
-        (r) =>
-          getDiningMembers(r).some((m) => m.userId === currentUser.id) ||
-          r.redTeam.some((s) => s?.userId === currentUser.id) ||
-          r.blueTeam.some((s) => s?.userId === currentUser.id) ||
-          r.bench.some((b) => b.userId === currentUser.id),
-      )
+      .filter((r) => getMemberRoomTeam(r, currentUser.id) !== null)
       .map((r) => `《${r.title}》(${isDiningRoom(r) ? '约饭' : r.status === 'playing' ? '进行中' : '等待中'})`);
 
     const myHistoryCount = (bootstrap.roomHistory ?? []).filter(
-      (r) =>
-        getDiningMembers(r).some((m) => m.userId === currentUser.id) ||
-        r.redTeam.some((s) => s?.userId === currentUser.id) ||
-        r.blueTeam.some((s) => s?.userId === currentUser.id) ||
-        r.bench.some((b) => b.userId === currentUser.id),
+      (r) => getMemberRoomTeam(r, currentUser.id) !== null,
     ).length;
 
     personalSection = [
