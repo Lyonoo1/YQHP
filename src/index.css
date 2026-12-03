@@ -184,13 +184,33 @@ html[data-ios-standalone="true"] #ios-top-edge {
   box-sizing: border-box;
 }
 
+input[type="datetime-local"],
 .sheet-panel-gpu input[type="datetime-local"] {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  line-height: normal;
+  text-align: left;
   -webkit-appearance: none;
   appearance: none;
+}
+
+input[type="datetime-local"]::-webkit-date-and-time-value {
+  text-align: left;
+  min-height: 1.5em;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+}
+
+input[type="datetime-local"]::-webkit-datetime-edit,
+input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
+  padding: 0;
+  display: flex;
+  align-items: center;
 }
 
 .sheet-scroll-layer {
