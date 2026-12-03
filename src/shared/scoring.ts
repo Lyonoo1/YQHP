@@ -1436,6 +1436,43 @@ export function pruneExpiredRooms(
   };
 }
 
+export type RecentEndedMatchLabel = '刚结束' | '昨晚结束';
+
+export type RecentEndedMatchBannerState =
+  | { visible: true; label: RecentEndedMatchLabel; expiresAtMs: number }
+  | { visible: false };
+
+/**
+ * 判断已结束球局是否应展示在主列表顶部的快捷打分条中：
+ * - 按上海时区（Asia/Shanghai）计算，有效期持续到「结束日期的次日中午 12:00」；
+ * - 当天结束显示「刚结束」，跨天后至次日 12:00 前显示「昨晚结束」，次日 12:00 起自动隐藏。
+ */
+export function getRecentEndedMatchBannerState(
+  endedAtIso: string | undefined,
+  now: Date = new Date(),
+): RecentEndedMatchBannerState {
+  if (!endedAtIso) return { visible: false };
+  const endedMs = Date.parse(endedAtIso);
+  if (!Number.isFinite(endedMs)) return { visible: false };
+
+  const endedDate = new Date(endedMs);
+  const endedDateKey = getShanghaiDateKey(endedDate);
+  const nextDayNoonMs = Date.parse(`${endedDateKey}T12:00:00+08:00`) + 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(nextDayNoonMs)) return { visible: false };
+
+  if (now.getTime() >= nextDayNoonMs) {
+    return { visible: false };
+  }
+
+  const todayDateKey = getShanghaiDateKey(now);
+  const label: RecentEndedMatchLabel = endedDateKey < todayDateKey ? '昨晚结束' : '刚结束';
+  return {
+    visible: true,
+    label,
+    expiresAtMs: nextDayNoonMs,
+  };
+}
+
 export interface ParsedRoomInviteLink {
   roomId: string;
   team: RoomTeamSlot;

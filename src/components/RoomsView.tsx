@@ -18,6 +18,7 @@ import {
   Search,
   Star,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
@@ -46,6 +47,7 @@ import {
   getDiningCapacity,
   getDiningMembers,
   getPerTeamBenchLimit,
+  getRecentEndedMatchBannerState,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
   isBenchTeamSlot,
@@ -212,22 +214,74 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const sortedRooms = useMemo(() => sortActiveRoomsBySchedule(rooms), [rooms]);
 
+  const dismissedStorageKey = currentUser
+    ? `yqhp_dismissed_ended_rooms_${currentUser.id}`
+    : null;
+
+  const [dismissedEndedRoomIds, setDismissedEndedRoomIds] = useState<string[]>(() => {
+    if (!dismissedStorageKey || typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(dismissedStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (!dismissedStorageKey || typeof window === 'undefined') {
+      setDismissedEndedRoomIds([]);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(dismissedStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setDismissedEndedRoomIds(
+        Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [],
+      );
+    } catch {
+      setDismissedEndedRoomIds([]);
+    }
+  }, [dismissedStorageKey]);
+
+  const handleDismissEndedRoom = useCallback(
+    (roomId: string) => {
+      setDismissedEndedRoomIds((prev) => {
+        if (prev.includes(roomId)) return prev;
+        const activeHistoryIds = new Set(roomHistory.map((r) => r.id));
+        const next = [...prev.filter((id) => activeHistoryIds.has(id)), roomId];
+        if (dismissedStorageKey && typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(dismissedStorageKey, JSON.stringify(next));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [dismissedStorageKey, roomHistory],
+  );
+
   const recentEndedRateableMatches = useMemo(() => {
     if (!currentUser) return [];
-    const cutoffMs = now.getTime() - 24 * 60 * 60 * 1000;
-    return roomHistory
-      .filter((r) => {
-        if (isDiningRoom(r)) return false;
-        const endedTs = Date.parse(r.endedAt ?? r.scheduledAt ?? r.createdAt);
-        if (!Number.isFinite(endedTs) || endedTs < cutoffMs) return false;
-        const inMatch =
-          r.redTeam.some((s) => s?.userId === currentUser.id) ||
-          r.blueTeam.some((s) => s?.userId === currentUser.id) ||
-          r.bench.some((b) => b.userId === currentUser.id);
-        return inMatch;
-      })
-      .slice(0, 2);
-  }, [roomHistory, currentUser, now]);
+    const dismissedSet = new Set(dismissedEndedRoomIds);
+    const result: Array<{ room: MatchRoom; label: '刚结束' | '昨晚结束' }> = [];
+    for (const r of roomHistory) {
+      if (isDiningRoom(r) || dismissedSet.has(r.id)) continue;
+      const banner = getRecentEndedMatchBannerState(r.endedAt ?? r.scheduledAt ?? r.createdAt, now);
+      if (!banner.visible) continue;
+      const inMatch =
+        r.redTeam.some((s) => s?.userId === currentUser.id) ||
+        r.blueTeam.some((s) => s?.userId === currentUser.id) ||
+        r.bench.some((b) => b.userId === currentUser.id);
+      if (!inMatch) continue;
+      result.push({ room: r, label: banner.label });
+      if (result.length >= 2) break;
+    }
+    return result;
+  }, [roomHistory, currentUser, now, dismissedEndedRoomIds]);
 
   const openScoreEditor = (room: MatchRoom) => {
     setScoreModalRoom(room);
@@ -1094,10 +1148,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           {/* Recently Ended Basketball Matches Quick-Rate Strip */}
           {recentEndedRateableMatches.length > 0 && (
             <section
-              aria-label="刚结束的球局赛后打分"
+              aria-label="已结束球局赛后打分"
               className="space-y-2"
             >
-              {recentEndedRateableMatches.map((endedRoom) => {
+              {recentEndedRateableMatches.map(({ room: endedRoom, label: endedLabel }) => {
                 const hasScore =
                   endedRoom.mode === 'full_5v5' &&
                   typeof endedRoom.scoreRed === 'number' &&
@@ -1106,12 +1160,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <div
                     key={endedRoom.id}
                     data-testid={`recent-ended-room-${endedRoom.id}`}
-                    className="bg-white rounded-2xl border border-[#FECACA] px-3.5 py-3 flex items-center justify-between gap-2.5"
+                    className="bg-white rounded-2xl border border-[#FECACA] px-3.5 py-3 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#4B5563] text-[10px] font-bold shrink-0">
-                          刚结束
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                            endedLabel === '昨晚结束'
+                              ? 'bg-[#FEF3C7] text-[#92400E]'
+                              : 'bg-[#F3F4F6] text-[#4B5563]'
+                          }`}
+                        >
+                          {endedLabel}
                         </span>
                         <span className="text-xs font-bold text-[#141518] truncate">
                           {endedRoom.title}
@@ -1126,15 +1186,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         {ROOM_MODE_CONFIGS[endedRoom.mode]?.label} · {endedRoom.courtNote}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      data-testid={`open-post-match-rate-${endedRoom.id}`}
-                      onClick={() => setPostMatchRateRoomId(endedRoom.id)}
-                      className="min-h-[34px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                    >
-                      <Star className="w-3.5 h-3.5 fill-white" aria-hidden="true" />
-                      <span>给本场球友打分</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid={`open-post-match-rate-${endedRoom.id}`}
+                        onClick={() => setPostMatchRateRoomId(endedRoom.id)}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-white" aria-hidden="true" />
+                        <span>给球友打分</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`dismiss-recent-ended-${endedRoom.id}`}
+                        onClick={() => handleDismissEndedRoom(endedRoom.id)}
+                        aria-label={`移除 ${endedRoom.title} 的${endedLabel}提示`}
+                        title="移除此提示"
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#4B5563] hover:bg-[#F3F4F6] active:scale-95 transition-colors"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}

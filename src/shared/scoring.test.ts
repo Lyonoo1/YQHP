@@ -1512,6 +1512,45 @@ test('5v5 bench supports custom per-team limit (0-10), red/blue bench selection,
   assert.equal(parsedBlue?.team, 'bench_blue');
 });
 
+test('getRecentEndedMatchBannerState labels same-day as 刚结束, next-morning as 昨晚结束, and hides at next-day 12:00 CST', async () => {
+  const { getRecentEndedMatchBannerState } = await import('./scoring');
+
+  const endedAt = '2026-12-03T20:30:00+08:00';
+
+  // Same day evening -> 刚结束
+  const sameDay = getRecentEndedMatchBannerState(endedAt, new Date('2026-12-03T21:15:00+08:00'));
+  assert.equal(sameDay.visible, true);
+  if (sameDay.visible) assert.equal(sameDay.label, '刚结束');
+
+  // After midnight (00:05 next day) -> 昨晚结束
+  const afterMidnight = getRecentEndedMatchBannerState(
+    endedAt,
+    new Date('2026-12-04T00:05:00+08:00'),
+  );
+  assert.equal(afterMidnight.visible, true);
+  if (afterMidnight.visible) assert.equal(afterMidnight.label, '昨晚结束');
+
+  // Next day 11:59 -> still 昨晚结束
+  const beforeNoon = getRecentEndedMatchBannerState(
+    endedAt,
+    new Date('2026-12-04T11:59:59+08:00'),
+  );
+  assert.equal(beforeNoon.visible, true);
+  if (beforeNoon.visible) assert.equal(beforeNoon.label, '昨晚结束');
+
+  // Next day 12:00 exact -> auto hidden
+  const atNoon = getRecentEndedMatchBannerState(endedAt, new Date('2026-12-04T12:00:00+08:00'));
+  assert.equal(atNoon.visible, false);
+
+  // Two days later morning -> hidden
+  const twoDaysLater = getRecentEndedMatchBannerState(
+    endedAt,
+    new Date('2026-12-05T09:00:00+08:00'),
+  );
+  assert.equal(twoDaysLater.visible, false);
+});
+
+
 
 
 

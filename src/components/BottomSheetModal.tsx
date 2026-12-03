@@ -450,7 +450,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     <div
       ref={backdropRef}
       data-keyboard-open={String(viewportLayout.isKeyboardOpen)}
-      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
+      className={`fixed inset-0 !m-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
