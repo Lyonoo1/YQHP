@@ -8,3 +8,4 @@ coverage/
 !.env.example
 data/
 .agents/
+public/assets/aistudio/
