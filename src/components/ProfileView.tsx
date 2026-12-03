@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Bell,
   ChevronRight,
   Clock,
   LogIn,
@@ -11,7 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { isDiningRoom, isRosterUser, sortLeaderboard, starsToHupuScore } from '../shared/scoring';
+import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
   AiPublicStatus,
   BootstrapResponse,
@@ -31,9 +30,6 @@ interface ProfileViewProps {
   rooms: MatchRoom[];
   aiStatus: AiPublicStatus;
   countdownText: string;
-  unreadNotificationCount: number;
-  latestNotificationText?: string;
-  onOpenNotifications: () => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onLogout: () => void;
   onSelectPlayer: (playerId: string) => void;
@@ -49,9 +45,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   rooms,
   aiStatus,
   countdownText,
-  unreadNotificationCount,
-  latestNotificationText,
-  onOpenNotifications,
   onOpenAuth,
   onLogout,
   onSelectPlayer,
@@ -88,7 +81,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       ? heatOrder.findIndex((p) => p.id === currentUser.id) + 1
       : null;
 
-  const myRatedPlayers = safePlayers.filter((p) => p.myStars !== null);
   const myRooms =
     currentUser && !isHiddenSuperAdmin
       ? safeRooms.filter(
@@ -353,33 +345,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
           </section>
 
-          {/* Message Notifications Entry Card */}
-          <button
-            type="button"
-            onClick={onOpenNotifications}
-            className="w-full bg-white rounded-2xl border border-[#E6E8EC] hover:border-[#C60100]/40 p-3.5 flex items-center justify-between gap-3 text-left active:scale-[0.99] transition-all"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="relative w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#C60100] flex items-center justify-center shrink-0">
-                <Bell className="w-5 h-5" aria-hidden="true" />
-                {unreadNotificationCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C60100] text-white text-[10px] font-bold leading-[18px] text-center tabular-nums">
-                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
-                  </span>
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#141518]">消息提醒与回复</p>
-                <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-                  {latestNotificationText
-                    ? latestNotificationText
-                    : '查看别人给你的打分、评论及回复消息'}
-                </p>
-              </div>
-            </div>
-            <ChevronRight className="w-5 h-5 text-[#9CA3AF] shrink-0" aria-hidden="true" />
-          </button>
-
           {/* Delegated Player Admin Entry Card */}
           {isPlayerAdmin && (
             <button
@@ -401,51 +366,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <ChevronRight className="w-5 h-5 text-[#9CA3AF] shrink-0" aria-hidden="true" />
             </button>
           )}
-
-          {/* My Today's Ratings */}
-          <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
-            <h2 className="text-sm font-bold text-[#141518] mb-2.5 tabular-nums">
-              我今日打过的分 ({myRatedPlayers.length})
-            </h2>
-            {myRatedPlayers.length === 0 ? (
-              <p className="text-xs text-[#9CA3AF]">今天还没有给队友或对手打分</p>
-            ) : (
-              <div className="divide-y divide-[#F0F2F5]">
-                {myRatedPlayers.map((p) => (
-                  <div
-                    key={p.id}
-                    className="w-full min-h-[48px] py-2 flex items-center justify-between gap-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onViewActivity(p.id)}
-                      aria-label={`查看 ${p.nickname} 的个人活动记录`}
-                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-                    >
-                      <PlayerAvatar
-                        nickname={p.nickname}
-                        jerseyNumber={p.jerseyNumber}
-                        avatarBg={p.avatarBg}
-                        size="sm"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSelectPlayer(p.id)}
-                      className="flex-1 min-w-0 flex items-center justify-between text-left active:opacity-80"
-                    >
-                      <span className="text-sm font-semibold text-[#141518] truncate">
-                        {p.nickname}
-                      </span>
-                      <span className="font-score text-lg font-bold text-[#C60100] shrink-0 ml-2">
-                        {starsToHupuScore(p.myStars!)} 分
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
 
           {/* My Joined Rooms */}
           <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">

@@ -12,7 +12,6 @@ import {
   isValidBootstrapResponse,
   parseDiningInviteSearch,
   parseRoomInviteSearch,
-  starsToHupuScore,
   type ParsedRoomInviteLink,
 } from './shared/scoring';
 import type {
@@ -325,22 +324,6 @@ export default function App() {
   const notifications = data?.notifications ?? [];
   const unreadNotificationCount = data?.unreadNotificationCount ?? 0;
 
-  const latestNotificationText = useMemo(() => {
-    const first = notifications[0];
-    if (!first) return undefined;
-    if (first.kind === 'weekly_settlement') {
-      return first.content ?? '上周周榜已结算';
-    }
-    if (first.kind === 'rating') {
-      const score = typeof first.stars === 'number' ? starsToHupuScore(first.stars) : null;
-      return `${first.actorNickname} 给你打了 ${score !== null ? `${score}分` : '分'}`;
-    }
-    if (first.kind === 'reply') {
-      return `${first.actorNickname} 回复了你：${first.content ?? ''}`;
-    }
-    return `${first.actorNickname} 评论了你：${first.content ?? ''}`;
-  }, [notifications]);
-
   const handleOpenNotifications = useCallback(() => {
     if (!data?.currentUser) {
       showToast('登录后查看消息提醒与回复');
@@ -646,9 +629,6 @@ export default function App() {
                   rooms={data.rooms}
                   aiStatus={aiStatus}
                   countdownText={countdownText}
-                  unreadNotificationCount={unreadNotificationCount}
-                  latestNotificationText={latestNotificationText}
-                  onOpenNotifications={handleOpenNotifications}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
