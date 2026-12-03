@@ -9,6 +9,7 @@ import {
   computeModalViewportLayout,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 
 interface BottomSheetModalProps {
   ariaLabel: string;
@@ -53,6 +54,9 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   dragDisabled = false,
   onKeyboardChange,
 }) => {
+  // 所有底部弹窗统一接管系统返回手势/返回键(边缘右滑跟手关闭)。
+  // 始终注册(避免 dismissDisabled 切换时重复 pushState/back 的竞态),不可关闭时由 canClose 拦截。
+  useOverlayBackGuard(true, onClose, () => !dismissDisabled);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const sheetHeightRef = useRef<number>(480);

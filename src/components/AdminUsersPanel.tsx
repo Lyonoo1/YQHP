@@ -32,12 +32,15 @@ import type {
 } from '../shared/types';
 import { UserActivityModal } from './UserActivityModal';
 import { BottomSheetModal } from './BottomSheetModal';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   AVATAR_BG_CLASS_MAP,
   getDefaultAvatarBgHex,
   PlayerAvatar,
   SuperAdminAvatar,
 } from './PlayerAvatar';
+
+const noopClose = () => {};
 
 interface AdminUsersPanelProps {
   currentUser: PublicPlayer;
@@ -91,6 +94,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   onSelectRoom,
   onClose,
 }) => {
+  useOverlayBackGuard(Boolean(onClose), onClose ?? noopClose);
   const [users, setUsers] = useState<AdminUserAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1024,7 +1028,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
         aria-modal="true"
         aria-label="账号管理后台"
       >
-        <div className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col shadow-xl sheet-panel-gpu will-change-transform">
+        <div data-overlay-page="true" className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col shadow-xl sheet-panel-gpu will-change-transform">
           <header className="shrink-0 bg-[#C60100] text-white pt-safe">
             <div className="h-[52px] px-3 flex items-center justify-between">
               <button

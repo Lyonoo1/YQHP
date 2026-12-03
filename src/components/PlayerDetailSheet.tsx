@@ -431,6 +431,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       }}
     >
       <div
+        data-overlay-page="true"
         className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu will-change-transform"
         style={{
           transform: isEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 20px, 0)',
