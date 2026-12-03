@@ -1515,13 +1515,29 @@ async function startServer() {
     router.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    router.use(express.static(distDir));
+    const assetsDir = path.join(distDir, 'assets');
+    const sendIndexHtml = (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.sendFile(path.join(distDir, 'index.html'));
+    };
+
+    router.get(['/', '/index.html'], sendIndexHtml);
+    router.use(
+      '/assets',
+      express.static(assetsDir, {
+        maxAge: '365d',
+        immutable: true,
+      }),
+    );
+    router.use(express.static(distDir, { index: false }));
     router.get('*', (req, res) => {
       if (path.extname(req.path)) {
         res.status(404).end();
         return;
       }
-      res.sendFile(path.join(distDir, 'index.html'));
+      sendIndexHtml(req, res);
     });
   }
 

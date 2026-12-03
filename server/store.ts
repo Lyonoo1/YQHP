@@ -2530,9 +2530,14 @@ export class ParkHupuStore {
         ).length
       : 0;
 
+    const resetAtDate = getShanghaiNextMondayMidnight(now);
+    const bucketNowMs = Math.floor(now.getTime() / 300_000) * 300_000;
+    const msUntilReset = Math.max(0, resetAtDate.getTime() - bucketNowMs);
+
     return {
       currentDate: todayKey,
-      resetAt: getShanghaiNextMondayMidnight(now).toISOString(),
+      resetAt: resetAtDate.toISOString(),
+      msUntilReset,
       onlineCount: this.getOnlineCount(),
       currentUser: latestCurrentUser
         ? toPublicPlayer(latestCurrentUser, { includeSelfMeta: true })

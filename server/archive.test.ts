@@ -147,7 +147,9 @@ test('getBootstrap returns byte-identical JSON on consecutive calls when nothing
 
     assert.equal(typeof b1.resetAt, 'string');
     assert.equal(b1.resetAt, b2.resetAt);
-    assert.equal('msUntilReset' in b1, false);
+    assert.equal(typeof b1.msUntilReset, 'number');
+    assert.equal(Number.isFinite(b1.msUntilReset), true);
+    assert.equal(b1.msUntilReset, b2.msUntilReset);
     assert.equal(JSON.stringify(b1), JSON.stringify(b2));
   } finally {
     cleanup();
