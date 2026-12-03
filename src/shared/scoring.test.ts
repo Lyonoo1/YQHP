@@ -1173,11 +1173,12 @@ test('super_admin has supreme room management authority while ordinary admin can
   assert.equal(canManageRoom(member, diningRoom), false);
 
   // super_admin can kick regular dining members, but cannot individually kick the dining host
-  assert.equal(canKickRoomMember(superAdmin, diningRoom, member.id), true);
-  assert.equal(canKickRoomMember(superAdmin, diningRoom, host.id), false);
-  assert.equal(canKickRoomMember(host, diningRoom, member.id), true);
-  assert.equal(canKickRoomMember(host, diningRoom, host.id), false);
-  assert.equal(canKickRoomMember(admin, diningRoom, member.id), false);
+  const beforeStart = new Date('2026-12-02T12:00:00Z');
+  assert.equal(canKickRoomMember(superAdmin, diningRoom, member.id, beforeStart), true);
+  assert.equal(canKickRoomMember(superAdmin, diningRoom, host.id, beforeStart), false);
+  assert.equal(canKickRoomMember(host, diningRoom, member.id, beforeStart), true);
+  assert.equal(canKickRoomMember(host, diningRoom, host.id, beforeStart), false);
+  assert.equal(canKickRoomMember(admin, diningRoom, member.id, beforeStart), false);
 
   // Only super_admin can delete archived room history
   assert.equal(canDeleteRoomHistory(superAdmin), true);

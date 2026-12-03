@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, ShieldCheck, Star, Swords, User } from 'lucide-react';
+import { Bell, Flame, History, Plus, Search, Star, Swords, User, X } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
 import {
   DEFAULT_AI_PREFERENCES,
@@ -8,19 +8,25 @@ import {
   type AiUserPreferences,
 } from './lib/aiDock';
 import {
-  isAdminRole,
   isValidBootstrapResponse,
   parseDiningInviteSearch,
   parseRoomInviteSearch,
+  starsToHupuScore,
   type ParsedRoomInviteLink,
 } from './shared/scoring';
-import type { AiPublicStatus, BootstrapResponse, PublicPlayer } from './shared/types';
+import type {
+  AiPublicStatus,
+  BootstrapResponse,
+  LeaderboardSort,
+  PublicPlayer,
+} from './shared/types';
 import { AiChatSheet } from './components/AiChatSheet';
 import { AiFloatingBall } from './components/AiFloatingBall';
 import { AuthModal } from './components/AuthModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
 import { LeaderboardView } from './components/LeaderboardView';
+import { NotificationsSheet } from './components/NotificationsSheet';
 import { PlayerDetailSheet } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
 import { RatingFeedView } from './components/RatingFeedView';
@@ -28,6 +34,12 @@ import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
+
+const LEADERBOARD_HEADER_TABS: { key: LeaderboardSort; label: string }[] = [
+  { key: 'heat', label: '综合热度' },
+  { key: 'highest', label: '高分榜' },
+  { key: 'lowest', label: '呼吸权' },
+];
 
 const DEFAULT_AI_STATUS: AiPublicStatus = {
   configured: false,
@@ -79,6 +91,11 @@ export default function App() {
   const [emblemFailed, setEmblemFailed] = useState(false);
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [ratingSearchQuery, setRatingSearchQuery] = useState('');
+  const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>('heat');
+  const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
+  const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -235,6 +252,31 @@ export default function App() {
     return count;
   }, [data]);
 
+  const notifications = data?.notifications ?? [];
+  const unreadNotificationCount = data?.unreadNotificationCount ?? 0;
+
+  const latestNotificationText = useMemo(() => {
+    const first = notifications[0];
+    if (!first) return undefined;
+    if (first.kind === 'rating') {
+      const score = typeof first.stars === 'number' ? starsToHupuScore(first.stars) : null;
+      return `${first.actorNickname} 给你打了 ${score !== null ? `${score}分` : '分'}`;
+    }
+    if (first.kind === 'reply') {
+      return `${first.actorNickname} 回复了你：${first.content ?? ''}`;
+    }
+    return `${first.actorNickname} 评论了你：${first.content ?? ''}`;
+  }, [notifications]);
+
+  const handleOpenNotifications = useCallback(() => {
+    if (!data?.currentUser) {
+      showToast('登录后查看消息提醒与回复');
+      openAuth('login');
+      return;
+    }
+    setNotificationsOpen(true);
+  }, [data?.currentUser, openAuth, showToast]);
+
   const countdownText = formatCountdown(msLeft);
 
   const aiStatus = data?.aiStatus ?? DEFAULT_AI_STATUS;
@@ -287,11 +329,13 @@ export default function App() {
     <div className="fixed inset-0 z-10 w-full bg-white sm:bg-[#E9ECEF] flex justify-center">
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
       <header className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe">
-        <div className="h-[52px] px-4 flex items-center justify-between gap-4">
+        <div className="h-[52px] px-3 flex items-center justify-between gap-2">
+          {/* Left Brand Emblem */}
           <button
             type="button"
             onClick={() => setActiveTab('ratings')}
-            className="flex items-center gap-2 min-h-[44px] -ml-1 whitespace-nowrap shrink-0"
+            aria-label="园区虎扑首页"
+            className="flex items-center gap-2 min-h-[44px] whitespace-nowrap shrink-0"
           >
             {!emblemFailed ? (
               <img
@@ -299,52 +343,127 @@ export default function App() {
                 alt=""
                 referrerPolicy="no-referrer"
                 onError={() => setEmblemFailed(true)}
-                className="w-7 h-7 rounded-lg object-cover border border-white/20"
+                className="w-7 h-7 rounded-lg object-cover border border-white/25"
               />
             ) : (
               <span className="w-7 h-7 rounded-lg bg-[#141518] font-score text-sm font-extrabold flex items-center justify-center">
                 HP
               </span>
             )}
-            <span className="text-[17px] font-bold tracking-tight">园区虎扑</span>
-          </button>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            {data && (
-              <span
-                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-white/95 tabular-nums whitespace-nowrap"
-                aria-label={`当前 ${data.onlineCount} 人在线`}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-[#4ADE80] shrink-0"
-                  aria-hidden="true"
-                />
-                <span>{data.onlineCount}人在线</span>
+            {(activeTab === 'rooms' || activeTab === 'profile') && (
+              <span className="text-[16px] font-bold tracking-tight">
+                {activeTab === 'rooms' ? '约球房' : '园区虎扑'}
               </span>
             )}
-            {data?.currentUser ? (
+          </button>
+
+          {/* Contextual Center Controls per Tab */}
+          {activeTab === 'ratings' && (
+            <div className="relative flex-1 min-w-0 flex items-center">
+              <Search
+                className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 pointer-events-none"
+                aria-hidden="true"
+              />
+              <label htmlFor="header-player-search" className="sr-only">
+                搜索球员昵称或球号
+              </label>
+              <input
+                id="header-player-search"
+                data-testid="header-player-search"
+                type="search"
+                value={ratingSearchQuery}
+                onChange={(e) => setRatingSearchQuery(e.target.value)}
+                placeholder="搜索球手昵称或球号（如 科比 / 09）"
+                className="w-full h-9 pl-8 pr-8 rounded-full bg-white/95 text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white shadow-xs"
+              />
+              {ratingSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setRatingSearchQuery('')}
+                  aria-label="清空搜索"
+                  className="absolute right-0.5 w-8 h-8 flex items-center justify-center text-[#9CA3AF] hover:text-[#141518]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'leaderboard' && (
+            <div
+              role="tablist"
+              aria-label="排行榜排序方式"
+              className="flex-1 min-w-0 grid grid-cols-3 gap-0.5 p-0.5 rounded-xl bg-black/20"
+            >
+              {LEADERBOARD_HEADER_TABS.map((tab) => {
+                const active = leaderboardSort === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    data-testid={`leaderboard-tab-${tab.key}`}
+                    aria-selected={active}
+                    onClick={() => setLeaderboardSort(tab.key)}
+                    className={`h-8 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap px-1 ${
+                      active
+                        ? 'bg-white text-[#C60100] shadow-xs'
+                        : 'text-white/90 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {activeTab === 'rooms' && (
+            <div className="flex items-center gap-1.5 ml-auto shrink-0">
               <button
-                key="header-user-btn"
                 type="button"
-                onClick={() => setActiveTab('profile')}
-                className="h-8 px-2.5 max-w-[120px] rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold whitespace-nowrap transition-colors inline-flex items-center gap-1"
+                data-testid="rooms-records-btn"
+                onClick={() => setRoomsRecordsSeq((s) => s + 1)}
+                aria-label="查看记录"
+                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-all"
               >
-                {isAdminRole(data.currentUser.role) && (
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#FDE68A]" aria-hidden="true" />
-                )}
-                <span className="truncate">{data.currentUser.nickname}</span>
+                <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>记录</span>
               </button>
-            ) : (
               <button
-                key="header-auth-btn"
                 type="button"
-                onClick={() => openAuth('login')}
-                className="h-8 px-3 rounded-lg bg-white text-[#C60100] text-xs font-bold whitespace-nowrap active:scale-95 transition-transform"
+                data-testid="rooms-create-btn"
+                onClick={() => setRoomsCreateSeq((s) => s + 1)}
+                className="h-8 px-2.5 rounded-lg bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-xs"
               >
-                登录 / 注册
+                <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>创建房间</span>
               </button>
+            </div>
+          )}
+
+          {/* Right Notification Bell */}
+          <button
+            type="button"
+            data-testid="header-notifications-btn"
+            onClick={handleOpenNotifications}
+            aria-label={
+              unreadNotificationCount > 0
+                ? `消息提醒，${unreadNotificationCount}条未读`
+                : '消息提醒'
+            }
+            className="relative w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+          >
+            <Bell className="w-[19px] h-[19px] text-white" aria-hidden="true" />
+            {unreadNotificationCount > 0 && (
+              <span
+                data-testid="header-notifications-badge"
+                className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#C60100] text-[10px] font-extrabold leading-4 text-center tabular-nums shadow-xs"
+              >
+                {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+              </span>
             )}
-          </div>
+          </button>
         </div>
       </header>
 
@@ -387,6 +506,8 @@ export default function App() {
                   players={data.players}
                   currentDate={data.currentDate}
                   countdownText={countdownText}
+                  query={ratingSearchQuery}
+                  onClearQuery={() => setRatingSearchQuery('')}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                 />
@@ -396,6 +517,7 @@ export default function App() {
                 <LeaderboardView
                   players={data.players}
                   currentDate={data.currentDate}
+                  sortMode={leaderboardSort}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                 />
@@ -409,6 +531,8 @@ export default function App() {
                   currentUser={data.currentUser}
                   focusRoomRequest={focusRoomRequest}
                   onFocusRoomHandled={() => setFocusRoomRequest(null)}
+                  openRecordsSeq={roomsRecordsSeq}
+                  openCreateSeq={roomsCreateSeq}
                   onRequireAuth={() => openAuth('login')}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
@@ -424,6 +548,9 @@ export default function App() {
                   aiStatus={aiStatus}
                   aiFloatingVisible={aiPrefs.visible}
                   countdownText={countdownText}
+                  unreadNotificationCount={unreadNotificationCount}
+                  latestNotificationText={latestNotificationText}
+                  onOpenNotifications={handleOpenNotifications}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
@@ -508,11 +635,19 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('profile')}
               aria-current={activeTab === 'profile' ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 activeTab === 'profile' ? 'text-[#C60100]' : 'text-[#6B7280]'
               }`}
             >
-              <User className="w-5 h-5" aria-hidden="true" />
+              <span className="relative inline-flex">
+                <User className="w-5 h-5" aria-hidden="true" />
+                {unreadNotificationCount > 0 && (
+                  <span
+                    aria-label={`${unreadNotificationCount}条未读消息`}
+                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#C60100]"
+                  />
+                )}
+              </span>
               <span className="text-[11px] font-semibold leading-none">我的</span>
             </button>
           </div>
@@ -542,6 +677,20 @@ export default function App() {
           onSelectPlayer={(id) => setSelectedPlayerId(id)}
           onSelectRoom={handleJumpToRoom}
         />
+
+        {/* Message Notifications & Quick Reply Sheet */}
+        {data && (
+          <NotificationsSheet
+            open={notificationsOpen}
+            notifications={notifications}
+            unreadCount={unreadNotificationCount}
+            currentUser={data.currentUser}
+            onClose={() => setNotificationsOpen(false)}
+            onSelectPlayer={(id) => setSelectedPlayerId(id)}
+            onDataUpdate={handleDataUpdate}
+            onToast={showToast}
+          />
+        )}
 
         {/* Auth Modal */}
         <AuthModal

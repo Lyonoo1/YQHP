@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   ChevronRight,
   Clock,
   LogIn,
@@ -9,7 +10,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { sortLeaderboard, starsToHupuScore } from '../shared/scoring';
+import { isDiningRoom, sortLeaderboard, starsToHupuScore } from '../shared/scoring';
 import type {
   AiPublicStatus,
   BootstrapResponse,
@@ -30,6 +31,9 @@ interface ProfileViewProps {
   aiStatus: AiPublicStatus;
   aiFloatingVisible: boolean;
   countdownText: string;
+  unreadNotificationCount: number;
+  latestNotificationText?: string;
+  onOpenNotifications: () => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onLogout: () => void;
   onSelectPlayer: (playerId: string) => void;
@@ -48,6 +52,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   aiStatus,
   aiFloatingVisible,
   countdownText,
+  unreadNotificationCount,
+  latestNotificationText,
+  onOpenNotifications,
   onOpenAuth,
   onLogout,
   onSelectPlayer,
@@ -90,7 +97,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           (r) =>
             r.redTeam.some((s) => s?.userId === currentUser.id) ||
             r.blueTeam.some((s) => s?.userId === currentUser.id) ||
-            r.bench.some((b) => b.userId === currentUser.id),
+            r.bench.some((b) => b.userId === currentUser.id) ||
+            (r.diningMembers ?? []).some((m) => m.userId === currentUser.id),
         )
       : [];
 
@@ -312,6 +320,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
           </section>
 
+          {/* Message Notifications Entry Card */}
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            className="w-full bg-white rounded-2xl border border-[#E6E8EC] hover:border-[#C60100]/40 p-3.5 flex items-center justify-between gap-3 text-left active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative w-10 h-10 rounded-xl bg-[#FEF2F2] text-[#C60100] flex items-center justify-center shrink-0">
+                <Bell className="w-5 h-5" aria-hidden="true" />
+                {unreadNotificationCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C60100] text-white text-[10px] font-bold leading-[18px] text-center tabular-nums">
+                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#141518]">消息提醒与回复</p>
+                <p className="text-xs text-[#6B7280] mt-0.5 truncate">
+                  {latestNotificationText
+                    ? latestNotificationText
+                    : '查看别人给你的打分、评论及回复消息'}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+          </button>
+
           {/* Delegated Player Admin Entry Card */}
           {isPlayerAdmin && (
             <button
@@ -425,10 +460,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {/* My Joined Rooms */}
           <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
             <h2 className="text-sm font-bold text-[#141518] mb-2 tabular-nums">
-              我已报名的约球房 ({myRooms.length})
+              我已报名的房间 ({myRooms.length})
             </h2>
             {myRooms.length === 0 ? (
-              <p className="text-xs text-[#9CA3AF]">当前未在任何约球房间占座</p>
+              <p className="text-xs text-[#9CA3AF]">当前未在任何约球或约饭房间占座</p>
             ) : (
               <div className="space-y-2">
                 {myRooms.map((r) => (
@@ -436,11 +471,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     key={r.id}
                     type="button"
                     onClick={() => onSelectRoom(r.id)}
-                    aria-label={`进入约球房 ${r.title}`}
+                    aria-label={`进入房间 ${r.title}`}
                     className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-[#EFF1F5] active:scale-[0.99] transition-all flex items-center justify-between gap-2 text-xs text-left group"
                   >
-                    <span className="font-semibold text-[#141518] truncate group-hover:text-[#C60100] transition-colors">
-                      {r.title}
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {isDiningRoom(r) && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#C60100] text-white text-[10px] font-bold leading-none shrink-0">
+                          约饭
+                        </span>
+                      )}
+                      <span className="font-semibold text-[#141518] truncate group-hover:text-[#C60100] transition-colors">
+                        {r.title}
+                      </span>
                     </span>
                     <span className="flex items-center gap-1 text-[#6B7280] shrink-0">
                       <span className="max-w-[140px] truncate">{r.courtNote}</span>

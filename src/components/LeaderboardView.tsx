@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { ChevronRight, Flame } from 'lucide-react';
 import { sortLeaderboard } from '../shared/scoring';
 import type { LeaderboardSort, PlayerSummary } from '../shared/types';
@@ -8,24 +8,24 @@ import { StarDisplay } from './StarRating';
 interface LeaderboardViewProps {
   players: PlayerSummary[];
   currentDate: string;
+  sortMode: LeaderboardSort;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
 }
 
-const SORT_TABS: { key: LeaderboardSort; label: string }[] = [
-  { key: 'heat', label: '综合热度榜' },
-  { key: 'highest', label: '今日高分榜' },
-  { key: 'lowest', label: '呼吸权榜' },
-];
+const SORT_DESC: Record<LeaderboardSort, string> = {
+  heat: '综合评分、热评与点赞实时排行',
+  highest: '按本周实时均分从高到低排行',
+  lowest: '按本周实时均分从低到高排行',
+};
 
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
   currentDate,
+  sortMode,
   onSelectPlayer,
   onViewActivity,
 }) => {
-  const [sortMode, setSortMode] = useState<LeaderboardSort>('heat');
-
   const ranked = useMemo(
     () => sortLeaderboard(players, sortMode),
     [players, sortMode],
@@ -50,51 +50,22 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         }));
 
   return (
-    <div className="px-3 pt-3 pb-6 space-y-3">
-      {/* Header & Sort Segmented Control */}
-      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-3.5">
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h1 className="text-base font-bold text-[#141518]">园区实时热度榜</h1>
-            <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums">
-              {currentDate} · 依据评分、热评与点赞实时更新
-            </p>
-          </div>
-          <Flame className="w-5 h-5 text-[#C60100] shrink-0" aria-hidden="true" />
-        </div>
-
-        <div
-          className="grid grid-cols-3 gap-1 p-1 bg-[#F2F4F7] rounded-xl"
-          role="tablist"
-          aria-label="排行榜排序方式"
-        >
-          {SORT_TABS.map((tab) => {
-            const active = sortMode === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSortMode(tab.key)}
-                className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-[#C60100] shadow-xs'
-                    : 'text-[#6B7280] hover:text-[#141518]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
+    <div className="px-3 pt-2.5 pb-6 space-y-2.5">
+      {/* Compact Unboxed Meta Caption */}
+      <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
+        <h1 className="sr-only">园区实时热度榜</h1>
+        <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] truncate">
+          <Flame className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
+          <span className="truncate">{SORT_DESC[sortMode]}</span>
+        </span>
+        <span className="tabular-nums shrink-0">{currentDate}</span>
+      </div>
 
       {/* Top 3 Podium */}
       {podiumOrder.length > 0 && (
         <section
           aria-label="前三名球手"
-          className="grid grid-cols-3 gap-2 items-end pt-1"
+          className="grid grid-cols-3 gap-2 items-end"
         >
           {podiumOrder.map(({ rank, player, tone, ring }) => (
             <article

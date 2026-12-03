@@ -224,6 +224,16 @@ export const api = {
     });
   },
 
+  markNotificationsRead(options: {
+    notificationId?: string;
+    all?: boolean;
+  }): Promise<BootstrapResponse> {
+    return request('/api/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
+  },
+
   createRoom(payload: {
     title: string;
     courtNote: string;

@@ -71,6 +71,7 @@ import type {
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  UserNotification,
   UserRole,
 } from '../src/shared/types';
 
@@ -92,6 +93,7 @@ interface DatabaseSchema {
   comments: CommentRecord[];
   rooms: MatchRoom[];
   roomHistory?: MatchRoom[];
+  notifications?: UserNotification[];
 }
 
 const CURRENT_JERSEY_SEED_VERSION = 3;
@@ -1339,6 +1341,79 @@ function createInitialDatabase(): DatabaseSchema {
     }),
   ];
 
+  const notifications: UserNotification[] = [];
+  const pushSeedNotif = (n: UserNotification) => {
+    if (!n.recipientId || n.recipientId === n.actorId) return;
+    notifications.push(n);
+  };
+  const usersByIdSeed = new Map(users.map((u) => [u.id, u]));
+  for (const r of ratings.slice(0, 24)) {
+    const actor = usersByIdSeed.get(r.authorId);
+    const target = usersByIdSeed.get(r.playerId);
+    if (!actor || !target || actor.id === target.id) continue;
+    pushSeedNotif({
+      id: `seed_n_rat_${r.id}`,
+      recipientId: target.id,
+      kind: 'rating',
+      actorId: actor.id,
+      actorNickname: actor.nickname,
+      actorJerseyNumber: actor.jerseyNumber,
+      actorAvatarBg: actor.avatarBg,
+      playerId: target.id,
+      playerNickname: target.nickname,
+      stars: r.stars,
+      read: false,
+      createdAt: r.updatedAt,
+    });
+  }
+  for (const c of comments) {
+    const actor = usersByIdSeed.get(c.authorId);
+    const target = usersByIdSeed.get(c.playerId);
+    if (actor && target && actor.id !== target.id) {
+      pushSeedNotif({
+        id: `seed_n_cmt_${c.id}`,
+        recipientId: target.id,
+        kind: 'comment',
+        actorId: c.anonymous ? 'anonymous' : actor.id,
+        actorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : actor.nickname,
+        actorJerseyNumber: c.anonymous ? undefined : actor.jerseyNumber,
+        actorAvatarBg: c.anonymous ? undefined : actor.avatarBg,
+        anonymous: c.anonymous || undefined,
+        playerId: target.id,
+        playerNickname: target.nickname,
+        commentId: c.id,
+        content: c.content,
+        read: false,
+        createdAt: c.createdAt,
+      });
+    }
+    for (const rep of c.replies) {
+      const repActor = usersByIdSeed.get(rep.authorId);
+      const repRecipientId = rep.replyToUserId || c.authorId;
+      if (repActor && target && repRecipientId && repRecipientId !== repActor.id) {
+        pushSeedNotif({
+          id: `seed_n_rep_${rep.id}`,
+          recipientId: repRecipientId,
+          kind: 'reply',
+          actorId: rep.anonymous ? 'anonymous' : repActor.id,
+          actorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : repActor.nickname,
+          actorJerseyNumber: rep.anonymous ? undefined : repActor.jerseyNumber,
+          actorAvatarBg: rep.anonymous ? undefined : repActor.avatarBg,
+          anonymous: rep.anonymous || undefined,
+          playerId: target.id,
+          playerNickname: target.nickname,
+          commentId: c.id,
+          replyId: rep.id,
+          content: rep.content,
+          quoteContent: c.content.slice(0, 60),
+          read: false,
+          createdAt: rep.createdAt,
+        });
+      }
+    }
+  }
+  notifications.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   return {
     currentDate: today,
     jerseySeedVersion: CURRENT_JERSEY_SEED_VERSION,
@@ -1347,6 +1422,7 @@ function createInitialDatabase(): DatabaseSchema {
     comments,
     rooms,
     roomHistory,
+    notifications,
   };
 }
 
@@ -1639,13 +1715,17 @@ export class ParkHupuStore {
     if (!Array.isArray(this.db.roomHistory)) {
       this.db.roomHistory = [];
     }
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
 
     const todayKey = getShanghaiDateKey(now);
-    // 每周一 0 点仅清空评分、评论、回复与点赞，不清空约球房间与约球记录
+    // 每周一 0 点仅清空评分、评论、回复、点赞与相关周提醒，不清空约球房间与约球记录
     if (shouldResetWeeklyData(this.db.currentDate, now)) {
       this.db.currentDate = todayKey;
       this.db.ratings = [];
       this.db.comments = [];
+      this.db.notifications = [];
       changed = true;
     } else if (this.db.currentDate !== todayKey) {
       this.db.currentDate = todayKey;
@@ -2054,6 +2134,42 @@ export class ParkHupuStore {
       };
     };
 
+    const myNotifications: UserNotification[] = latestCurrentUser
+      ? (this.db.notifications ?? [])
+          .filter((n) => n.recipientId === latestCurrentUser.id)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 60)
+          .map((n) => {
+            const latestTarget = usersById.get(n.playerId);
+            if (n.anonymous || n.actorId === 'anonymous') {
+              return {
+                ...n,
+                actorId: 'anonymous',
+                actorNickname: ANONYMOUS_DISPLAY_NAME,
+                actorJerseyNumber: undefined,
+                actorAvatarBg: undefined,
+                anonymous: true,
+                playerNickname: latestTarget?.nickname ?? n.playerNickname,
+              };
+            }
+            const latestActor = usersById.get(n.actorId);
+            return {
+              ...n,
+              actorNickname: latestActor?.nickname ?? n.actorNickname,
+              actorJerseyNumber: latestActor
+                ? formatJerseyNumber(latestActor.jerseyNumber)
+                : n.actorJerseyNumber,
+              actorAvatarBg: latestActor?.avatarBg ?? n.actorAvatarBg,
+              playerNickname: latestTarget?.nickname ?? n.playerNickname,
+            };
+          })
+      : [];
+    const unreadNotificationCount = latestCurrentUser
+      ? (this.db.notifications ?? []).filter(
+          (n) => n.recipientId === latestCurrentUser.id && !n.read,
+        ).length
+      : 0;
+
     return {
       currentDate: todayKey,
       msUntilReset: getMsUntilShanghaiMondayMidnight(now),
@@ -2071,8 +2187,82 @@ export class ParkHupuStore {
             a.endedAt ?? a.scheduledAt ?? a.createdAt,
           ),
         ),
+      notifications: myNotifications,
+      unreadNotificationCount,
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
     };
+  }
+
+  private pushNotification(input: Omit<UserNotification, 'id' | 'read'>): void {
+    if (!input.recipientId || (!input.anonymous && input.recipientId === input.actorId)) {
+      return;
+    }
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
+    const sanitized: UserNotification = {
+      ...input,
+      id: `ntf_${crypto.randomUUID().slice(0, 10)}`,
+      actorId: input.anonymous ? 'anonymous' : input.actorId,
+      actorNickname: input.anonymous ? ANONYMOUS_DISPLAY_NAME : input.actorNickname,
+      actorJerseyNumber: input.anonymous ? undefined : input.actorJerseyNumber,
+      actorAvatarBg: input.anonymous ? undefined : input.actorAvatarBg,
+      anonymous: input.anonymous ? true : undefined,
+      read: false,
+    };
+    this.db.notifications.unshift(sanitized);
+
+    // Cap per recipient (100) and total (800) to avoid unbounded disk growth
+    const perRecipientCount = new Map<string, number>();
+    const pruned: UserNotification[] = [];
+    for (const item of this.db.notifications) {
+      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
+      if (cnt < 100) {
+        perRecipientCount.set(item.recipientId, cnt + 1);
+        pruned.push(item);
+      }
+      if (pruned.length >= 800) break;
+    }
+    this.db.notifications = pruned;
+  }
+
+  public markNotificationsRead(
+    actor: PublicPlayer,
+    options: { notificationId?: string; all?: boolean },
+  ): { ok: true; markedCount: number } | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness();
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
+    let markedCount = 0;
+    if (options.all) {
+      for (const n of this.db.notifications) {
+        if (n.recipientId === actor.id && !n.read) {
+          n.read = true;
+          markedCount += 1;
+        }
+      }
+      if (markedCount > 0) this.saveToDisk();
+      return { ok: true, markedCount };
+    }
+
+    const cleanId = String(options.notificationId ?? '').trim();
+    if (!cleanId) {
+      return { ok: false, status: 400, error: '请指定要标记的消息' };
+    }
+    const target = this.db.notifications.find((n) => n.id === cleanId);
+    if (!target) {
+      return { ok: false, status: 404, error: '消息不存在' };
+    }
+    if (target.recipientId !== actor.id) {
+      return { ok: false, status: 403, error: '无权操作他人的消息提醒' };
+    }
+    if (!target.read) {
+      target.read = true;
+      markedCount = 1;
+      this.saveToDisk();
+    }
+    return { ok: true, markedCount };
   }
 
   public getUserPublicById(userId: string): PublicPlayer | null {
@@ -2136,8 +2326,43 @@ export class ParkHupuStore {
       }
     }
 
+    // Notify target player about today's rating (update existing unread rating notification from same author today to avoid duplicates)
+    if (author.id !== target.id) {
+      const storedAuthor = this.db.users.find((u) => u.id === author.id);
+      if (!Array.isArray(this.db.notifications)) {
+        this.db.notifications = [];
+      }
+      const existingUnreadRatingNotif = this.db.notifications.find(
+        (n) =>
+          n.recipientId === target.id &&
+          n.kind === 'rating' &&
+          n.actorId === author.id &&
+          !n.read &&
+          getShanghaiDateKey(new Date(n.createdAt)) === todayKey,
+      );
+      if (existingUnreadRatingNotif) {
+        existingUnreadRatingNotif.stars = stars;
+        existingUnreadRatingNotif.createdAt = nowIso;
+      } else {
+        this.pushNotification({
+          recipientId: target.id,
+          kind: 'rating',
+          actorId: author.id,
+          actorNickname: storedAuthor?.nickname ?? author.nickname,
+          actorJerseyNumber: storedAuthor
+            ? formatJerseyNumber(storedAuthor.jerseyNumber)
+            : formatJerseyNumber(author.jerseyNumber),
+          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+          playerId: target.id,
+          playerNickname: target.nickname,
+          stars,
+          createdAt: nowIso,
+        });
+      }
+    }
+
     if (trimmedComment.length > 0) {
-      this.db.comments.unshift({
+      const createdComment: CommentRecord = {
         id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
         playerId,
         authorId: author.id,
@@ -2148,7 +2373,28 @@ export class ParkHupuStore {
         likedBy: [],
         replies: [],
         createdAt: nowIso,
-      });
+      };
+      this.db.comments.unshift(createdComment);
+
+      if (author.id !== target.id) {
+        const storedAuthor = this.db.users.find((u) => u.id === author.id);
+        this.pushNotification({
+          recipientId: target.id,
+          kind: 'comment',
+          actorId: author.id,
+          actorNickname: storedAuthor?.nickname ?? author.nickname,
+          actorJerseyNumber: storedAuthor
+            ? formatJerseyNumber(storedAuthor.jerseyNumber)
+            : formatJerseyNumber(author.jerseyNumber),
+          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+          anonymous: Boolean(anonymous),
+          playerId: target.id,
+          playerNickname: target.nickname,
+          commentId: createdComment.id,
+          content: trimmedComment,
+          createdAt: nowIso,
+        });
+      }
     }
 
     this.saveToDisk();
@@ -2191,6 +2437,27 @@ export class ParkHupuStore {
     };
 
     this.db.comments.unshift(comment);
+
+    if (author.id !== target.id) {
+      const storedAuthor = this.db.users.find((u) => u.id === author.id);
+      this.pushNotification({
+        recipientId: target.id,
+        kind: 'comment',
+        actorId: author.id,
+        actorNickname: storedAuthor?.nickname ?? author.nickname,
+        actorJerseyNumber: storedAuthor
+          ? formatJerseyNumber(storedAuthor.jerseyNumber)
+          : formatJerseyNumber(author.jerseyNumber),
+        actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+        anonymous: Boolean(anonymous),
+        playerId: target.id,
+        playerNickname: target.nickname,
+        commentId: comment.id,
+        content,
+        createdAt: comment.createdAt,
+      });
+    }
+
     this.saveToDisk();
     return { ok: true, comment };
   }
@@ -2252,6 +2519,46 @@ export class ParkHupuStore {
     };
 
     comment.replies.push(reply);
+
+    const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
+    const storedAuthor = this.db.users.find((u) => u.id === author.id);
+    const directRecipientId =
+      reply.replyToUserId && reply.replyToUserId !== 'anonymous'
+        ? reply.replyToUserId
+        : comment.authorId;
+    const notifiedIds = new Set<string>();
+
+    const notifyReplyRecipient = (recipientId: string, quoteText: string) => {
+      if (!recipientId || recipientId === 'anonymous' || recipientId === author.id) return;
+      if (notifiedIds.has(recipientId)) return;
+      const recipientExists = this.db.users.some((u) => u.id === recipientId);
+      if (!recipientExists) return;
+      notifiedIds.add(recipientId);
+      this.pushNotification({
+        recipientId,
+        kind: 'reply',
+        actorId: author.id,
+        actorNickname: storedAuthor?.nickname ?? author.nickname,
+        actorJerseyNumber: storedAuthor
+          ? formatJerseyNumber(storedAuthor.jerseyNumber)
+          : formatJerseyNumber(author.jerseyNumber),
+        actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+        anonymous: Boolean(anonymous),
+        playerId: comment.playerId,
+        playerNickname: targetPlayer?.nickname ?? '球手',
+        commentId: comment.id,
+        replyId: reply.id,
+        content,
+        quoteContent: quoteText.slice(0, 60),
+        createdAt: reply.createdAt,
+      });
+    };
+
+    notifyReplyRecipient(directRecipientId, comment.content);
+    if (comment.playerId !== directRecipientId) {
+      notifyReplyRecipient(comment.playerId, comment.content);
+    }
+
     this.saveToDisk();
     return { ok: true, reply };
   }
@@ -2298,6 +2605,9 @@ export class ParkHupuStore {
       return { ok: false, status: 404, error: '评论不存在或已被删除' };
     }
     this.db.comments.splice(idx, 1);
+    if (Array.isArray(this.db.notifications)) {
+      this.db.notifications = this.db.notifications.filter((n) => n.commentId !== cleanId);
+    }
     this.saveToDisk();
     return { ok: true, deletedCommentId: cleanId };
   }
@@ -2319,6 +2629,9 @@ export class ParkHupuStore {
       const idx = comment.replies.findIndex((r) => r.id === cleanId);
       if (idx >= 0) {
         comment.replies.splice(idx, 1);
+        if (Array.isArray(this.db.notifications)) {
+          this.db.notifications = this.db.notifications.filter((n) => n.replyId !== cleanId);
+        }
         this.saveToDisk();
         return { ok: true, deletedReplyId: cleanId };
       }

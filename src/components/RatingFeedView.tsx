@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Search, X } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { starsToHupuScore } from '../shared/scoring';
 import type { PlayerSummary } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -11,6 +11,8 @@ interface RatingFeedViewProps {
   players: PlayerSummary[];
   currentDate: string;
   countdownText: string;
+  query: string;
+  onClearQuery: () => void;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
 }
@@ -19,10 +21,11 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   players,
   currentDate,
   countdownText,
+  query,
+  onClearQuery,
   onSelectPlayer,
   onViewActivity,
 }) => {
-  const [query, setQuery] = useState('');
   const [bannerFailed, setBannerFailed] = useState(false);
 
   const totalRatingsToday = useMemo(
@@ -34,8 +37,10 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
     [players],
   );
 
+  const trimmedQuery = query.trim();
+
   const filteredPlayers = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = trimmedQuery.toLowerCase();
     const list = q
       ? players.filter(
           (p) =>
@@ -50,74 +55,57 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
       if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
       return a.account.localeCompare(b.account);
     });
-  }, [players, query]);
+  }, [players, trimmedQuery]);
 
   return (
     <div className="pb-4">
-      {/* NBA Finals Arena Hero Strip */}
-      <section className="relative h-40 bg-[#141518] overflow-hidden">
-        {!bannerFailed && (
-          <img
-            src={COURT_BANNER_URL}
-            alt="NBA总决赛氛围篮球场馆"
-            referrerPolicy="no-referrer"
-            onError={() => setBannerFailed(true)}
-            className="w-full h-full object-cover object-center opacity-90"
+      {/* Compact NBA Finals Arena Hero Strip (hidden during active search so results appear immediately) */}
+      {!trimmedQuery ? (
+        <section className="relative h-[92px] bg-[#141518] overflow-hidden mb-2.5">
+          {!bannerFailed && (
+            <img
+              src={COURT_BANNER_URL}
+              alt="NBA总决赛氛围篮球场馆"
+              referrerPolicy="no-referrer"
+              onError={() => setBannerFailed(true)}
+              className="w-full h-full object-cover object-center opacity-85"
+            />
+          )}
+          <div
+            className="absolute inset-0 bg-gradient-to-b from-[#111317]/75 via-[#111317]/40 to-[#111317]/92"
+            aria-hidden="true"
           />
-        )}
-        <div
-          className="absolute inset-0 bg-gradient-to-b from-[#111317]/80 via-[#111317]/35 to-[#111317]/95"
-          aria-hidden="true"
-        />
-        <div className="absolute inset-0 px-4 py-3.5 flex flex-col justify-between text-white">
-          <div className="flex items-center justify-between text-[11px] text-white/85">
-            <span className="tabular-nums font-medium">{currentDate} 园区总决赛级评分</span>
-            <span className="tabular-nums">周一0点清零 {countdownText}</span>
-          </div>
+          <div className="absolute inset-0 px-4 py-2.5 flex flex-col justify-between text-white">
+            <div className="flex items-center justify-between text-[11px] text-white/85">
+              <span className="tabular-nums font-medium">{currentDate} 赛后打分</span>
+              <span className="tabular-nums">周一0点清零 {countdownText}</span>
+            </div>
 
-          <div className="flex items-end justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight leading-tight">
+            <div className="flex items-baseline justify-between gap-2">
+              <h1 className="text-[17px] font-bold tracking-tight leading-tight">
                 今日球手赛后打分
               </h1>
-              <p className="text-xs text-white/85 mt-1 tabular-nums">
-                {players.length} 位注册球手 · {totalRatingsToday} 次打分 · {totalCommentsToday} 条互动
+              <p className="text-[11px] text-white/85 tabular-nums whitespace-nowrap shrink-0">
+                {players.length}人 · {totalRatingsToday}评 · {totalCommentsToday}互动
               </p>
             </div>
           </div>
+        </section>
+      ) : (
+        <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-xs text-[#6B7280]">
+          <span className="tabular-nums">
+            搜索「<strong className="text-[#141518]">{trimmedQuery}</strong>」共找到{' '}
+            {filteredPlayers.length} 位球手
+          </span>
+          <button
+            type="button"
+            onClick={onClearQuery}
+            className="text-[#C60100] font-semibold hover:underline"
+          >
+            清空
+          </button>
         </div>
-      </section>
-
-      {/* Search Bar */}
-      <div className="px-3 pt-3 pb-2">
-        <div className="relative flex items-center">
-          <Search
-            className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 pointer-events-none"
-            aria-hidden="true"
-          />
-          <label htmlFor="player-search" className="sr-only">
-            搜索球员昵称或账号
-          </label>
-          <input
-            id="player-search"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索球手昵称或球号（如 科比 / 09）"
-            className="w-full h-11 pl-10 pr-10 rounded-xl bg-white border border-[#E6E8EC] text-sm text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#C60100]"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="清空搜索"
-              className="absolute right-1 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#9CA3AF] hover:text-[#141518]"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Hupu-Style Player List */}
       <section aria-label="园区球员打分列表" className="px-3 space-y-2">

@@ -418,6 +418,28 @@ export interface AiLogsResponse {
   logs: AiUsageLogRecord[];
 }
 
+export type NotificationKind = 'rating' | 'comment' | 'reply';
+
+export interface UserNotification {
+  id: string;
+  recipientId: string;
+  kind: NotificationKind;
+  actorId: string;
+  actorNickname: string;
+  actorJerseyNumber?: string;
+  actorAvatarBg?: string;
+  anonymous?: boolean;
+  playerId: string;
+  playerNickname: string;
+  stars?: number;
+  commentId?: string;
+  replyId?: string;
+  content?: string;
+  quoteContent?: string;
+  read: boolean;
+  createdAt: string;
+}
+
 export interface BootstrapResponse {
   currentDate: string;
   msUntilReset: number;
@@ -427,6 +449,8 @@ export interface BootstrapResponse {
   commentsByPlayer: Record<string, CommentRecord[]>;
   rooms: MatchRoom[];
   roomHistory: MatchRoom[];
+  notifications?: UserNotification[];
+  unreadNotificationCount?: number;
   aiStatus: AiPublicStatus;
 }
 

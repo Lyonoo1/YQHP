@@ -494,6 +494,19 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
+  router.post('/api/notifications/read', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { notificationId, all } = req.body ?? {};
+    const result = store.markNotificationsRead(req.user!, {
+      notificationId: typeof notificationId === 'string' ? notificationId : undefined,
+      all: Boolean(all),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(store.getBootstrap(req.user!));
+  });
+
   router.delete(
     '/api/comments/:commentId',
     requireAuth,

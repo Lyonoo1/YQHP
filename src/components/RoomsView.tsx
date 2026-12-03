@@ -56,7 +56,7 @@ import type {
   RoomSlotMember,
   RoomTeamSlot,
 } from '../shared/types';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 import { DiningRoomCard } from './DiningRoomCard';
 import { RoomInviteModal } from './RoomInviteModal';
@@ -69,6 +69,8 @@ interface RoomsViewProps {
   currentUser: PublicPlayer | null;
   focusRoomRequest?: { roomId: string; seq: number } | null;
   onFocusRoomHandled?: () => void;
+  openRecordsSeq?: number;
+  openCreateSeq?: number;
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
@@ -108,6 +110,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   currentUser,
   focusRoomRequest,
   onFocusRoomHandled,
+  openRecordsSeq = 0,
+  openCreateSeq = 0,
   onRequireAuth,
   onDataUpdate,
   onToast,
@@ -361,7 +365,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     return list;
   }, [rooms, currentUser, now]);
 
-  const openCreateModal = () => {
+  const openCreateModal = useCallback(() => {
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -372,7 +376,23 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
     setScheduledAtInput(getDefaultScheduleInput());
     setCreateOpen(true);
-  };
+  }, [currentUser, courtType, onRequireAuth]);
+
+  const lastHandledRecordsSeqRef = useRef(openRecordsSeq);
+  useEffect(() => {
+    if (openRecordsSeq > lastHandledRecordsSeqRef.current) {
+      lastHandledRecordsSeqRef.current = openRecordsSeq;
+      setHistoryOpen(true);
+    }
+  }, [openRecordsSeq]);
+
+  const lastHandledCreateSeqRef = useRef(openCreateSeq);
+  useEffect(() => {
+    if (openCreateSeq > lastHandledCreateSeqRef.current) {
+      lastHandledCreateSeqRef.current = openCreateSeq;
+      openCreateModal();
+    }
+  }, [openCreateSeq, openCreateModal]);
 
   const handleCourtTypeSwitch = (nextType: RoomCourtType) => {
     setCourtType(nextType);
@@ -831,30 +851,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   };
 
   return (
-    <div className="px-3 pt-3 pb-6 space-y-3">
-      {/* Top Action Header */}
-      <section className="flex items-center justify-between gap-3">
-        <h1 className="sr-only">园区自定义约球房</h1>
-        <button
-          type="button"
-          data-testid="rooms-records-btn"
-          onClick={() => setHistoryOpen(true)}
-          aria-label="查看记录"
-          className="inline-flex items-center gap-1.5 min-h-[36px] pl-3 pr-2 rounded-xl bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] active:scale-[0.98] text-xs font-semibold text-[#B91C1C] transition-all tabular-nums shrink-0"
-        >
-          <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>记录</span>
-          <ChevronRight className="w-3.5 h-3.5 text-[#B91C1C]/60 -ml-0.5 shrink-0" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="min-h-[36px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 whitespace-nowrap transition-transform"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>创建房间</span>
-        </button>
-      </section>
+    <div className="px-3 pt-2.5 pb-6 space-y-3">
+      <h1 className="sr-only">园区自定义约球房</h1>
 
       {/* Incoming Invitations For Current User */}
           {myIncomingInvites.length > 0 && (
@@ -1752,18 +1750,24 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           {diningMembers.map((member, idx) => {
                             const isHost = member.userId === room.creatorId;
                             const isDeleted = member.userId === 'deleted';
-                            if (isDeleted) {
+                            const isSystemAdmin = Boolean(member.isSystemAdmin);
+                            const avatarNode = isSystemAdmin ? (
+                              <SuperAdminAvatar size="sm" />
+                            ) : (
+                              <PlayerAvatar
+                                nickname={member.nickname}
+                                jerseyNumber={member.jerseyNumber}
+                                avatarBg={member.avatarBg}
+                                size="sm"
+                              />
+                            );
+                            if (isDeleted || isSystemAdmin) {
                               return (
                                 <div
                                   key={`hist-dining-${member.userId}-${idx}`}
                                   className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] flex items-center gap-2"
                                 >
-                                  <PlayerAvatar
-                                    nickname={member.nickname}
-                                    jerseyNumber={member.jerseyNumber}
-                                    avatarBg={member.avatarBg}
-                                    size="sm"
-                                  />
+                                  {avatarNode}
                                   <div className="min-w-0 flex-1 flex items-center gap-1">
                                     <span className="text-xs font-semibold text-[#141518] truncate">
                                       {member.nickname}
@@ -1786,12 +1790,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 aria-label={`查看 ${member.nickname} 的个人活动记录`}
                                 className="w-full min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#EDE6D8] hover:border-[#D97706]/50 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
                               >
-                                <PlayerAvatar
-                                  nickname={member.nickname}
-                                  jerseyNumber={member.jerseyNumber}
-                                  avatarBg={member.avatarBg}
-                                  size="sm"
-                                />
+                                {avatarNode}
                                 <div className="min-w-0 flex-1 flex items-center gap-1">
                                   <span className="text-xs font-semibold text-[#141518] truncate">
                                     {member.nickname}

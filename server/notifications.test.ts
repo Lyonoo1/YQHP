@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ANONYMOUS_DISPLAY_NAME } from '../src/shared/scoring';
+import { ParkHupuStore } from './store';
+
+function createTempStore(): { store: ParkHupuStore; cleanup: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-notif-test-'));
+  const store = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+  return {
+    store,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('Notifications fire on rating, comment, and reply without notifying self', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const u1 = store.register({ nickname: '小王', account: 'NT01', password: 'password123' });
+    const u2 = store.register({ nickname: '老李', account: 'NT02', password: 'password123' });
+    const u3 = store.register({ nickname: '大张', account: 'NT03', password: 'password123' });
+    assert.equal(u1.ok && u2.ok && u3.ok, true);
+    if (!u1.ok || !u2.ok || !u3.ok) return;
+
+    // Self rating & self comment should not create notifications for self
+    const selfRate = store.ratePlayer(u1.user, u1.user.id, 5, '自己夸自己');
+    assert.equal(selfRate.ok, true);
+    let u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 0);
+    assert.equal(u1Boot.notifications?.length ?? 0, 0);
+
+    // u2 rates u1 with a comment -> creates both rating & comment notification for u1
+    const rateRes = store.ratePlayer(u2.user, u1.user.id, 4, '今天突破很稳');
+    assert.equal(rateRes.ok, true);
+    u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 2);
+    const kinds = new Set((u1Boot.notifications ?? []).map((n) => n.kind));
+    assert.deepEqual(kinds, new Set(['rating', 'comment']));
+
+    // Re-rating same day updates unread rating notification instead of duplicating
+    const rerated = store.ratePlayer(u2.user, u1.user.id, 5);
+    assert.equal(rerated.ok, true);
+    u1Boot = store.getBootstrap(u1.user);
+    const ratingNotifs = (u1Boot.notifications ?? []).filter((n) => n.kind === 'rating');
+    assert.equal(ratingNotifs.length, 1);
+    assert.equal(ratingNotifs[0].stars, 5);
+
+    // Find the commentId on u1's page
+    const commentId = u1Boot.commentsByPlayer[u1.user.id]?.find(
+      (c) => c.content === '今天突破很稳',
+    )?.id;
+    assert.ok(commentId);
+
+    // u3 replies to u2's comment on u1's card -> notifies both u2 (comment author) and u1 (card owner)
+    const replyRes = store.addReply(u3.user, commentId, '确实稳，防守也在线', u2.user.id, u2.user.nickname);
+    assert.equal(replyRes.ok, true);
+
+    const u2Boot = store.getBootstrap(u2.user);
+    assert.equal(u2Boot.unreadNotificationCount, 1);
+    assert.equal(u2Boot.notifications?.[0]?.kind, 'reply');
+    assert.equal(u2Boot.notifications?.[0]?.actorNickname, '大张');
+    assert.equal(u2Boot.notifications?.[0]?.content, '确实稳，防守也在线');
+
+    u1Boot = store.getBootstrap(u1.user);
+    assert.equal(
+      (u1Boot.notifications ?? []).some(
+        (n) => n.kind === 'reply' && n.content === '确实稳，防守也在线',
+      ),
+      true,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Anonymous comments and replies redact actor identity in notifications', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const u1 = store.register({ nickname: '目标球员', account: 'AN01', password: 'password123' });
+    const u2 = store.register({ nickname: '神秘人', account: 'AN02', password: 'password123' });
+    assert.equal(u1.ok && u2.ok, true);
+    if (!u1.ok || !u2.ok) return;
+
+    const addRes = store.addComment(u2.user, u1.user.id, '匿名夸一句防守真硬', true);
+    assert.equal(addRes.ok, true);
+
+    const u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.notifications?.length, 1);
+    const notif = u1Boot.notifications![0];
+    assert.equal(notif.anonymous, true);
+    assert.equal(notif.actorId, 'anonymous');
+    assert.equal(notif.actorNickname, ANONYMOUS_DISPLAY_NAME);
+    assert.equal(notif.actorJerseyNumber, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test('markNotificationsRead enforces strict recipient ownership and deleteComment prunes alerts', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const u1 = store.register({ nickname: '接收者', account: 'OW01', password: 'password123' });
+    const u2 = store.register({ nickname: '评论者', account: 'OW02', password: 'password123' });
+    assert.equal(u1.ok && u2.ok, true);
+    if (!u1.ok || !u2.ok) return;
+
+    const cRes = store.addComment(u2.user, u1.user.id, '这条评论会被删除', false);
+    assert.equal(cRes.ok, true);
+    const rRes = store.ratePlayer(u2.user, u1.user.id, 5);
+    assert.equal(rRes.ok, true);
+
+    let u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 2);
+    const commentNotif = u1Boot.notifications!.find((n) => n.kind === 'comment')!;
+    const ratingNotif = u1Boot.notifications!.find((n) => n.kind === 'rating')!;
+    assert.ok(commentNotif && ratingNotif);
+
+    // u2 cannot mark u1's notification read
+    const crossRead = store.markNotificationsRead(u2.user, { notificationId: ratingNotif.id });
+    assert.equal(crossRead.ok, false);
+    if (!crossRead.ok) {
+      assert.equal(crossRead.status, 403);
+    }
+
+    // u1 marks single notification read
+    const okRead = store.markNotificationsRead(u1.user, { notificationId: ratingNotif.id });
+    assert.equal(okRead.ok, true);
+    u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 1);
+
+    // Deleting the comment (as super_admin) prunes the comment notification
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+    const delRes = store.deleteComment(superLogin.user, commentNotif.commentId!);
+    assert.equal(delRes.ok, true);
+    u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 0);
+    assert.equal(
+      (u1Boot.notifications ?? []).some((n) => n.id === commentNotif.id),
+      false,
+    );
+  } finally {
+    cleanup();
+  }
+});
