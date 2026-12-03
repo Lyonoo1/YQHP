@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Bell,
   CheckCheck,
@@ -81,6 +82,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   const [replyText, setReplyText] = useState('');
   const [replyAnonymous, setReplyAnonymous] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
+  const quickReplyInputRef = useRef<HTMLInputElement | null>(null);
 
   const counts = useMemo(() => {
     let interactionUnread = 0;
@@ -138,9 +140,13 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
       setReplyAnonymous(false);
       return;
     }
-    setReplyingId(item.id);
-    setReplyText('');
-    setReplyAnonymous(false);
+    flushSync(() => {
+      setReplyingId(item.id);
+      setReplyText('');
+      setReplyAnonymous(false);
+    });
+    // Focus synchronously inside the click gesture so iOS Safari / WeChat opens the soft keyboard.
+    quickReplyInputRef.current?.focus();
   };
 
   const handleSubmitQuickReply = async (e: React.FormEvent, item: UserNotification) => {
@@ -437,6 +443,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                       >
                         <div className="flex items-center gap-2">
                           <input
+                            ref={quickReplyInputRef}
                             type="text"
                             data-testid="notification-quick-reply-input"
                             value={replyText}

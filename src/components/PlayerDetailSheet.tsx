@@ -302,9 +302,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       replyToUserId: toUserId,
       replyToNickname: toNickname,
     });
-    window.setTimeout(() => {
-      inputRef.current?.focus();
-    }, 30);
+    // Must focus synchronously within the click gesture call stack so iOS Safari / WeChat opens the soft keyboard.
+    const input = inputRef.current;
+    if (input) {
+      input.focus();
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch {
+        // Ignore non-selectable input edge cases
+      }
+    }
   };
 
   const toggleThreadExpanded = (commentId: string) => {
