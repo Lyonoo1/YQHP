@@ -13,7 +13,6 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { ROOM_MODE_CONFIGS } from '../shared/scoring';
 import type {
   AdminUserAccount,
@@ -109,8 +108,6 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const commitRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
-
-  useOverlayBackGuard(Boolean(userId), onClose);
 
   const loadActivity = useCallback(
     async (targetId: string) => {

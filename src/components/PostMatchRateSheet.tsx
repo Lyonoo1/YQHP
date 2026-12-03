@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
-import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { getRoomTeams, isRosterUser, starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -43,8 +42,6 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 }) => {
   const [submittingPlayerId, setSubmittingPlayerId] = useState<string | null>(null);
   const [optimisticStarsByPlayer, setOptimisticStarsByPlayer] = useState<Record<string, number>>({});
-
-  useOverlayBackGuard(Boolean(room), onClose);
 
   const playersById = useMemo(
     () => new Map(players.filter(isRosterUser).map((p) => [p.id, p])),

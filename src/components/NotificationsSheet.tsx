@@ -11,7 +11,6 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -82,8 +81,6 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   const [replyText, setReplyText] = useState('');
   const [replyAnonymous, setReplyAnonymous] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
-
-  useOverlayBackGuard(open && Boolean(currentUser), onClose);
 
   const counts = useMemo(() => {
     let interactionUnread = 0;

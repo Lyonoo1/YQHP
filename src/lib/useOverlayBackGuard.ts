@@ -8,27 +8,92 @@ interface OverlayStackEntry {
 }
 
 const overlayStack: OverlayStackEntry[] = [];
+let sentinelPushed = false;
+let pendingSentinelPopTimer: number | null = null;
+let backFallbackTimer: number | null = null;
 let ignoringPopCount = 0;
 let seq = 0;
 let listenerBound = false;
 
+function cancelPendingSentinelPop(): void {
+  if (pendingSentinelPopTimer !== null) {
+    window.clearTimeout(pendingSentinelPopTimer);
+    pendingSentinelPopTimer = null;
+  }
+}
+
+function clearBackFallbackTimer(): void {
+  if (backFallbackTimer !== null) {
+    window.clearTimeout(backFallbackTimer);
+    backFallbackTimer = null;
+  }
+}
+
+function pushSentinel(): void {
+  if (sentinelPushed || typeof window === 'undefined' || !window.history?.pushState) return;
+  // Wait for any in-flight history.back() to settle before pushing a new sentinel so the
+  // browser history pointer never drifts forward and leaks entries.
+  if (ignoringPopCount > 0) return;
+  try {
+    window.history.pushState({ yqhpOverlay: 'sentinel' }, '');
+    sentinelPushed = true;
+  } catch {
+    // Ignore restricted history environments
+  }
+}
+
+function scheduleSentinelPop(): void {
+  if (overlayStack.length > 0 || !sentinelPushed || pendingSentinelPopTimer !== null) return;
+  pendingSentinelPopTimer = window.setTimeout(() => {
+    pendingSentinelPopTimer = null;
+    if (overlayStack.length > 0 || !sentinelPushed) return;
+    sentinelPushed = false;
+    ignoringPopCount += 1;
+    clearBackFallbackTimer();
+    backFallbackTimer = window.setTimeout(() => {
+      backFallbackTimer = null;
+      ignoringPopCount = 0;
+      if (overlayStack.length > 0 && !sentinelPushed) {
+        pushSentinel();
+      }
+    }, 300);
+    try {
+      window.history.back();
+    } catch {
+      ignoringPopCount = Math.max(0, ignoringPopCount - 1);
+      clearBackFallbackTimer();
+    }
+  }, 0);
+}
+
 function handleGlobalPopState(): void {
   if (ignoringPopCount > 0) {
     ignoringPopCount -= 1;
-    return;
-  }
-  const top = overlayStack[overlayStack.length - 1];
-  if (!top) return;
-  if (!top.canClose()) {
-    // Overlay is busy (e.g. submitting): swallow the back action by restoring the consumed history entry.
-    try {
-      window.history.pushState({ yqhpOverlay: top.id }, '');
-    } catch {
-      // Ignore restricted history environments
+    if (ignoringPopCount === 0) {
+      clearBackFallbackTimer();
+      if (overlayStack.length > 0 && !sentinelPushed) {
+        pushSentinel();
+      }
     }
     return;
   }
+
+  // The browser just consumed our sentinel history entry.
+  sentinelPushed = false;
+  cancelPendingSentinelPop();
+
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top) return;
+  if (!top.canClose()) {
+    // Overlay is busy (e.g. submitting): swallow the back action by restoring the sentinel entry.
+    pushSentinel();
+    return;
+  }
   overlayStack.pop();
+  if (overlayStack.length > 0) {
+    // Keep a single sentinel active for remaining nested overlays.
+    pushSentinel();
+  }
   top.close();
 }
 
@@ -40,8 +105,8 @@ function ensurePopStateListener(): void {
 
 // --- Edge-swipe: replace iOS native "page slides away" back animation with a finger-following dismiss ---
 // Two modes, chosen by the topmost dialog's panel:
-//  - sheet   ([data-sheet-panel])  : bottom sheet follows the finger downward, backdrop fades.
-//  - page    ([data-overlay-page]) : full-screen page follows the finger to the right (WeChat style) and fades out.
+//  - sheet   ([data-sheet-panel])  : bottom sheet follows the finger downward, backdrop fades to 90%.
+//  - page    ([data-overlay-page]) : full-screen page follows the finger to the right (WeChat style) at >=90% opacity.
 const EDGE_ZONE_PX = 24;
 const ENGAGE_DX = 6;
 const DRAG_RATIO = 2.2; // sheet mode: px of downward travel per px of rightward finger travel
@@ -50,6 +115,13 @@ const PAGE_DISMISS_RATIO = 0.3; // page mode threshold, fraction of page width
 const DISMISS_VELOCITY = 0.5; // px/ms
 const CLOSE_ANIM_MS = 200;
 const SPRING_BACK_MS = 220;
+const MIN_SWIPE_OPACITY = 0.9;
+
+function computeSwipeOpacity(offset: number, extent: number): string {
+  const safeExtent = extent > 0 ? extent : 1;
+  const ratio = Math.min(1, Math.max(0, offset / safeExtent));
+  return String(Number((1 - ratio * (1 - MIN_SWIPE_OPACITY)).toFixed(3)));
+}
 
 interface EdgeTracking {
   x: number;
@@ -74,7 +146,7 @@ let edgeClosing = false;
 
 function closeTopOverlayByGesture(): void {
   const top = overlayStack[overlayStack.length - 1];
-  // Not marked closedByPop → effect cleanup will pop the pushed history entry silently.
+  // Effect cleanup will pop the single sentinel entry once the stack becomes empty.
   top?.closeByGesture();
 }
 
@@ -149,11 +221,11 @@ function onEdgeTouchMove(e: TouchEvent): void {
   if (s.horizontal) {
     const offset = Math.min(s.dx, s.extent);
     s.panel.style.transform = `translate3d(${offset}px, 0, 0)`;
-    if (s.backdrop) s.backdrop.style.opacity = String(Math.max(0, 1 - offset / s.extent));
+    if (s.backdrop) s.backdrop.style.opacity = computeSwipeOpacity(offset, s.extent);
   } else {
     const offset = Math.min(s.dx * DRAG_RATIO, s.extent);
     s.panel.style.transform = `translate3d(0, ${offset}px, 0)`;
-    if (s.backdrop) s.backdrop.style.opacity = String(Math.max(0, 1 - offset / s.extent));
+    if (s.backdrop) s.backdrop.style.opacity = computeSwipeOpacity(offset, s.extent);
   }
 }
 
@@ -208,7 +280,7 @@ function onEdgeTouchEnd(e: TouchEvent): void {
   }
   if (s.backdrop) {
     s.backdrop.style.transition = `opacity ${CLOSE_ANIM_MS}ms ease-out`;
-    s.backdrop.style.opacity = '0';
+    s.backdrop.style.opacity = String(MIN_SWIPE_OPACITY);
   }
   // Overlays without an animatable panel → close right away.
   window.setTimeout(
@@ -232,7 +304,9 @@ function ensureEdgeListeners(): void {
 /**
  * Intercepts mobile/WeChat back swipe or hardware back button while an overlay
  * (drawer/sheet/modal) is open so the top-most overlay closes instead of exiting
- * the web app. Supports nested overlays via a global LIFO stack.
+ * the web app. Supports nested overlays via a global LIFO stack backed by a
+ * single sentinel history entry (preventing WebKit from coalescing rapid
+ * history.back() calls and leaking stale history entries).
  */
 export function useOverlayBackGuard(
   isOpen: boolean,
@@ -251,14 +325,13 @@ export function useOverlayBackGuard(
 
     ensurePopStateListener();
     ensureEdgeListeners();
+    cancelPendingSentinelPop();
 
     const id = `ov_${++seq}_${Date.now().toString(36)}`;
-    let closedByPop = false;
 
     const entry: OverlayStackEntry = {
       id,
       close: () => {
-        closedByPop = true;
         onCloseRef.current();
       },
       closeByGesture: () => {
@@ -268,24 +341,15 @@ export function useOverlayBackGuard(
     };
 
     overlayStack.push(entry);
-    try {
-      window.history.pushState({ yqhpOverlay: id }, '');
-    } catch {
-      // Ignore restricted history environments
-    }
+    pushSentinel();
 
     return () => {
       const idx = overlayStack.findIndex((item) => item.id === id);
       if (idx !== -1) {
         overlayStack.splice(idx, 1);
       }
-      if (!closedByPop) {
-        ignoringPopCount += 1;
-        try {
-          window.history.back();
-        } catch {
-          ignoringPopCount = Math.max(0, ignoringPopCount - 1);
-        }
+      if (overlayStack.length === 0 && sentinelPushed) {
+        scheduleSentinelPop();
       }
     };
   }, [isOpen]);

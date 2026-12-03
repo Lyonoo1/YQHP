@@ -56,5 +56,5 @@ export function computeBackdropOpacity(offsetY: number, sheetHeight: number): nu
   if (!Number.isFinite(offsetY) || offsetY <= 0) return 1;
   const safeHeight = Number.isFinite(sheetHeight) && sheetHeight > 0 ? sheetHeight : 420;
   const ratio = Math.min(1, offsetY / Math.max(safeHeight, 320));
-  return Number(Math.max(0.25, 1 - ratio * 0.65).toFixed(3));
+  return Number(Math.max(0.9, 1 - ratio * 0.1).toFixed(3));
 }

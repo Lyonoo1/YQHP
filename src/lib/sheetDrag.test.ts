@@ -52,6 +52,6 @@ test('shouldDismissSheet dismisses by distance threshold or fast downward flick'
 test('computeBackdropOpacity fades smoothly as sheet is pulled down', () => {
   assert.equal(computeBackdropOpacity(0, 500), 1);
   const mid = computeBackdropOpacity(250, 500);
-  assert.ok(mid < 1 && mid > 0.35);
-  assert.equal(computeBackdropOpacity(1000, 500), 0.35);
+  assert.ok(mid < 1 && mid > 0.9);
+  assert.equal(computeBackdropOpacity(1000, 500), 0.9);
 });

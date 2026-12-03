@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
-import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   BENCH_DEFAULT_PER_TEAM,
   BENCH_MAX_PER_TEAM,
@@ -201,14 +200,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const allowCreateDining = canCreateDiningRoom(currentUser);
   const allowDeleteHistory = canDeleteRoomHistory(currentUser);
-
-  useOverlayBackGuard(
-    historyOpen,
-    useCallback(() => {
-      setHistoryOpen(false);
-      setConfirmDeleteHistoryId(null);
-    }, []),
-  );
 
   const postMatchRateRoom = useMemo(() => {
     if (!postMatchRateRoomId) return null;
