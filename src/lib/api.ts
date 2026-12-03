@@ -151,7 +151,9 @@ export const api = {
   },
 
   getArchive(weekKey: string): Promise<WeeklyArchive> {
-    return request<WeeklyArchive>(`/api/archives/${encodeURIComponent(weekKey)}`);
+    return request<WeeklyArchive>(`/api/archives/${encodeURIComponent(weekKey)}`, {
+      cache: 'no-cache',
+    });
   },
 
   logout(): Promise<{ ok: boolean }> {

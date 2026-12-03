@@ -1278,3 +1278,57 @@ test('5v5 score recording enforces mode, role permissions, status, range validat
   }
 });
 
+test('5v5 room supports custom per-team bench limit and red/blue bench joining and invites', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '替补房主', account: 'BN01', password: 'password123' });
+    const p2Reg = store.register({ nickname: '红替球手', account: 'BN02', password: 'password123' });
+    const p3Reg = store.register({ nickname: '蓝替球手', account: 'BN03', password: 'password123' });
+    assert.equal(hostReg.ok && p2Reg.ok && p3Reg.ok, true);
+    if (!hostReg.ok || !p2Reg.ok || !p3Reg.ok) return;
+
+    const scheduledAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    // Create 5v5 with 5 bench per team (benchLimit = 10)
+    const created = store.createRoom(hostReg.user, {
+      mode: 'full_5v5',
+      title: '自定义替补全场局',
+      courtNote: '东区全场',
+      benchLimit: 10,
+      scheduledAt,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    assert.equal(created.room.benchLimit, 10);
+    const roomId = created.room.id;
+
+    // Join red bench and blue bench
+    const joinRed = store.joinRoom(p2Reg.user, roomId, 'bench_red');
+    assert.equal(joinRed.ok, true);
+    if (!joinRed.ok) return;
+    assert.equal(joinRed.room.bench.find((m) => m.userId === p2Reg.user.id)?.benchTeam, 'red');
+
+    // Invite p3 to blue bench and accept
+    const invBlue = store.inviteToRoom(hostReg.user, roomId, p3Reg.user.id, 'bench_blue');
+    assert.equal(invBlue.ok, true);
+    if (!invBlue.ok) return;
+    const accepted = store.respondToRoomInvite(p3Reg.user, roomId, invBlue.inviteId, 'accept');
+    assert.equal(accepted.ok, true);
+    if (!accepted.ok) return;
+    assert.equal(accepted.room.bench.find((m) => m.userId === p3Reg.user.id)?.benchTeam, 'blue');
+
+    // Update custom bench limit to 16 (8 per team)
+    const updated = store.updateRoom(hostReg.user, roomId, { benchLimit: 16 });
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+    assert.equal(updated.room.benchLimit, 16);
+
+    // Setting benchLimit to 0 fails while bench members exist
+    const shrinkFail = store.updateRoom(hostReg.user, roomId, { benchLimit: 0 });
+    assert.equal(shrinkFail.ok, false);
+  } finally {
+    cleanup();
+  }
+});
+
+

@@ -145,6 +145,10 @@ describe('aiPrompts Guess-You-Want suggestion engine', () => {
     assert.equal(batch0.length, 4);
     assert.equal(batch1.length, 4);
     assert.ok(
+      batch0.some((s) => s.label.includes('生成本周周报')),
+      'should include weekly report suggestion on the first page',
+    );
+    assert.ok(
       batch0.some((s) => s.label.includes('蜘蛛侠')),
       'should personalize opening suggestion with current player nickname',
     );

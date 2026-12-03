@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Star, X } from 'lucide-react';
+import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { isRosterUser, starsToHupuScore } from '../shared/scoring';
@@ -130,15 +130,6 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
             {room.title} · 今日已评 {ratedCount}/{members.length} 人
           </p>
         </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭本场打分抽屉"
-          className="w-8 h-8 rounded-lg bg-white border border-[#E6E8EC] flex items-center justify-center text-[#6B7280] hover:text-[#141518] shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
       </div>
 
       {/* Member List */}

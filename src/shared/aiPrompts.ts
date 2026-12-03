@@ -337,11 +337,12 @@ export function buildOpeningSuggestionPool(
 
   // Core batch 1 (first 4 items preserved for instant familiarity & test stability)
   pool.push({
-    id: 'open_heat_table',
-    category: '园区战况',
-    tag: '榜单分析',
-    label: '用表格盘点本周热度前 5 球手与 MVP 预测',
-    prompt: '请结合本周园区最新评分榜和热度榜数据，用表格盘点前 5 名热门球手的均分、评分次数和球风亮点，并预测本周 MVP。',
+    id: 'open_weekly_report',
+    category: '园区周报',
+    tag: '本周周报',
+    label: '生成本周周报：盘点园区热度榜、高分榜与神评精选',
+    prompt:
+      '请结合本周园区实时评分、热度榜、高分榜、呼吸权榜、精选神评与约球房战况，用清晰的板块加表格生成一份有梗、接地气的「园区虎扑本周周报」，包含本周 MVP 预测、进步/话题球手以及趣味颁奖词。',
     source: 'local',
   });
 
@@ -397,14 +398,25 @@ export function buildOpeningSuggestionPool(
   }
 
   // Live park roster & room dynamics
-  pool.push({
-    id: 'open_draft_5v5',
-    category: '战术与约球',
-    tag: '均衡分队',
-    label: '按活跃球手排一套 5v5 红蓝均衡分队表',
-    prompt: '根据当前园区活跃球手的本周评分，用表格设计一套实力均衡的 5v5 红蓝队分队方案，并给出关键对位看点。',
-    source: 'local',
-  });
+  pool.push(
+    {
+      id: 'open_heat_table',
+      category: '园区战况',
+      tag: '榜单分析',
+      label: '用表格盘点本周热度前 5 球手与 MVP 预测',
+      prompt:
+        '请结合本周园区最新评分榜和热度榜数据，用表格盘点前 5 名热门球手的均分、评分次数和球风亮点，并预测本周 MVP。',
+      source: 'local',
+    },
+    {
+      id: 'open_draft_5v5',
+      category: '战术与约球',
+      tag: '均衡分队',
+      label: '按活跃球手排一套 5v5 红蓝均衡分队表',
+      prompt: '根据当前园区活跃球手的本周评分，用表格设计一套实力均衡的 5v5 红蓝队分队方案，并给出关键对位看点。',
+      source: 'local',
+    },
+  );
 
   if (top1) {
     pool.push({

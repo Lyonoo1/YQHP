@@ -1,7 +1,7 @@
 export type RoomKind = 'basketball' | 'dining';
 export type RoomCourtType = 'half' | 'full' | 'dining';
 export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5' | 'dining';
-export type RoomTeamSlot = 'red' | 'blue' | 'bench' | 'dining';
+export type RoomTeamSlot = 'red' | 'blue' | 'bench' | 'bench_red' | 'bench_blue' | 'dining';
 export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
@@ -193,6 +193,7 @@ export interface RoomSlotMember {
   jerseyNumber: string;
   avatarBg?: string;
   isSystemAdmin?: boolean;
+  benchTeam?: 'red' | 'blue';
   joinedAt: string;
 }
 

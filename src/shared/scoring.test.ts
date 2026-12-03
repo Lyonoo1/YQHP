@@ -1383,6 +1383,136 @@ test('sortActiveRoomsBySchedule orders upcoming rooms by soonest scheduledAt fir
   );
 });
 
+test('5v5 bench supports custom per-team limit (0-10), red/blue bench selection, switching, and invite links', async () => {
+  const {
+    addRoomInvite,
+    buildRoomInviteLink,
+    createEmptyRoomSlots,
+    getAvailableSlotsForTeam,
+    getBenchMembersBySide,
+    getMemberRoomTeam,
+    isValidBenchLimit,
+    joinRoomSlot,
+    parseRoomInviteSearch,
+    updateRoomModeAndBench,
+  } = await import('./scoring');
+
+  // Validation: 0..20 even numbers are valid; odd or out-of-range invalid
+  assert.equal(isValidBenchLimit(0), true);
+  assert.equal(isValidBenchLimit(10), true);
+  assert.equal(isValidBenchLimit(20), true);
+  assert.equal(isValidBenchLimit(3), false);
+  assert.equal(isValidBenchLimit(22), false);
+  assert.equal(isValidBenchLimit(-2), false);
+
+  const slots = createEmptyRoomSlots('full_5v5');
+  let room: MatchRoom = {
+    id: 'room_5v5_custom_bench',
+    title: '5v5红蓝替补测试',
+    courtNote: '东区1号场',
+    courtType: 'full',
+    mode: 'full_5v5',
+    teamSize: 5,
+    benchLimit: 2, // 1 per team
+    status: 'recruiting',
+    creatorId: 'u_host',
+    creatorNickname: '房主',
+    redTeam: slots.redTeam,
+    blueTeam: slots.blueTeam,
+    bench: [],
+    invites: [],
+    createdAt: '2026-12-03T01:00:00.000Z',
+    scheduledAt: '2026-12-03T10:00:00.000Z',
+  };
+
+  const makeMember = (id: string, nickname: string) => ({
+    userId: id,
+    nickname,
+    jerseyNumber: '01',
+    joinedAt: '2026-12-03T01:05:00.000Z',
+  });
+
+  // Join red bench
+  const jRed1 = joinRoomSlot(room, makeMember('u1', '红替1'), 'bench_red');
+  assert.equal(jRed1.ok, true);
+  if (!jRed1.ok) return;
+  room = jRed1.room;
+  assert.equal(getMemberRoomTeam(room, 'u1'), 'bench_red');
+  assert.equal(getAvailableSlotsForTeam(room, 'bench_red'), 0);
+  assert.equal(getAvailableSlotsForTeam(room, 'bench_blue'), 1);
+
+  // Red bench is now full (1/1), second red bench join rejected
+  const jRed2 = joinRoomSlot(room, makeMember('u2', '红替2'), 'bench_red');
+  assert.equal(jRed2.ok, false);
+
+  // u1 switches from red bench to blue bench cleanly
+  const switchToBlue = joinRoomSlot(room, makeMember('u1', '红替1'), 'bench_blue');
+  assert.equal(switchToBlue.ok, true);
+  if (!switchToBlue.ok) return;
+  room = switchToBlue.room;
+  assert.equal(getMemberRoomTeam(room, 'u1'), 'bench_blue');
+  assert.equal(getBenchMembersBySide(room).red.length, 0);
+  assert.equal(getBenchMembersBySide(room).blue.length, 1);
+
+  // Legacy 'bench' join auto-assigns to side with capacity (red)
+  const jLegacy = joinRoomSlot(room, makeMember('u2', '兼容替补'), 'bench');
+  assert.equal(jLegacy.ok, true);
+  if (!jLegacy.ok) return;
+  room = jLegacy.room;
+  assert.equal(getMemberRoomTeam(room, 'u2'), 'bench_red');
+
+  // Expand custom bench limit to 10 per team (20 total)
+  const expanded = updateRoomModeAndBench(room, { benchLimit: 20 }, new Date('2026-12-03T02:00:00.000Z'));
+  assert.equal(expanded.ok, true);
+  if (!expanded.ok) return;
+  room = expanded.room;
+  assert.equal(room.benchLimit, 20);
+  assert.equal(getAvailableSlotsForTeam(room, 'bench_red'), 9);
+  assert.equal(getAvailableSlotsForTeam(room, 'bench_blue'), 9);
+
+  // Add second red bench member -> shrinking to 1 per team (2 total) should be blocked by red bench count
+  const jRedExtra = joinRoomSlot(room, makeMember('u3', '红替2'), 'bench_red');
+  assert.equal(jRedExtra.ok, true);
+  if (!jRedExtra.ok) return;
+  room = jRedExtra.room;
+
+  const shrinkBlocked = updateRoomModeAndBench(room, { benchLimit: 2 }, new Date('2026-12-03T02:00:00.000Z'));
+  assert.equal(shrinkBlocked.ok, false);
+
+  // Inviting to bench_red / bench_blue & link parsing
+  const invBlue = addRoomInvite(room, {
+    id: 'inv_b_blue',
+    inviterId: 'u_host',
+    inviterNickname: '房主',
+    inviteeId: 'u4',
+    inviteeNickname: '蓝替受邀',
+    inviteeJerseyNumber: '04',
+    targetTeam: 'bench_blue',
+    createdAt: '2026-12-03T02:00:00.000Z',
+  });
+  assert.equal(invBlue.ok, true);
+
+  const linkRed = buildRoomInviteLink('https://example.com/yqhp/', {
+    roomId: room.id,
+    team: 'bench_red',
+  });
+  const parsedRed = parseRoomInviteSearch(new URL(linkRed).search);
+  assert.deepEqual(parsedRed, {
+    roomId: room.id,
+    team: 'bench_red',
+    inviteId: undefined,
+    inviteeAccount: undefined,
+  });
+
+  const linkBlue = buildRoomInviteLink('https://example.com/yqhp/', {
+    roomId: room.id,
+    team: 'bench_blue',
+  });
+  const parsedBlue = parseRoomInviteSearch(new URL(linkBlue).search);
+  assert.equal(parsedBlue?.team, 'bench_blue');
+});
+
+
 
 
 

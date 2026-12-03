@@ -11,6 +11,7 @@ import {
 import { aiStore } from './aiStore';
 import {
   ANONYMOUS_DISPLAY_NAME,
+  BENCH_DEFAULT_PER_TEAM,
   DEFAULT_INITIAL_PASSWORD,
   DEFAULT_PLAYER_SEEDS,
   DELETED_PLAYER_DISPLAY_NAME,
@@ -42,6 +43,7 @@ import {
   isRoomStarted,
   isRosterUser,
   isSuperAdminRole,
+  isValidBenchLimit,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
@@ -3183,11 +3185,11 @@ export class ParkHupuStore {
       return { ok: true, room };
     }
 
-    const allowedBench = [0, 2, 4, 6];
+    const parsedBench = Number(input.benchLimit);
     const requestedBench = cfg.allowBench
-      ? allowedBench.includes(Number(input.benchLimit))
-        ? Number(input.benchLimit)
-        : 4
+      ? isValidBenchLimit(parsedBench)
+        ? parsedBench
+        : BENCH_DEFAULT_PER_TEAM * 2
       : 0;
 
     const slots = createEmptyRoomSlots(input.mode);
@@ -3254,7 +3256,7 @@ export class ParkHupuStore {
     if (isRoomStarted(this.db.rooms[idx])) {
       return { ok: false, error: '房间已开打，暂不支持加入或换位', status: 400 };
     }
-    if (!['red', 'blue', 'bench'].includes(team)) {
+    if (!['red', 'blue', 'bench', 'bench_red', 'bench_blue'].includes(team)) {
       return { ok: false, error: '无效的报名位置', status: 400 };
     }
 
@@ -3945,7 +3947,7 @@ export class ParkHupuStore {
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持发送邀请', status: 400 };
     }
-    if (!['red', 'blue', 'bench'].includes(team)) {
+    if (!['red', 'blue', 'bench', 'bench_red', 'bench_blue'].includes(team)) {
       return { ok: false, error: '无效的目标队伍', status: 400 };
     }
 
@@ -4782,7 +4784,8 @@ export class ParkHupuStore {
       const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
-      const inBench = room.bench.some((b) => b.userId === targetUserId);
+      const benchMember = room.bench.find((b) => b.userId === targetUserId);
+      const inBench = Boolean(benchMember);
       const isHost = room.creatorId === targetUserId;
       if (inDining || inRed || inBlue || inBench || isHost) {
         const roleLabel = isDiningRoom(room)
@@ -4794,7 +4797,11 @@ export class ParkHupuStore {
             : inBlue
               ? '蓝队'
               : inBench
-                ? '替补席'
+                ? benchMember?.benchTeam === 'red'
+                  ? '红队替补'
+                  : benchMember?.benchTeam === 'blue'
+                    ? '蓝队替补'
+                    : '替补席'
                 : '房主';
         joinedRooms.push({
           roomId: room.id,
@@ -4942,7 +4949,8 @@ export class ParkHupuStore {
       const inDining = getDiningMembers(room).some((m) => m.userId === targetUserId);
       const inRed = room.redTeam.some((s) => s?.userId === targetUserId);
       const inBlue = room.blueTeam.some((s) => s?.userId === targetUserId);
-      const inBench = room.bench.some((b) => b.userId === targetUserId);
+      const benchMember = room.bench.find((b) => b.userId === targetUserId);
+      const inBench = Boolean(benchMember);
       const isHost = room.creatorId === targetUserId;
       if (inDining || inRed || inBlue || inBench || isHost) {
         const roleLabel = isDiningRoom(room)
@@ -4954,7 +4962,11 @@ export class ParkHupuStore {
             : inBlue
               ? '蓝队'
               : inBench
-                ? '替补席'
+                ? benchMember?.benchTeam === 'red'
+                  ? '红队替补'
+                  : benchMember?.benchTeam === 'blue'
+                    ? '蓝队替补'
+                    : '替补席'
                 : '房主';
         joinedRooms.push({
           roomId: room.id,

@@ -23,6 +23,10 @@ import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
+  BENCH_DEFAULT_PER_TEAM,
+  BENCH_MAX_PER_TEAM,
+  BENCH_MIN_PER_TEAM,
+  BENCH_PER_TEAM_PRESETS,
   buildDiningInviteLink,
   buildRoomInviteLink,
   canCreateDiningRoom,
@@ -37,11 +41,14 @@ import {
   formatDiningInviteShareText,
   formatRoomInviteShareText,
   formatRoomScheduleLabel,
+  getBenchMembersBySide,
   getDefaultRoomScheduledAt,
   getDiningCapacity,
   getDiningMembers,
+  getPerTeamBenchLimit,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
+  isBenchTeamSlot,
   isDiningRoom,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
@@ -85,13 +92,14 @@ interface RoomsViewProps {
 }
 
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
-const BENCH_OPTIONS = [0, 2, 4, 6];
 const DINING_COST_OPTIONS: DiningCostMode[] = ['aa', 'host_treat', 'tbd'];
 const HISTORY_PAGE_SIZE = 10;
 const TEAM_LABEL_MAP: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  bench_red: '红队替补',
+  bench_blue: '蓝队替补',
   dining: '约饭席位',
 };
 
@@ -1027,9 +1035,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               {invite.inviterNickname} 邀请你加入「{room.title}」
                               <span
                                 className={
-                                  invite.targetTeam === 'red'
+                                  invite.targetTeam === 'red' || invite.targetTeam === 'bench_red'
                                     ? 'text-[#B91C1C] ml-1'
-                                    : invite.targetTeam === 'blue'
+                                    : invite.targetTeam === 'blue' ||
+                                        invite.targetTeam === 'bench_blue'
                                       ? 'text-[#1D4ED8] ml-1'
                                       : 'text-[#374151] ml-1'
                                 }
@@ -1488,101 +1497,193 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Full-Court 5v5 Bench Section */}
-                      {room.benchLimit > 0 && (
-                        <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]">
-                          <div className="flex items-center justify-between mb-2 px-0.5">
-                            <span className="text-xs font-semibold text-[#4B5563]">
-                              替补席 ({room.bench.length}/{room.benchLimit})
-                            </span>
-                            {!isStarted && room.bench.length < room.benchLimit && (
-                              <div className="flex items-center gap-1.5">
+                      {/* Full-Court 5v5 Bench Section (Red / Blue Columns) */}
+                      {room.benchLimit > 0 && (() => {
+                        const perTeamLimit = getPerTeamBenchLimit(room);
+                        const {
+                          red: redBench,
+                          blue: blueBench,
+                          unassigned: unassignedBench,
+                        } = getBenchMembersBySide(room);
+                        const totalHasSpace = room.bench.length < room.benchLimit;
+                        const canJoinRedBench =
+                          !isStarted && totalHasSpace && redBench.length < perTeamLimit;
+                        const canJoinBlueBench =
+                          !isStarted && totalHasSpace && blueBench.length < perTeamLimit;
+
+                        const renderBenchMemberCard = (
+                          sub: RoomSlotMember,
+                          side: 'red' | 'blue' | 'unassigned',
+                        ) => {
+                          const isSubHost = sub.userId === room.creatorId;
+                          const canKickSub = canKickRoomMember(
+                            currentUser,
+                            room,
+                            sub.userId,
+                            now,
+                          );
+                          const borderClass =
+                            side === 'red'
+                              ? 'border-[#FECACA]'
+                              : side === 'blue'
+                                ? 'border-[#BFDBFE]'
+                                : 'border-[#E6E8EC]';
+                          const kickLabel =
+                            side === 'red'
+                              ? '红队替补'
+                              : side === 'blue'
+                                ? '蓝队替补'
+                                : '替补席';
+                          return (
+                            <div
+                              key={sub.userId}
+                              className={`${
+                                canKickSub ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                              } py-1.5 rounded-xl bg-white border ${borderClass} flex items-center`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onViewActivity(sub.userId)}
+                                aria-label={`查看 ${sub.nickname} 的个人活动记录`}
+                                className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                              >
+                                <PlayerAvatar
+                                  nickname={sub.nickname}
+                                  jerseyNumber={sub.jerseyNumber}
+                                  avatarBg={sub.avatarBg}
+                                  size="sm"
+                                />
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <span className="block text-xs font-medium text-[#141518] truncate">
+                                  {sub.nickname}
+                                </span>
+                                {isSubHost && (
+                                  <span className="mt-0.5 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
+                                    <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    房主
+                                  </span>
+                                )}
+                              </div>
+                              {canKickSub && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => openInviteModal(room.id, 'bench')}
-                                  aria-label={`邀请球手加入 ${room.title} 替补席`}
-                                  className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
+                                  onClick={() => openKickConfirm(room, sub, kickLabel)}
+                                  aria-label={`移出 ${sub.nickname}`}
+                                  title={`将 ${sub.nickname} 移出房间`}
+                                  className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
                                 >
-                                  邀替补
+                                  <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleJoinSlot(room.id, 'bench')}
-                                  aria-label={`报名 ${room.title} 替补席`}
-                                  className="min-h-[36px] px-2.5 rounded-lg bg-white border border-[#DCE0E6] text-xs font-medium text-[#374151] hover:border-[#141518]"
-                                >
-                                  + 报名替补
-                                </button>
+                              )}
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <div className="mt-3 pt-2.5 border-t border-[#E6E8EC] space-y-2">
+                            <div className="grid grid-cols-2 gap-2.5">
+                              {/* Red Bench Column */}
+                              <div className="space-y-1.5 min-w-0">
+                                <div className="flex items-center justify-between px-0.5 gap-1">
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-[#C60100] shrink-0" />
+                                    <span className="text-[11px] font-semibold text-[#B91C1C] truncate">
+                                      红队替补 ({redBench.length}/{perTeamLimit})
+                                    </span>
+                                  </div>
+                                  {canJoinRedBench && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => openInviteModal(room.id, 'bench_red')}
+                                      aria-label={`邀请球手加入 ${room.title} 红队替补`}
+                                      className="px-1.5 py-0.5 rounded-md bg-white border border-[#FECACA] text-[10px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2] shrink-0"
+                                    >
+                                      邀替补
+                                    </button>
+                                  )}
+                                </div>
+                                {redBench.map((sub) => renderBenchMemberCard(sub, 'red'))}
+                                {canJoinRedBench ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleJoinSlot(room.id, 'bench_red')}
+                                    aria-label={`加入 ${room.title} 红队替补`}
+                                    className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/45 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
+                                  >
+                                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                                    <span>红队替补</span>
+                                  </button>
+                                ) : (
+                                  redBench.length === 0 && (
+                                    <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
+                                      暂无红队替补
+                                    </p>
+                                  )
+                                )}
+                              </div>
+
+                              {/* Blue Bench Column */}
+                              <div className="space-y-1.5 min-w-0">
+                                <div className="flex items-center justify-between px-0.5 gap-1">
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
+                                    <span className="text-[11px] font-semibold text-[#1D4ED8] truncate">
+                                      蓝队替补 ({blueBench.length}/{perTeamLimit})
+                                    </span>
+                                  </div>
+                                  {canJoinBlueBench && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => openInviteModal(room.id, 'bench_blue')}
+                                      aria-label={`邀请球手加入 ${room.title} 蓝队替补`}
+                                      className="px-1.5 py-0.5 rounded-md bg-white border border-[#BFDBFE] text-[10px] font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] shrink-0"
+                                    >
+                                      邀替补
+                                    </button>
+                                  )}
+                                </div>
+                                {blueBench.map((sub) => renderBenchMemberCard(sub, 'blue'))}
+                                {canJoinBlueBench ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleJoinSlot(room.id, 'bench_blue')}
+                                    aria-label={`加入 ${room.title} 蓝队替补`}
+                                    className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
+                                  >
+                                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                                    <span>蓝队替补</span>
+                                  </button>
+                                ) : (
+                                  blueBench.length === 0 && (
+                                    <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
+                                      暂无蓝队替补
+                                    </p>
+                                  )
+                                )}
+                              </div>
+                            </div>
+
+                            {unassignedBench.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="block text-[10px] font-medium text-[#6B7280] px-0.5">
+                                  未分队替补 ({unassignedBench.length})
+                                </span>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {unassignedBench.map((sub) =>
+                                    renderBenchMemberCard(sub, 'unassigned'),
+                                  )}
+                                </div>
                               </div>
                             )}
                           </div>
-
-                          {room.bench.length === 0 ? (
-                            <p className="text-xs text-[#9CA3AF] px-0.5">
-                              {isStarted ? '暂无替补队员' : '暂无替补队员，可点击右侧报名替补席'}
-                            </p>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {room.bench.map((sub) => {
-                                const isSubHost = sub.userId === room.creatorId;
-                                const canKickSub = canKickRoomMember(
-                                  currentUser,
-                                  room,
-                                  sub.userId,
-                                  now,
-                                );
-                                return (
-                                  <div
-                                    key={sub.userId}
-                                    className={`${
-                                      canKickSub ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                                    } py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => onViewActivity(sub.userId)}
-                                      aria-label={`查看 ${sub.nickname} 的个人活动记录`}
-                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-                                    >
-                                      <PlayerAvatar
-                                        nickname={sub.nickname}
-                                        jerseyNumber={sub.jerseyNumber}
-                                        avatarBg={sub.avatarBg}
-                                        size="sm"
-                                      />
-                                    </button>
-                                    <div className="min-w-0 flex-1">
-                                      <span className="block text-xs font-medium text-[#141518] truncate">
-                                        {sub.nickname}
-                                      </span>
-                                      {isSubHost && (
-                                        <span className="mt-0.5 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
-                                          <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                          房主
-                                        </span>
-                                      )}
-                                    </div>
-                                    {canKickSub && (
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => openKickConfirm(room, sub, '替补席')}
-                                        aria-label={`移出 ${sub.nickname}`}
-                                        title={`将 ${sub.nickname} 移出房间`}
-                                        className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
-                                      >
-                                        <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
-                                      </button>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {/* Pending Invites Strip inside Room (only before tip-off) */}
                       {!isStarted && (room.invites?.length ?? 0) > 0 && (
@@ -1607,9 +1708,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     <span className="text-[#9CA3AF] mx-1">受邀加入</span>
                                     <span
                                       className={
-                                        inv.targetTeam === 'red'
+                                        inv.targetTeam === 'red' || inv.targetTeam === 'bench_red'
                                           ? 'font-semibold text-[#B91C1C]'
-                                          : inv.targetTeam === 'blue'
+                                          : inv.targetTeam === 'blue' ||
+                                              inv.targetTeam === 'bench_blue'
                                             ? 'font-semibold text-[#1D4ED8]'
                                             : 'font-semibold text-[#374151]'
                                       }
@@ -1722,16 +1824,22 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() =>
-                              openInviteModal(
-                                room.id,
+                            onClick={() => {
+                              const { red: redBench, blue: blueBench } =
+                                getBenchMembersBySide(room);
+                              const perTeamLimit = getPerTeamBenchLimit(room);
+                              const defaultTeam: RoomTeamSlot =
                                 redCount < room.teamSize
                                   ? 'red'
                                   : blueCount < room.teamSize
                                     ? 'blue'
-                                    : 'bench',
-                              )
-                            }
+                                    : redBench.length < perTeamLimit
+                                      ? 'bench_red'
+                                      : blueBench.length < perTeamLimit
+                                        ? 'bench_blue'
+                                        : 'bench_red';
+                              openInviteModal(room.id, defaultTeam);
+                            }}
                             aria-label={`邀请球手进入 ${room.title}`}
                             className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 text-[#C60100] hover:bg-[#FEF2F2] font-medium flex items-center gap-1"
                           >
@@ -2188,11 +2296,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             {room.bench.map((sub, idx) => {
                               const isSubHost = sub.userId === room.creatorId;
                               const isDeleted = sub.userId === 'deleted';
+                              const benchBorder =
+                                sub.benchTeam === 'red'
+                                  ? 'border-[#FECACA]'
+                                  : sub.benchTeam === 'blue'
+                                    ? 'border-[#BFDBFE]'
+                                    : 'border-[#E6E8EC]';
+                              const benchBadge =
+                                sub.benchTeam === 'red' ? (
+                                  <span className="px-1 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] text-[9px] font-bold leading-none shrink-0">
+                                    红替
+                                  </span>
+                                ) : sub.benchTeam === 'blue' ? (
+                                  <span className="px-1 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[9px] font-bold leading-none shrink-0">
+                                    蓝替
+                                  </span>
+                                ) : null;
                               if (isDeleted) {
                                 return (
                                   <div
                                     key={`hist-bench-${sub.userId}-${idx}`}
-                                    className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center gap-2"
+                                    className={`px-2.5 py-1.5 rounded-xl bg-white border ${benchBorder} flex items-center gap-2`}
                                   >
                                     <PlayerAvatar
                                       nickname={sub.nickname}
@@ -2204,6 +2328,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       <span className="text-xs font-medium text-[#141518] truncate">
                                         {sub.nickname}
                                       </span>
+                                      {benchBadge}
                                       {isSubHost && (
                                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2220,7 +2345,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   type="button"
                                   onClick={() => onViewActivity(sub.userId)}
                                   aria-label={`查看 ${sub.nickname} 的个人活动记录`}
-                                  className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] hover:border-[#C60100]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left"
+                                  className={`w-full px-2.5 py-1.5 rounded-xl bg-white border ${benchBorder} hover:border-[#C60100]/45 active:scale-[0.99] transition-all flex items-center gap-2 text-left`}
                                 >
                                   <PlayerAvatar
                                     nickname={sub.nickname}
@@ -2232,6 +2357,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     <span className="text-xs font-medium text-[#141518] truncate">
                                       {sub.nickname}
                                     </span>
+                                    {benchBadge}
                                     {isSubHost && (
                                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                         <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2519,29 +2645,71 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   ))}
                 </div>
               </div>
-            ) : (
-              <div>
-                <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                  全场 5v5 替补席人数
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {BENCH_OPTIONS.map((num) => (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => setBenchLimit(num)}
-                      className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors ${
-                        benchLimit === num
-                          ? 'border-[#141518] bg-[#141518] text-white'
-                          : 'border-[#DCE0E6] bg-white text-[#374151]'
-                      }`}
-                    >
-                      {num === 0 ? '无替补' : `${num}替补`}
-                    </button>
-                  ))}
+            ) : (() => {
+              const benchPerTeam = Math.floor(benchLimit / 2);
+              return (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-semibold text-[#4B5563]">
+                      全场 5v5 每队替补人数
+                    </span>
+                    <span className="text-xs font-bold text-[#141518] tabular-nums">
+                      {benchPerTeam === 0
+                        ? '不设替补'
+                        : `红/蓝各 ${benchPerTeam} 人（共 ${benchLimit} 人）`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 mb-2">
+                    {BENCH_PER_TEAM_PRESETS.map((perTeam) => (
+                      <button
+                        key={perTeam}
+                        type="button"
+                        onClick={() => setBenchLimit(perTeam * 2)}
+                        className={`min-h-[40px] rounded-xl border text-xs font-semibold tabular-nums transition-colors ${
+                          benchPerTeam === perTeam
+                            ? 'border-[#141518] bg-[#141518] text-white'
+                            : 'border-[#DCE0E6] bg-white text-[#374151]'
+                        }`}
+                      >
+                        {perTeam === 0 ? '无替补' : `各${perTeam}替补`}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] px-3 py-1.5">
+                    <span className="text-xs text-[#6B7280]">
+                      自定义微调（每队 {BENCH_MIN_PER_TEAM}-{BENCH_MAX_PER_TEAM} 人）
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={benchPerTeam <= BENCH_MIN_PER_TEAM}
+                        onClick={() =>
+                          setBenchLimit(Math.max(BENCH_MIN_PER_TEAM, benchPerTeam - 1) * 2)
+                        }
+                        aria-label="减少每队替补人数"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        -
+                      </button>
+                      <span className="w-8 text-center text-sm font-bold text-[#141518] tabular-nums">
+                        {benchPerTeam}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={benchPerTeam >= BENCH_MAX_PER_TEAM}
+                        onClick={() =>
+                          setBenchLimit(Math.min(BENCH_MAX_PER_TEAM, benchPerTeam + 1) * 2)
+                        }
+                        aria-label="增加每队替补人数"
+                        className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div>
               <label
@@ -2656,7 +2824,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
               <form
                 onSubmit={handleUpdateRoom}
-                className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+                className="space-y-4 flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-contain sheet-scroll-layer pr-0.5 pb-1"
               >
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
@@ -2807,11 +2975,20 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   ? `红队已有 ${redCount} 人，不可缩至更小赛制`
                   : `蓝队已有 ${blueCount} 人，不可缩至更小赛制`
               : null;
-        const pendingBenchInvites = (liveEditingRoom.invites ?? []).filter(
-          (inv) => inv.targetTeam === 'bench',
+        const pendingBenchInvites = (liveEditingRoom.invites ?? []).filter((inv) =>
+          isBenchTeamSlot(inv.targetTeam),
         ).length;
         const willClearBenchInvites =
           pendingBenchInvites > 0 && (!effectiveCfg.allowBench || editBenchLimit === 0);
+        const { red: editRedBench, blue: editBlueBench } =
+          getBenchMembersBySide(liveEditingRoom);
+        const minBenchPerTeam = Math.max(
+          BENCH_MIN_PER_TEAM,
+          editRedBench.length,
+          editBlueBench.length,
+          Math.ceil(liveEditingRoom.bench.length / 2),
+        );
+        const editBenchPerTeam = Math.floor(editBenchLimit / 2);
 
         return (
           <BottomSheetModal
@@ -2830,7 +3007,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
               <form
                 onSubmit={handleUpdateRoom}
-                className="space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain sheet-scroll-layer pr-0.5 pb-1"
+                className="space-y-4 flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden touch-pan-y overscroll-contain sheet-scroll-layer pr-0.5 pb-1"
               >
                 <div>
                   <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
@@ -2866,28 +3043,69 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                 {effectiveCfg.allowBench && (
                   <div>
-                    <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                      全场 5v5 替补席人数上限
-                    </span>
-                    <div className="grid grid-cols-4 gap-2">
-                      {BENCH_OPTIONS.map((num) => {
-                        const tooSmall = num < liveEditingRoom.bench.length;
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold text-[#4B5563]">
+                        全场 5v5 每队替补上限
+                      </span>
+                      <span className="text-xs font-bold text-[#141518] tabular-nums">
+                        {editBenchPerTeam === 0
+                          ? '不设替补'
+                          : `红/蓝各 ${editBenchPerTeam} 人（共 ${editBenchLimit} 人）`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-2 mb-2">
+                      {BENCH_PER_TEAM_PRESETS.map((perTeam) => {
+                        const tooSmall = perTeam < minBenchPerTeam;
                         return (
                           <button
-                            key={num}
+                            key={perTeam}
                             type="button"
                             disabled={tooSmall}
-                            onClick={() => setEditBenchLimit(num)}
-                            className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors disabled:opacity-40 ${
-                              editBenchLimit === num
+                            onClick={() => setEditBenchLimit(perTeam * 2)}
+                            className={`min-h-[40px] rounded-xl border text-xs font-semibold tabular-nums transition-colors disabled:opacity-40 ${
+                              editBenchPerTeam === perTeam
                                 ? 'border-[#141518] bg-[#141518] text-white'
                                 : 'border-[#DCE0E6] bg-white text-[#374151]'
                             }`}
                           >
-                            {num === 0 ? '无替补' : `${num}替补`}
+                            {perTeam === 0 ? '无替补' : `各${perTeam}替补`}
                           </button>
                         );
                       })}
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] px-3 py-1.5">
+                      <span className="text-xs text-[#6B7280]">
+                        自定义微调（每队 {minBenchPerTeam}-{BENCH_MAX_PER_TEAM} 人）
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={editBenchPerTeam <= minBenchPerTeam}
+                          onClick={() =>
+                            setEditBenchLimit(Math.max(minBenchPerTeam, editBenchPerTeam - 1) * 2)
+                          }
+                          aria-label="减少每队替补上限"
+                          className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                        >
+                          -
+                        </button>
+                        <span className="w-8 text-center text-sm font-bold text-[#141518] tabular-nums">
+                          {editBenchPerTeam}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={editBenchPerTeam >= BENCH_MAX_PER_TEAM}
+                          onClick={() =>
+                            setEditBenchLimit(
+                              Math.min(BENCH_MAX_PER_TEAM, editBenchPerTeam + 1) * 2,
+                            )
+                          }
+                          aria-label="增加每队替补上限"
+                          className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

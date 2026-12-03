@@ -9,7 +9,6 @@ import {
   Star,
   Trophy,
   UserRound,
-  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
@@ -221,8 +220,8 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {unreadCount > 0 && (
+        {unreadCount > 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="notifications-mark-all-btn"
@@ -233,16 +232,8 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
               <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
               <span>全部已读</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭消息提醒"
-            className="w-8 h-8 rounded-lg bg-white border border-[#E6E8EC] flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Filter Tabs */}

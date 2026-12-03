@@ -165,37 +165,50 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       {/* Compact Unboxed Meta Caption + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
         <h1 className="sr-only">园区实时热度榜</h1>
-        <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] truncate">
+        <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] min-w-0">
           <Flame className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
-          <span className="truncate">
+          <span className="truncate tabular-nums">
             {isArchiveMode && activeArchive
-              ? `往期榜单 · ${activeArchive.range.start.slice(5)} ~ ${activeArchive.range.end.slice(5)}`
-              : SORT_DESC[sortMode]}
+              ? `往期榜单 · 共 ${activeArchive.ratingCount} 评 · ${activeArchive.raterCount} 人参与`
+              : isArchiveMode
+                ? '往期榜单'
+                : SORT_DESC[sortMode]}
           </span>
         </span>
 
-        {archives.length > 0 ? (
-          <label className="inline-flex items-center gap-1 shrink-0 text-[#4B5563] font-medium">
-            <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
-            <span className="sr-only">选择榜单周期</span>
-            <select
-              aria-label="选择榜单周期"
-              data-testid="leaderboard-week-select"
-              value={selectedWeekKey}
-              onChange={(e) => setSelectedWeekKey(e.target.value)}
-              className="bg-transparent text-[11px] font-semibold text-[#141518] focus:outline-none cursor-pointer tabular-nums"
+        <div className="flex items-center gap-2 shrink-0">
+          {isArchiveMode && activeArchive && (
+            <button
+              type="button"
+              onClick={() => setSelectedWeekKey('current')}
+              className="text-[#C60100] font-semibold shrink-0 hover:underline"
             >
-              <option value="current">本周实时</option>
-              {archives.map((item) => (
-                <option key={item.weekKey} value={item.weekKey}>
-                  {item.range.start.slice(5)} ~ {item.range.end.slice(5)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <span className="tabular-nums shrink-0">{currentDate}</span>
-        )}
+              回本周
+            </button>
+          )}
+          {archives.length > 0 ? (
+            <label className="inline-flex items-center gap-1 shrink-0 text-[#4B5563] font-medium">
+              <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
+              <span className="sr-only">选择榜单周期</span>
+              <select
+                aria-label="选择榜单周期"
+                data-testid="leaderboard-week-select"
+                value={selectedWeekKey}
+                onChange={(e) => setSelectedWeekKey(e.target.value)}
+                className="bg-transparent text-[11px] font-semibold text-[#141518] focus:outline-none cursor-pointer tabular-nums"
+              >
+                <option value="current">本周实时</option>
+                {archives.map((item) => (
+                  <option key={item.weekKey} value={item.weekKey}>
+                    {item.range.start.slice(5)} ~ {item.range.end.slice(5)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="tabular-nums shrink-0">{currentDate}</span>
+          )}
+        </div>
       </div>
 
       {/* Sunday 20:00+ Settlement Countdown */}
@@ -206,22 +219,6 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         >
           <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
           <span>{settlementCountdownText}</span>
-        </div>
-      )}
-
-      {/* Archive Read-Only Notice */}
-      {isArchiveMode && activeArchive && (
-        <div className="px-3 py-2 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2 text-[11px] text-[#4B5563]">
-          <span className="tabular-nums truncate">
-            历史快照 · 共 {activeArchive.ratingCount} 评 · {activeArchive.raterCount} 人参与（只读）
-          </span>
-          <button
-            type="button"
-            onClick={() => setSelectedWeekKey('current')}
-            className="text-[#C60100] font-semibold shrink-0 hover:underline"
-          >
-            回本周
-          </button>
         </div>
       )}
 

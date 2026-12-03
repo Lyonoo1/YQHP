@@ -37,6 +37,8 @@ const TEAM_LABELS: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  bench_red: '红队替补',
+  bench_blue: '蓝队替补',
   dining: '约饭席位',
 };
 
@@ -77,8 +79,13 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     if (room) {
       if (isDiningRoom(room)) {
         setTargetTeam('dining');
+      } else if (
+        (initialTeam === 'bench' || initialTeam === 'bench_red' || initialTeam === 'bench_blue') &&
+        room.benchLimit <= 0
+      ) {
+        setTargetTeam('red');
       } else {
-        setTargetTeam(initialTeam === 'bench' && room.benchLimit <= 0 ? 'red' : initialTeam);
+        setTargetTeam(initialTeam === 'bench' ? 'bench_red' : initialTeam);
       }
       setQuery('');
       setCopiedKey(null);
@@ -131,7 +138,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   const effectiveTeam: RoomTeamSlot = dining ? 'dining' : targetTeam;
   const teamOptions: RoomTeamSlot[] =
-    room.benchLimit > 0 ? ['red', 'blue', 'bench'] : ['red', 'blue'];
+    room.benchLimit > 0 ? ['red', 'blue', 'bench_red', 'bench_blue'] : ['red', 'blue'];
 
   const remainingSlots = getAvailableSlotsForTeam(room, effectiveTeam);
   const invites = room.invites ?? [];
@@ -334,9 +341,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
               const active = effectiveTeam === team;
               const free = getAvailableSlotsForTeam(room, team);
               const activeColor =
-                team === 'red'
+                team === 'red' || team === 'bench_red'
                   ? 'text-[#B91C1C]'
-                  : team === 'blue'
+                  : team === 'blue' || team === 'bench_blue'
                     ? 'text-[#1D4ED8]'
                     : 'text-[#141518]';
               return (

@@ -967,26 +967,15 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           }}
         >
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-[#141518]">
-                  {deleteTarget.kind === 'comment' ? '删除这条评论？' : '删除这条回复？'}
-                </h3>
-                <p className="text-xs text-[#6B7280] mt-1">
-                  {deleteTarget.kind === 'comment' && (deleteTarget.replyCount ?? 0) > 0
-                    ? `删除后无法恢复，将同时清除其下的 ${deleteTarget.replyCount} 条回复，不影响球员已有评分。`
-                    : '删除后无法恢复，仅移除该条内容，不影响球员已有评分。'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={deletingComment}
-                onClick={() => setDeleteTarget(null)}
-                aria-label="取消"
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-[#6B7280] hover:bg-[#F3F4F6] shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div>
+              <h3 className="text-base font-bold text-[#141518]">
+                {deleteTarget.kind === 'comment' ? '删除这条评论？' : '删除这条回复？'}
+              </h3>
+              <p className="text-xs text-[#6B7280] mt-1">
+                {deleteTarget.kind === 'comment' && (deleteTarget.replyCount ?? 0) > 0
+                  ? `删除后无法恢复，将同时清除其下的 ${deleteTarget.replyCount} 条回复，不影响球员已有评分。`
+                  : '删除后无法恢复，仅移除该条内容，不影响球员已有评分。'}
+              </p>
             </div>
 
             <div className="rounded-xl bg-[#F7F8FA] border border-[#E6E8EC] px-3.5 py-2.5 text-xs text-[#374151] leading-relaxed">

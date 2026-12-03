@@ -32,6 +32,8 @@ const TEAM_LABELS: Record<RoomTeamSlot, string> = {
   red: '红队',
   blue: '蓝队',
   bench: '替补席',
+  bench_red: '红队替补',
+  bench_blue: '蓝队替补',
   dining: '约饭席位',
 };
 
@@ -263,9 +265,9 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   };
 
   const teamColorClass =
-    targetTeam === 'red'
+    targetTeam === 'red' || targetTeam === 'bench_red'
       ? 'text-[#B91C1C]'
-      : targetTeam === 'blue'
+      : targetTeam === 'blue' || targetTeam === 'bench_blue'
         ? 'text-[#1D4ED8]'
         : 'text-[#141518]';
 

@@ -171,10 +171,33 @@ html[data-ios-standalone="true"] #ios-top-edge {
 
 .sheet-panel-gpu {
   isolation: isolate;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
+}
+
+.sheet-panel-gpu input,
+.sheet-panel-gpu select,
+.sheet-panel-gpu textarea {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.sheet-panel-gpu input[type="datetime-local"] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .sheet-scroll-layer {
   contain: layout style;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
 

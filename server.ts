@@ -248,7 +248,7 @@ async function startServer() {
       res.status(404).json({ error: '未找到该周历史榜单' });
       return;
     }
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(archive);
   });
 
