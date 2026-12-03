@@ -99,7 +99,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       const next = await api.switchToPlayer();
       onDataUpdate(next);
       setSwitchConfirmOpen(false);
-      onToast('已加入球员榜，并自动分配球衣号码');
+      const assignedJersey = next.currentUser?.jerseyNumber;
+      onToast(
+        assignedJersey && assignedJersey !== '--'
+          ? `已加入球员榜，已自动分配 #${assignedJersey} 号球衣`
+          : '已加入球员榜，并自动分配球衣号码',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '转换失败，请稍后重试');
     } finally {
@@ -255,6 +260,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     nickname={currentUser.nickname}
                     jerseyNumber={currentUser.jerseyNumber}
                     avatarBg={currentUser.avatarBg}
+                    avatarPreset={currentUser.avatarPreset}
+                    role={currentUser.role}
                     size="lg"
                   />
                 </button>
@@ -373,7 +380,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               我已报名的房间 ({myRooms.length})
             </h2>
             {myRooms.length === 0 ? (
-              <p className="text-xs text-[#9CA3AF]">当前未在任何约球或约饭房间占座</p>
+              <p className="text-xs text-[#9CA3AF]">
+                {isSpectator ? '当前未参与任何约饭局' : '当前未在任何约球或约饭房间占座'}
+              </p>
             ) : (
               <div className="space-y-2">
                 {myRooms.map((r) => (

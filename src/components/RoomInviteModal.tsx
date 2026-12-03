@@ -31,6 +31,7 @@ interface RoomInviteModalProps {
   room: MatchRoom | null;
   initialTeam: RoomTeamSlot;
   players: PublicPlayer[];
+  spectators?: PublicPlayer[];
   currentUser: PublicPlayer | null;
   onClose: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
@@ -41,6 +42,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   room,
   initialTeam,
   players,
+  spectators = [],
   currentUser,
   onClose,
   onDataUpdate,
@@ -116,21 +118,33 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     if (!room) return [];
     const q = query.trim().toLowerCase();
     const diningRoom = isDiningRoom(room);
-    return [...players]
+    const candidateMap = new Map<string, PublicPlayer>();
+    for (const p of players) {
+      candidateMap.set(p.id, p);
+    }
+    if (diningRoom) {
+      for (const s of spectators) {
+        if (!candidateMap.has(s.id)) {
+          candidateMap.set(s.id, s);
+        }
+      }
+    }
+    return Array.from(candidateMap.values())
       .filter((p) => p.id !== currentUser?.id)
-      .filter((p) => (diningRoom ? true : isRosterUser(p)))
+      .filter((p) => (diningRoom ? !p.hiddenFromRoster : isRosterUser(p)))
       .filter((p) => {
         if (!q) return true;
         return (
           p.nickname.toLowerCase().includes(q) ||
           p.account.toLowerCase().includes(q) ||
-          p.jerseyNumber.includes(q)
+          (p.role !== 'spectator' && p.jerseyNumber.includes(q))
         );
       })
       .sort((a, b) => a.account.localeCompare(b.account));
-  }, [players, currentUser?.id, query, room]);
+  }, [players, spectators, currentUser?.id, query, room]);
 
   if (!room) return null;
+  if (currentUser?.role === 'spectator') return null;
 
   const dining = isDiningRoom(room);
   if (dining && !canManageRoom(currentUser, room)) {
@@ -402,7 +416,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={dining ? '搜索好友昵称或球号' : '搜索球手昵称或球号'}
+          placeholder={dining ? '搜索好友昵称、账号或球号' : '搜索球手昵称或球号'}
           className={`w-full h-10 pl-9 pr-3 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:bg-white ${
             dining ? 'focus:border-[#D97706]' : 'focus:border-[#C60100]'
           }`}
@@ -454,12 +468,21 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                     nickname={player.nickname}
                     jerseyNumber={player.jerseyNumber}
                     avatarBg={player.avatarBg}
+                    avatarPreset={player.avatarPreset}
+                    role={player.role}
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#141518] truncate">
-                      {player.nickname}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-sm font-semibold text-[#141518] truncate">
+                        {player.nickname}
+                      </p>
+                      {player.role === 'spectator' && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] border border-[#C7D2FE] text-[#3730A3] text-[10px] font-semibold leading-none shrink-0">
+                          游客
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#6B7280] truncate">{statusText}</p>
                   </div>
                 </div>

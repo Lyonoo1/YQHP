@@ -378,12 +378,20 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   };
 
   const renderCommentAvatar = (
-    authorId: string,
-    authorNickname: string,
-    anonymous: boolean | undefined,
+    item: Pick<
+      CommentRecord,
+      | 'authorId'
+      | 'authorNickname'
+      | 'authorJerseyNumber'
+      | 'authorAvatarBg'
+      | 'authorAvatarPreset'
+      | 'authorRole'
+      | 'authorHiddenFromRoster'
+      | 'anonymous'
+    >,
     size: 'xs' | 'sm',
   ) => {
-    if (anonymous) {
+    if (item.anonymous) {
       const boxClass = size === 'xs' ? 'w-6 h-6' : 'w-9 h-9';
       const iconClass = size === 'xs' ? 'w-3 h-3' : 'w-4 h-4';
       return (
@@ -395,24 +403,44 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         </div>
       );
     }
-    const authorPlayer = playersById.get(authorId);
+    const authorPlayer = playersById.get(item.authorId);
+    const resolvedRole = authorPlayer?.role ?? item.authorRole;
+    const isSystemAdmin = Boolean(item.authorHiddenFromRoster && resolvedRole === 'super_admin');
+    const resolvedNickname = authorPlayer?.nickname ?? item.authorNickname;
+    const resolvedJersey =
+      authorPlayer?.jerseyNumber ??
+      item.authorJerseyNumber ??
+      (resolvedRole === 'spectator' ? '--' : '00');
     const avatarNode = (
       <PlayerAvatar
-        nickname={authorPlayer?.nickname ?? authorNickname}
-        jerseyNumber={authorPlayer?.jerseyNumber ?? '00'}
-        avatarBg={authorPlayer?.avatarBg}
+        nickname={resolvedNickname}
+        jerseyNumber={resolvedJersey}
+        avatarBg={authorPlayer?.avatarBg ?? item.authorAvatarBg}
+        avatarPreset={authorPlayer?.avatarPreset ?? item.authorAvatarPreset}
+        role={resolvedRole}
+        isSystemAdmin={isSystemAdmin}
         size={size}
         shape="circle"
       />
     );
-    if (!authorPlayer) {
+    const canOpenActivity = Boolean(
+      !isSystemAdmin &&
+        item.authorId &&
+        item.authorId !== 'anonymous' &&
+        item.authorId !== 'deleted' &&
+        (authorPlayer ||
+          resolvedRole === 'spectator' ||
+          resolvedRole === 'player' ||
+          resolvedRole === 'admin'),
+    );
+    if (!canOpenActivity) {
       return avatarNode;
     }
     return (
       <button
         type="button"
-        onClick={() => onViewActivity(authorPlayer.id)}
-        aria-label={`查看 ${authorPlayer.nickname} 的个人活动记录`}
+        onClick={() => onViewActivity(item.authorId)}
+        aria-label={`查看 ${resolvedNickname} 的个人活动记录`}
         className="shrink-0 rounded-full hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
       >
         {avatarNode}
@@ -654,7 +682,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   return (
                     <article key={c.id} className="py-4 first:pt-1">
                       <div className="flex items-start gap-2.5">
-                        {renderCommentAvatar(c.authorId, c.authorNickname, c.anonymous, 'sm')}
+                        {renderCommentAvatar(c, 'sm')}
 
                         <div className="flex-1 min-w-0">
                           {/* Author Nickname */}
@@ -749,12 +777,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                                 );
                                 return (
                                   <div key={rep.id} className="flex items-start gap-2">
-                                    {renderCommentAvatar(
-                                      rep.authorId,
-                                      rep.authorNickname,
-                                      rep.anonymous,
-                                      'xs',
-                                    )}
+                                    {renderCommentAvatar(rep, 'xs')}
                                     <div className="flex-1 min-w-0">
                                       <div className="flex items-center gap-1 text-xs min-w-0">
                                         <span className="font-medium text-[#6B7280] truncate">

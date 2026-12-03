@@ -1,9 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check } from 'lucide-react';
 import { api } from '../lib/api';
-import { AVATAR_BG_PALETTE, formatJerseyNumber } from '../shared/scoring';
+import {
+  AVATAR_BG_PALETTE,
+  formatJerseyNumber,
+  getDefaultSpectatorAvatarPreset,
+  normalizeSpectatorAvatarPreset,
+  SPECTATOR_AVATAR_PRESETS,
+  type SpectatorAvatarPresetId,
+} from '../shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from '../shared/types';
-import { AVATAR_BG_CLASS_MAP, getDefaultAvatarBgHex, PlayerAvatar } from './PlayerAvatar';
+import {
+  AVATAR_BG_CLASS_MAP,
+  getDefaultAvatarBgHex,
+  PlayerAvatar,
+  SpectatorAvatarIcon,
+} from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 
 interface EditProfileModalProps {
@@ -30,6 +42,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const [avatarBg, setAvatarBg] = useState(
     currentUser.avatarBg ?? getDefaultAvatarBgHex(currentUser.nickname, currentUser.jerseyNumber),
   );
+  const [avatarPreset, setAvatarPreset] = useState<SpectatorAvatarPresetId>(
+    () =>
+      normalizeSpectatorAvatarPreset(currentUser.avatarPreset) ??
+      getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname),
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const initializedForUserIdRef = useRef<string | null>(null);
@@ -52,6 +69,10 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     setAvatarBg(
       currentUser.avatarBg ??
         getDefaultAvatarBgHex(currentUser.nickname, currentUser.jerseyNumber),
+    );
+    setAvatarPreset(
+      normalizeSpectatorAvatarPreset(currentUser.avatarPreset) ??
+        getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname),
     );
     setError(null);
   }, [open, currentUser]);
@@ -96,6 +117,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         password: isChangingPassword ? password : undefined,
         jerseyNumber: isHiddenAdmin || isSpectator ? undefined : formatJerseyNumber(jerseyNumber),
         avatarBg: isHiddenAdmin ? undefined : avatarBg,
+        avatarPreset: isSpectator ? avatarPreset : undefined,
       });
       onDataUpdate(next);
       onClose();
@@ -105,7 +127,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           : isHiddenAdmin
             ? '超级管理员信息已更新'
             : isSpectator
-              ? '个人信息已更新'
+              ? '个人信息与游客头像已更新'
               : '个人信息与球衣头像已更新',
       );
     } catch (err) {
@@ -133,13 +155,15 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto pr-0.5 flex-1">
-          {/* Live Jersey Avatar Preview (Players only) */}
+          {/* Live Avatar Preview */}
           {!isHiddenAdmin && (
             <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3.5">
               <PlayerAvatar
                 nickname={previewNickname}
-                jerseyNumber={jerseyNumber.trim() || currentUser.jerseyNumber}
+                jerseyNumber={isSpectator ? '--' : jerseyNumber.trim() || currentUser.jerseyNumber}
                 avatarBg={avatarBg}
+                avatarPreset={isSpectator ? avatarPreset : undefined}
+                role={currentUser.role}
                 size="lg"
               />
               <div className="min-w-0">
@@ -147,7 +171,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   {previewNickname}
                 </p>
                 <p className="text-xs text-[#6B7280] mt-0.5">
-                  头像数字即球衣号码，支持修改昵称与球衣配色
+                  {isSpectator
+                    ? '游客无球衣号，支持自由切换观赛徽章与背景色'
+                    : '头像数字即球衣号码，支持修改昵称与球衣配色'}
                 </p>
               </div>
             </div>
@@ -169,7 +195,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               htmlFor="edit-nickname"
               className="block text-xs font-semibold text-[#4B5563] mb-1.5"
             >
-              {isHiddenAdmin ? '管理员显示名称（1-16 字）' : '球场昵称（1-16 字，不可与他人重复）'}
+              {isHiddenAdmin
+                ? '管理员显示名称（1-16 字）'
+                : isSpectator
+                  ? '昵称（1-16 字，不可与他人重复）'
+                  : '球场昵称（1-16 字，不可与他人重复）'}
             </label>
             <input
               id="edit-nickname"
@@ -178,7 +208,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               onChange={(e) => setNickname(e.target.value)}
               maxLength={16}
               required
-              placeholder={isHiddenAdmin ? '如：超级管理员' : '输入你的球场外号'}
+              placeholder={
+                isHiddenAdmin
+                  ? '如：超级管理员'
+                  : isSpectator
+                    ? '例如：场边吃瓜群众'
+                    : '输入你的球场外号'
+              }
               className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
             />
           </div>
@@ -206,6 +242,48 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                     placeholder="如：00、01、08、23"
                     className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                   />
+                </div>
+              )}
+
+              {/* Spectator Avatar Badge Picker */}
+              {isSpectator && (
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-2">
+                    游客专属徽章
+                  </span>
+                  <div
+                    className="grid grid-cols-3 gap-2"
+                    role="radiogroup"
+                    aria-label="选择游客头像样式"
+                  >
+                    {SPECTATOR_AVATAR_PRESETS.map((opt) => {
+                      const selected = avatarPreset === opt.id;
+                      const bgClass = AVATAR_BG_CLASS_MAP[avatarBg] ?? 'bg-[#1D2432] text-white';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setAvatarPreset(opt.id)}
+                          className={`px-2 py-2 rounded-xl border flex items-center gap-2 transition-all active:scale-95 ${
+                            selected
+                              ? 'border-[#C60100] bg-[#FEF2F2]/70 ring-1 ring-[#C60100]/40'
+                              : 'border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#D1D5DB]'
+                          }`}
+                        >
+                          <span
+                            className={`w-8 h-8 rounded-lg ${bgClass} p-1 flex items-center justify-center shrink-0`}
+                          >
+                            <SpectatorAvatarIcon preset={opt.id} className="w-full h-full" />
+                          </span>
+                          <span className="text-xs font-semibold text-[#141518] truncate">
+                            {opt.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 

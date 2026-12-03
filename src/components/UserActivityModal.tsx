@@ -29,6 +29,7 @@ export interface ActivityFallbackUser {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
   account?: string;
   role?: UserRole;
   hiddenFromRoster?: boolean;
@@ -185,10 +186,24 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
     });
   };
 
+  const adminUser: AdminUserAccount | null = isAdminActivity(activity, mode)
+    ? activity.user
+    : null;
+  const publicUser: PublicActivityUser | null =
+    mode === 'public' && activity ? activity.user : null;
+
+  const displayRole: UserRole | undefined =
+    mode === 'admin'
+      ? (adminUser?.role ?? fallbackUser?.role)
+      : publicUser?.isSpectator || fallbackUser?.role === 'spectator'
+        ? 'spectator'
+        : undefined;
+  const isSpectatorTarget = displayRole === 'spectator';
+
   const givenRatings = activity?.givenRatings ?? [];
-  const receivedRatings = activity?.receivedRatings ?? [];
+  const receivedRatings = isSpectatorTarget ? [] : (activity?.receivedRatings ?? []);
   const authoredComments = activity?.authoredComments ?? [];
-  const receivedComments = activity?.receivedComments ?? [];
+  const receivedComments = isSpectatorTarget ? [] : (activity?.receivedComments ?? []);
   const joinedRooms = activity?.joinedRooms ?? [];
 
   const totalRatings = givenRatings.length + receivedRatings.length;
@@ -246,25 +261,22 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
 
   if (!userId) return null;
 
-  const adminUser: AdminUserAccount | null = isAdminActivity(activity, mode)
-    ? activity.user
-    : null;
-  const publicUser: PublicActivityUser | null =
-    mode === 'public' && activity ? activity.user : null;
-
   const displayNickname =
     adminUser?.nickname ?? publicUser?.nickname ?? fallbackUser?.nickname ?? '球手';
   const displayJersey =
     adminUser?.jerseyNumber ?? publicUser?.jerseyNumber ?? fallbackUser?.jerseyNumber ?? '00';
   const displayAvatarBg =
     adminUser?.avatarBg ?? publicUser?.avatarBg ?? fallbackUser?.avatarBg;
+  const displayAvatarPreset =
+    adminUser?.avatarPreset ?? publicUser?.avatarPreset ?? fallbackUser?.avatarPreset;
   const isHiddenAdmin =
     mode === 'admin' && Boolean(adminUser?.hiddenFromRoster ?? fallbackUser?.hiddenFromRoster);
   const displayAccount =
     mode === 'admin' ? (adminUser?.account ?? fallbackUser?.account) : undefined;
-  const displayRole: UserRole | undefined =
-    mode === 'admin' ? (adminUser?.role ?? fallbackUser?.role) : undefined;
-  const roleMeta = displayRole ? getRoleBadge(displayRole) : null;
+  const roleMeta =
+    displayRole && (mode === 'admin' || isSpectatorTarget)
+      ? getRoleBadge(displayRole)
+      : null;
 
   const previewRatings = [...givenRatings, ...receivedRatings]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -300,6 +312,8 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                 nickname={displayNickname}
                 jerseyNumber={displayJersey}
                 avatarBg={displayAvatarBg}
+                avatarPreset={displayAvatarPreset}
+                role={displayRole}
                 size="sm"
               />
             )}
@@ -318,14 +332,14 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
               </div>
               <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate">
                 {mode === 'admin' && displayAccount ? `账号 ${displayAccount} · ` : ''}
-                {!isHiddenAdmin && `#${displayJersey} · `}
+                {!isHiddenAdmin && !isSpectatorTarget && `#${displayJersey} · `}
                 个人活动记录
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {mode === 'public' && onSelectPlayer && (
+            {mode === 'public' && onSelectPlayer && !isSpectatorTarget && (
               <button
                 type="button"
                 onClick={() => {
@@ -351,14 +365,20 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
         {/* Summary KPI Line */}
         <p className="py-2 border-b border-[#F0F2F5] text-[11px] text-[#6B7280] tabular-nums shrink-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span>发出打分 {givenRatings.length}</span>
-          <span aria-hidden="true">·</span>
-          <span>收到打分 {receivedRatings.length}</span>
+          {!isSpectatorTarget && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>收到打分 {receivedRatings.length}</span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <span>
             {mode === 'public' ? '公开评论' : '发表评论'} {authoredComments.length}
           </span>
           <span aria-hidden="true">·</span>
-          <span>参与约球 {joinedRooms.length}</span>
+          <span>
+            {isSpectatorTarget ? '参与约饭' : '参与约球'} {joinedRooms.length}
+          </span>
         </p>
 
         {/* Category Filter Tabs */}
@@ -372,7 +392,10 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
               { key: 'all', label: `全部 ${totalAll}` },
               { key: 'ratings', label: `打分 ${totalRatings}` },
               { key: 'comments', label: `评论 ${totalComments}` },
-              { key: 'rooms', label: `约球 ${joinedRooms.length}` },
+              {
+                key: 'rooms',
+                label: `${isSpectatorTarget ? '约饭' : '约球'} ${joinedRooms.length}`,
+              },
             ] as const
           ).map((item) => (
             <button
@@ -393,33 +416,35 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
         </div>
 
         {/* Sub-filters & Search for High-Volume Tabs */}
-        {tab === 'ratings' && totalRatings > 0 && (
+        {tab === 'ratings' && totalRatings > 0 && (!isSpectatorTarget || showRatingsSearch) && (
           <div className="mt-2.5 space-y-2 shrink-0">
-            <div className="flex items-center gap-1.5">
-              {(
-                [
-                  { key: 'all', label: `全部 (${totalRatings})` },
-                  { key: 'given', label: `打出 (${givenRatings.length})` },
-                  { key: 'received', label: `收到 (${receivedRatings.length})` },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => {
-                    setRatingFilter(opt.key);
-                    setVisibleLimit(PAGE_SIZE);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors tabular-nums ${
-                    ratingFilter === opt.key
-                      ? 'bg-[#141518] text-white'
-                      : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#141518]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {!isSpectatorTarget && (
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: `全部 (${totalRatings})` },
+                    { key: 'given', label: `打出 (${givenRatings.length})` },
+                    { key: 'received', label: `收到 (${receivedRatings.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setRatingFilter(opt.key);
+                      setVisibleLimit(PAGE_SIZE);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors tabular-nums ${
+                      ratingFilter === opt.key
+                        ? 'bg-[#141518] text-white'
+                        : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#141518]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {showRatingsSearch && (
               <div className="relative">
                 <Search
@@ -442,33 +467,35 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
           </div>
         )}
 
-        {tab === 'comments' && totalComments > 0 && (
+        {tab === 'comments' && totalComments > 0 && (!isSpectatorTarget || showCommentsSearch) && (
           <div className="mt-2.5 space-y-2 shrink-0">
-            <div className="flex items-center gap-1.5">
-              {(
-                [
-                  { key: 'all', label: `全部 (${totalComments})` },
-                  { key: 'authored', label: `发表 (${authoredComments.length})` },
-                  { key: 'received', label: `收到 (${receivedComments.length})` },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => {
-                    setCommentFilter(opt.key);
-                    setVisibleLimit(PAGE_SIZE);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors tabular-nums ${
-                    commentFilter === opt.key
-                      ? 'bg-[#141518] text-white'
-                      : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#141518]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {!isSpectatorTarget && (
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: `全部 (${totalComments})` },
+                    { key: 'authored', label: `发表 (${authoredComments.length})` },
+                    { key: 'received', label: `收到 (${receivedComments.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setCommentFilter(opt.key);
+                      setVisibleLimit(PAGE_SIZE);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors tabular-nums ${
+                      commentFilter === opt.key
+                        ? 'bg-[#141518] text-white'
+                        : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#141518]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {showCommentsSearch && (
               <div className="relative">
                 <Search
@@ -548,7 +575,9 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                       <p className="text-xs font-semibold text-[#4B5563]">
                         {isHiddenAdmin
                           ? '系统内置超管不参与球场评分与约球'
-                          : '该球手本周暂无公开评分、评论或约球记录'}
+                          : isSpectatorTarget
+                            ? '该游客本周暂无公开评分、评论或约饭记录'
+                            : '该球手本周暂无公开评分、评论或约球记录'}
                       </p>
                     </div>
                   )}
@@ -558,7 +587,9 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                       <div className="flex items-center justify-between">
                         <h4 className="text-xs font-bold text-[#141518] flex items-center gap-1.5">
                           <Swords className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
-                          <span>参与约球（{joinedRooms.length}）</span>
+                          <span>
+                            {isSpectatorTarget ? '参与约饭' : '参与约球'}（{joinedRooms.length}）
+                          </span>
                         </h4>
                         {joinedRooms.length > PREVIEW_ROOMS && (
                           <button
@@ -677,9 +708,12 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                                 <p className="text-xs font-semibold text-[#141518] truncate">
                                   {item.direction === 'given' ? '给 ' : '来自 '}
                                   {item.counterpartyNickname}
-                                  <span className="text-[#6B7280] font-normal ml-1 tabular-nums">
-                                    #{item.counterpartyJerseyNumber}
-                                  </span>
+                                  {item.counterpartyJerseyNumber &&
+                                    item.counterpartyJerseyNumber !== '--' && (
+                                      <span className="text-[#6B7280] font-normal ml-1 tabular-nums">
+                                        #{item.counterpartyJerseyNumber}
+                                      </span>
+                                    )}
                                 </p>
                                 <p className="text-[10px] text-[#9CA3AF] tabular-nums mt-0.5">
                                   {formatActivityTime(item.updatedAt)}
@@ -823,9 +857,12 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                               <p className="text-xs font-semibold text-[#141518] truncate">
                                 {item.direction === 'given' ? '给 ' : '来自 '}
                                 {item.counterpartyNickname}
-                                <span className="text-[#6B7280] font-normal ml-1 tabular-nums">
-                                  #{item.counterpartyJerseyNumber}
-                                </span>
+                                {item.counterpartyJerseyNumber &&
+                                  item.counterpartyJerseyNumber !== '--' && (
+                                    <span className="text-[#6B7280] font-normal ml-1 tabular-nums">
+                                      #{item.counterpartyJerseyNumber}
+                                    </span>
+                                  )}
                               </p>
                               <p className="text-[10px] text-[#9CA3AF] tabular-nums mt-0.5">
                                 {formatActivityTime(item.updatedAt)}
@@ -936,7 +973,13 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
                 <section className="space-y-2">
                   {filteredRooms.length === 0 ? (
                     <div className="rounded-2xl bg-[#FAFBFD] border border-[#EEF0F4] py-8 text-center text-xs text-[#6B7280]">
-                      {keyword ? '未找到匹配的约球房间' : '暂无参与的约球房间'}
+                      {keyword
+                        ? isSpectatorTarget
+                          ? '未找到匹配的约饭局'
+                          : '未找到匹配的约球房间'
+                        : isSpectatorTarget
+                          ? '暂无参与的约饭局'
+                          : '暂无参与的约球房间'}
                     </div>
                   ) : (
                     <>

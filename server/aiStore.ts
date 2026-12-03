@@ -699,6 +699,7 @@ export class AiStore {
       account: input.user.account,
       jerseyNumber: input.user.jerseyNumber,
       avatarBg: input.user.avatarBg,
+      avatarPreset: input.user.avatarPreset,
       role: input.user.role ?? 'player',
       model: input.model,
       enableThinking: input.enableThinking,
@@ -804,6 +805,7 @@ export class AiStore {
       account: fallbackUser?.account ?? latest!.account,
       jerseyNumber: fallbackUser?.jerseyNumber ?? latest!.jerseyNumber,
       avatarBg: fallbackUser?.avatarBg ?? latest!.avatarBg,
+      avatarPreset: fallbackUser?.avatarPreset ?? latest!.avatarPreset,
       role: (fallbackUser?.role ?? latest!.role) as UserRole,
       disabled: this.state.governance.disabledUserIds.includes(userId),
     };

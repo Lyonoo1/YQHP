@@ -33,6 +33,7 @@ import {
   createEmptyRoomSlots,
   formatJerseyNumber,
   getDefaultRoomScheduledAt,
+  getDefaultSpectatorAvatarPreset,
   getDiningCapacity,
   getDiningMembers,
   getMemberRoomTeam,
@@ -51,12 +52,16 @@ import {
   isRosterUser,
   isStarterTeamSlot,
   isSuperAdminRole,
+  isValidAvatarBg,
   isValidBenchLimit,
+  isValidSpectatorAvatarPreset,
   isValidTeamCount,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
   normalizeAvatarBg,
+  normalizeSpectatorAvatarPreset,
+  pickRandomSpectatorAvatarPreset,
   pruneAndCountOnlinePresence,
   removeRoomInvite,
   shouldAutoStartRoom,
@@ -148,19 +153,34 @@ function generateDiningInviteToken(): string {
   return crypto.randomBytes(24).toString('base64url');
 }
 
+function resolveUserAvatarPreset(
+  user?: Pick<StoredUser, 'id' | 'nickname' | 'role' | 'avatarPreset'> | null,
+): string | undefined {
+  if (!user || user.role !== 'spectator') return undefined;
+  return (
+    normalizeSpectatorAvatarPreset(user.avatarPreset) ??
+    getDefaultSpectatorAvatarPreset(user.id || user.nickname)
+  );
+}
+
 function toPublicPlayer(
   user: StoredUser,
   options?: { includeSelfMeta?: boolean },
 ): PublicPlayer {
+  const role: UserRole = user.role ?? 'player';
   const pub: PublicPlayer = {
     id: user.id,
     account: user.account,
     nickname: user.nickname,
     jerseyNumber: formatJerseyNumber(user.jerseyNumber),
     avatarBg: user.avatarBg,
-    role: user.role ?? 'player',
+    avatarPreset: resolveUserAvatarPreset(user),
+    role,
     hiddenFromRoster: Boolean(user.hiddenFromRoster),
-    canCreateDining: user.role === 'super_admin' || Boolean(user.canCreateDining),
+    canCreateDining:
+      role === 'spectator'
+        ? false
+        : role === 'super_admin' || Boolean(user.canCreateDining),
     createdAt: user.createdAt,
   };
   if (options?.includeSelfMeta) {
@@ -2182,11 +2202,23 @@ export class ParkHupuStore {
     account: string;
     password: string;
     registerAs?: 'player' | 'spectator';
+    avatarBg?: string;
+    avatarPreset?: string;
   }): { ok: true; token: string; user: PublicPlayer } | { ok: false; error: string } {
     this.ensureDailyFreshness();
     const check = validateRegistrationInput(input, this.db.users);
     if (!check.valid) {
       return { ok: false, error: check.error ?? '注册信息有误' };
+    }
+    if (input.avatarBg !== undefined && input.avatarBg.trim() !== '' && !isValidAvatarBg(input.avatarBg)) {
+      return { ok: false, error: '请选择有效的头像背景色' };
+    }
+    if (
+      input.avatarPreset !== undefined &&
+      input.avatarPreset.trim() !== '' &&
+      !isValidSpectatorAvatarPreset(input.avatarPreset)
+    ) {
+      return { ok: false, error: '请选择有效的游客头像样式' };
     }
 
     const cleanNickname = input.nickname.trim().replace(/\s+/g, ' ');
@@ -2194,14 +2226,24 @@ export class ParkHupuStore {
     const { salt, hash } = hashPassword(input.password);
     const isSpectator = input.registerAs === 'spectator';
     const nextNumber = isSpectator ? '--' : this.nextJerseyNumber();
+    const avatarBg =
+      input.avatarBg && input.avatarBg.trim() !== ''
+        ? normalizeAvatarBg(input.avatarBg)
+        : undefined;
+    const avatarPreset = isSpectator
+      ? normalizeSpectatorAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
+      : undefined;
 
     const newUser: StoredUser = {
       id: `player_${crypto.randomUUID().slice(0, 8)}`,
       account: cleanAccount,
       nickname: cleanNickname,
       jerseyNumber: nextNumber,
+      avatarBg,
+      avatarPreset,
       role: isSpectator ? 'spectator' : 'player',
       hiddenFromRoster: false,
+      canCreateDining: false,
       isDefaultPassword: input.password === DEFAULT_INITIAL_PASSWORD,
       createdAt: new Date().toISOString(),
       passwordSalt: salt,
@@ -2230,12 +2272,16 @@ export class ParkHupuStore {
 
     stored.role = 'player';
     stored.jerseyNumber = this.nextJerseyNumber();
+    stored.avatarPreset = undefined;
     this.syncUserDisplayReferences(stored);
     this.saveToDisk();
     return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }) };
   }
 
   private syncUserDisplayReferences(stored: StoredUser): void {
+    const resolvedPreset = resolveUserAvatarPreset(stored);
+    const resolvedRole: UserRole = stored.role ?? 'player';
+
     // Sync nickname inside non-anonymous comments and replies
     for (const comment of this.db.comments) {
       if (comment.authorId === stored.id && !comment.anonymous) {
@@ -2251,7 +2297,7 @@ export class ParkHupuStore {
       }
     }
 
-    // Sync nickname, jerseyNumber, and avatarBg inside active rooms and archived room history
+    // Sync nickname, jerseyNumber, avatarBg, avatarPreset, and role inside active rooms and archived room history
     for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
       if (room.creatorId === stored.id) {
         room.creatorNickname = stored.nickname;
@@ -2291,6 +2337,8 @@ export class ParkHupuStore {
           member.nickname = stored.nickname;
           member.jerseyNumber = stored.jerseyNumber;
           member.avatarBg = stored.avatarBg;
+          member.avatarPreset = resolvedPreset;
+          member.role = resolvedRole;
         }
       }
       for (const req of room.joinRequests ?? []) {
@@ -2298,6 +2346,8 @@ export class ParkHupuStore {
           req.nickname = stored.nickname;
           req.jerseyNumber = stored.jerseyNumber;
           req.avatarBg = stored.avatarBg;
+          req.avatarPreset = resolvedPreset;
+          req.role = resolvedRole;
         }
       }
       for (const inv of room.invites ?? []) {
@@ -2321,6 +2371,7 @@ export class ParkHupuStore {
       password?: string;
       jerseyNumber?: string;
       avatarBg?: string;
+      avatarPreset?: string;
     },
   ): { ok: true; user: PublicPlayer; token?: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
@@ -2364,6 +2415,12 @@ export class ParkHupuStore {
     if (input.avatarBg !== undefined) {
       stored.avatarBg = input.avatarBg.trim() === '' ? undefined : normalizeAvatarBg(input.avatarBg);
     }
+    if (input.avatarPreset !== undefined && stored.role === 'spectator') {
+      stored.avatarPreset =
+        input.avatarPreset.trim() === ''
+          ? getDefaultSpectatorAvatarPreset(stored.id || stored.nickname)
+          : normalizeSpectatorAvatarPreset(input.avatarPreset);
+    }
 
     this.syncUserDisplayReferences(stored);
 
@@ -2390,7 +2447,46 @@ export class ParkHupuStore {
       ratingsByPlayer.set(r.playerId, list);
     }
 
+    const enrichCommentForClient = (c: CommentRecord): CommentRecord => {
+      const commentAuthor = !c.anonymous ? usersById.get(c.authorId) : undefined;
+      return {
+        ...c,
+        authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
+        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : commentAuthor?.nickname ?? c.authorNickname,
+        authorJerseyNumber: c.anonymous
+          ? undefined
+          : commentAuthor
+            ? formatJerseyNumber(commentAuthor.jerseyNumber)
+            : undefined,
+        authorAvatarBg: c.anonymous ? undefined : commentAuthor?.avatarBg,
+        authorAvatarPreset: c.anonymous ? undefined : resolveUserAvatarPreset(commentAuthor),
+        authorRole: c.anonymous ? undefined : commentAuthor?.role ?? undefined,
+        authorHiddenFromRoster: c.anonymous ? undefined : Boolean(commentAuthor?.hiddenFromRoster),
+        authorStars: c.anonymous ? null : c.authorStars,
+        replies: c.replies.map((rep) => {
+          const replyAuthor = !rep.anonymous ? usersById.get(rep.authorId) : undefined;
+          return {
+            ...rep,
+            authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
+            authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : replyAuthor?.nickname ?? rep.authorNickname,
+            authorJerseyNumber: rep.anonymous
+              ? undefined
+              : replyAuthor
+                ? formatJerseyNumber(replyAuthor.jerseyNumber)
+                : undefined,
+            authorAvatarBg: rep.anonymous ? undefined : replyAuthor?.avatarBg,
+            authorAvatarPreset: rep.anonymous ? undefined : resolveUserAvatarPreset(replyAuthor),
+            authorRole: rep.anonymous ? undefined : replyAuthor?.role ?? undefined,
+            authorHiddenFromRoster: rep.anonymous ? undefined : Boolean(replyAuthor?.hiddenFromRoster),
+          };
+        }),
+      };
+    };
+
     const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
+    const spectators = this.db.users
+      .filter((u) => u.role === 'spectator' && !u.hiddenFromRoster)
+      .map((u) => toPublicPlayer(u));
     const commentsByPlayer: Record<string, CommentRecord[]> = {};
     for (const u of rosterUsers) {
       commentsByPlayer[u.id] = [];
@@ -2401,18 +2497,7 @@ export class ParkHupuStore {
       if (!commentsByPlayer[c.playerId]) {
         commentsByPlayer[c.playerId] = [];
       }
-      const sanitizedComment: CommentRecord = {
-        ...c,
-        authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
-        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
-        authorStars: c.anonymous ? null : c.authorStars,
-        replies: c.replies.map((rep) => ({
-          ...rep,
-          authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
-          authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : rep.authorNickname,
-        })),
-      };
-      commentsByPlayer[c.playerId].push(sanitizedComment);
+      commentsByPlayer[c.playerId].push(enrichCommentForClient(c));
     }
 
     const players = rosterUsers.map((u) =>
@@ -2432,6 +2517,8 @@ export class ParkHupuStore {
         ...slot,
         jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? slot.jerseyNumber),
         avatarBg: latest?.avatarBg ?? slot.avatarBg,
+        avatarPreset: latest ? resolveUserAvatarPreset(latest) : slot.avatarPreset,
+        role: latest?.role ?? slot.role,
       };
     };
 
@@ -2469,6 +2556,8 @@ export class ParkHupuStore {
                 nickname: latest?.nickname ?? req.nickname,
                 jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? req.jerseyNumber),
                 avatarBg: latest?.avatarBg ?? req.avatarBg,
+                avatarPreset: latest ? resolveUserAvatarPreset(latest) : req.avatarPreset,
+                role: latest?.role ?? req.role,
               };
             })
         : undefined;
@@ -2481,6 +2570,8 @@ export class ParkHupuStore {
               nickname: latest?.nickname ?? member.nickname,
               jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? member.jerseyNumber),
               avatarBg: latest?.avatarBg ?? member.avatarBg,
+              avatarPreset: latest ? resolveUserAvatarPreset(latest) : member.avatarPreset,
+              role: latest?.role ?? member.role,
               isSystemAdmin: Boolean(latest?.hiddenFromRoster && latest?.role === 'super_admin'),
             };
           })
@@ -2507,6 +2598,8 @@ export class ParkHupuStore {
             ...sub,
             jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? sub.jerseyNumber),
             avatarBg: latest?.avatarBg ?? sub.avatarBg,
+            avatarPreset: latest ? resolveUserAvatarPreset(latest) : sub.avatarPreset,
+            role: latest?.role ?? sub.role,
           };
         }),
         ...(dining
@@ -2537,6 +2630,9 @@ export class ParkHupuStore {
                 actorNickname: ANONYMOUS_DISPLAY_NAME,
                 actorJerseyNumber: undefined,
                 actorAvatarBg: undefined,
+                actorAvatarPreset: undefined,
+                actorRole: undefined,
+                actorHiddenFromRoster: undefined,
                 anonymous: true,
                 playerNickname: latestTarget?.nickname ?? n.playerNickname,
               };
@@ -2555,6 +2651,13 @@ export class ParkHupuStore {
                 ? formatJerseyNumber(latestActor.jerseyNumber)
                 : n.actorJerseyNumber,
               actorAvatarBg: latestActor?.avatarBg ?? n.actorAvatarBg,
+              actorAvatarPreset: latestActor
+                ? resolveUserAvatarPreset(latestActor)
+                : n.actorAvatarPreset,
+              actorRole: latestActor?.role ?? n.actorRole,
+              actorHiddenFromRoster: latestActor
+                ? Boolean(latestActor.hiddenFromRoster)
+                : n.actorHiddenFromRoster,
               playerNickname: latestTarget?.nickname ?? n.playerNickname,
             };
           })
@@ -2578,6 +2681,7 @@ export class ParkHupuStore {
         ? toPublicPlayer(latestCurrentUser, { includeSelfMeta: true })
         : null,
       players,
+      spectators,
       commentsByPlayer,
       rooms: sortActiveRoomsBySchedule(this.db.rooms.map(enrichRoom)),
       roomHistory: [...(this.db.roomHistory ?? [])]
@@ -2602,21 +2706,44 @@ export class ParkHupuStore {
     if (!targetUser) return null;
     const todayKey = getShanghaiDateKey(now);
     const currentUserId = currentUser?.id ?? null;
+    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
 
     const playerRatings = this.db.ratings.filter((r) => r.playerId === playerId);
     const playerComments: CommentRecord[] = [];
     for (const c of this.db.comments) {
       if (c.playerId !== playerId) continue;
+      const commentAuthor = !c.anonymous ? usersById.get(c.authorId) : undefined;
       playerComments.push({
         ...c,
         authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
-        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
+        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : commentAuthor?.nickname ?? c.authorNickname,
+        authorJerseyNumber: c.anonymous
+          ? undefined
+          : commentAuthor
+            ? formatJerseyNumber(commentAuthor.jerseyNumber)
+            : undefined,
+        authorAvatarBg: c.anonymous ? undefined : commentAuthor?.avatarBg,
+        authorAvatarPreset: c.anonymous ? undefined : resolveUserAvatarPreset(commentAuthor),
+        authorRole: c.anonymous ? undefined : commentAuthor?.role ?? undefined,
+        authorHiddenFromRoster: c.anonymous ? undefined : Boolean(commentAuthor?.hiddenFromRoster),
         authorStars: c.anonymous ? null : c.authorStars,
-        replies: c.replies.map((rep) => ({
-          ...rep,
-          authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
-          authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : rep.authorNickname,
-        })),
+        replies: c.replies.map((rep) => {
+          const replyAuthor = !rep.anonymous ? usersById.get(rep.authorId) : undefined;
+          return {
+            ...rep,
+            authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
+            authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : replyAuthor?.nickname ?? rep.authorNickname,
+            authorJerseyNumber: rep.anonymous
+              ? undefined
+              : replyAuthor
+                ? formatJerseyNumber(replyAuthor.jerseyNumber)
+                : undefined,
+            authorAvatarBg: rep.anonymous ? undefined : replyAuthor?.avatarBg,
+            authorAvatarPreset: rep.anonymous ? undefined : resolveUserAvatarPreset(replyAuthor),
+            authorRole: rep.anonymous ? undefined : replyAuthor?.role ?? undefined,
+            authorHiddenFromRoster: rep.anonymous ? undefined : Boolean(replyAuthor?.hiddenFromRoster),
+          };
+        }),
       });
     }
 
@@ -3916,6 +4043,9 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom; inviteId: string } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveInviter = this.resolveRoomActor(inviter);
+    if (liveInviter.role === 'spectator') {
+      return { ok: false, error: '游客身份无权发送房间邀请', status: 403 };
+    }
     const idx = this.db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
@@ -4022,6 +4152,9 @@ export class ParkHupuStore {
     | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(actor);
+    if (liveActor.role === 'spectator') {
+      return { ok: false, error: '游客身份无权生成或复制房间邀请链接', status: 403 };
+    }
     const room = this.db.rooms.find((r) => r.id === roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -4059,6 +4192,9 @@ export class ParkHupuStore {
     | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(actor);
+    if (liveActor.role === 'spectator') {
+      return { ok: false, error: '游客身份无权生成或复制房间邀请链接', status: 403 };
+    }
     const room = this.db.rooms.find((r) => r.id === roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
@@ -4862,8 +4998,8 @@ export class ParkHupuStore {
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const target = this.db.users.find((u) => u.id === targetUserId);
-    if (!target || !isRosterUser(target)) {
-      return { ok: false, status: 404, error: '球员不存在' };
+    if (!target || target.hiddenFromRoster) {
+      return { ok: false, status: 404, error: '用户不存在' };
     }
 
     const usersById = new Map(this.db.users.map((u) => [u.id, u]));
@@ -5002,6 +5138,12 @@ export class ParkHupuStore {
           nickname: target.nickname,
           jerseyNumber: formatJerseyNumber(target.jerseyNumber),
           avatarBg: target.avatarBg,
+          ...(target.role === 'spectator'
+            ? {
+                avatarPreset: resolveUserAvatarPreset(target),
+                isSpectator: true,
+              }
+            : {}),
         },
         currentDate: this.db.currentDate,
         givenRatings,
@@ -5021,6 +5163,7 @@ export class ParkHupuStore {
       password: string;
       jerseyNumber?: string;
       avatarBg?: string;
+      avatarPreset?: string;
       role?: UserRole;
       canCreateDining?: boolean;
     },
@@ -5042,6 +5185,9 @@ export class ParkHupuStore {
     }
     if (input.canCreateDining !== undefined && actor.role !== 'super_admin') {
       return { ok: false, status: 403, error: '仅系统超级管理员可指定约饭创建权限' };
+    }
+    if (requestedRole === 'spectator' && input.canCreateDining) {
+      return { ok: false, status: 400, error: '游客身份不可开通约饭发起权限' };
     }
 
     const check = validateAdminCreateUserInput(
@@ -5068,6 +5214,10 @@ export class ParkHupuStore {
       input.avatarBg && input.avatarBg.trim() !== ''
         ? normalizeAvatarBg(input.avatarBg)
         : undefined;
+    const avatarPreset =
+      requestedRole === 'spectator'
+        ? normalizeSpectatorAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
+        : undefined;
 
     const newUser: StoredUser = {
       id: `player_${crypto.randomUUID().slice(0, 8)}`,
@@ -5075,9 +5225,15 @@ export class ParkHupuStore {
       nickname: cleanNickname,
       jerseyNumber,
       avatarBg,
+      avatarPreset,
       role: requestedRole,
       hiddenFromRoster: false,
-      canCreateDining: actor.role === 'super_admin' ? Boolean(input.canCreateDining) : false,
+      canCreateDining:
+        requestedRole === 'spectator'
+          ? false
+          : actor.role === 'super_admin'
+            ? Boolean(input.canCreateDining)
+            : false,
       isDefaultPassword: input.password === DEFAULT_INITIAL_PASSWORD,
       createdAt: new Date().toISOString(),
       passwordSalt: salt,
@@ -5099,6 +5255,7 @@ export class ParkHupuStore {
       password?: string;
       jerseyNumber?: string;
       avatarBg?: string;
+      avatarPreset?: string;
       role?: UserRole;
       canCreateDining?: boolean;
     },
@@ -5136,6 +5293,12 @@ export class ParkHupuStore {
       }
     }
 
+    const effectiveNextRole: UserRole = changingRole && input.role ? input.role : currentRole;
+
+    if (effectiveNextRole === 'spectator' && input.canCreateDining === true) {
+      return { ok: false, status: 400, error: '游客身份不可开通约饭发起权限' };
+    }
+
     const changingDiningPermission =
       input.canCreateDining !== undefined &&
       Boolean(input.canCreateDining) !== Boolean(target.canCreateDining);
@@ -5148,7 +5311,6 @@ export class ParkHupuStore {
       }
     }
 
-    const effectiveNextRole: UserRole = changingRole && input.role ? input.role : currentRole;
     const validationInput = {
       ...input,
       jerseyNumber:
@@ -5177,13 +5339,55 @@ export class ParkHupuStore {
     }
     if (effectiveNextRole === 'spectator') {
       target.jerseyNumber = '--';
-    } else if (input.jerseyNumber !== undefined && input.jerseyNumber !== '--') {
-      target.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
-    } else if (formatJerseyNumber(target.jerseyNumber) === '--') {
-      target.jerseyNumber = this.nextJerseyNumber();
-    }
-    if (changingDiningPermission && actor.role === 'super_admin' && !target.hiddenFromRoster) {
-      target.canCreateDining = Boolean(input.canCreateDining);
+      target.canCreateDining = false;
+      if (input.avatarPreset !== undefined) {
+        target.avatarPreset =
+          input.avatarPreset.trim() === ''
+            ? getDefaultSpectatorAvatarPreset(target.id || target.nickname)
+            : normalizeSpectatorAvatarPreset(input.avatarPreset);
+      } else if (!normalizeSpectatorAvatarPreset(target.avatarPreset)) {
+        target.avatarPreset = getDefaultSpectatorAvatarPreset(target.id || target.nickname);
+      }
+
+      // When downgraded to spectator, remove from active basketball room seats & pending basketball invites
+      if (changingRole) {
+        const nextRooms: MatchRoom[] = [];
+        for (const room of this.db.rooms) {
+          if (isDiningRoom(room)) {
+            nextRooms.push(room);
+            continue;
+          }
+          const cleanedInvites = (room.invites ?? []).filter(
+            (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
+          );
+          const roomWithCleanInvites: MatchRoom = {
+            ...room,
+            invites: cleanedInvites,
+          };
+          const isInRoom =
+            roomWithCleanInvites.creatorId === target.id ||
+            getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
+          if (isInRoom) {
+            const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
+            if (!transfer.dissolved && transfer.room) {
+              nextRooms.push(transfer.room);
+            }
+          } else {
+            nextRooms.push(roomWithCleanInvites);
+          }
+        }
+        this.db.rooms = nextRooms;
+      }
+    } else {
+      target.avatarPreset = undefined;
+      if (input.jerseyNumber !== undefined && input.jerseyNumber !== '--') {
+        target.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
+      } else if (formatJerseyNumber(target.jerseyNumber) === '--') {
+        target.jerseyNumber = this.nextJerseyNumber();
+      }
+      if (changingDiningPermission && actor.role === 'super_admin' && !target.hiddenFromRoster) {
+        target.canCreateDining = Boolean(input.canCreateDining);
+      }
     }
 
     let rotatedToken: string | undefined;
@@ -5263,7 +5467,7 @@ export class ParkHupuStore {
     }
     this.db.rooms = nextRooms;
 
-    // 1b. Anonymize deleted user inside historical archived rooms without deleting match history
+    // 1b. Anonymize deleted user inside historical archived rooms without deleting match/dining history
     if (Array.isArray(this.db.roomHistory)) {
       this.db.roomHistory = this.db.roomHistory.map((room) => ({
         ...room,
@@ -5296,6 +5500,23 @@ export class ParkHupuStore {
             ? { ...sub, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
             : sub,
         ),
+        ...(Array.isArray(room.diningMembers)
+          ? {
+              diningMembers: room.diningMembers.map((member) =>
+                member.userId === target.id
+                  ? {
+                      ...member,
+                      userId: 'deleted',
+                      nickname: DELETED_PLAYER_DISPLAY_NAME,
+                      avatarBg: undefined,
+                      avatarPreset: undefined,
+                      role: undefined,
+                      isSystemAdmin: undefined,
+                    }
+                  : member,
+              ),
+            }
+          : {}),
       }));
     }
 
@@ -5336,6 +5557,26 @@ export class ParkHupuStore {
 
         return nextComment;
       });
+
+    // 3b. Clean notifications targeting or received by deleted user; anonymize notifications authored by deleted user
+    if (Array.isArray(this.db.notifications)) {
+      this.db.notifications = this.db.notifications
+        .filter((n) => n.recipientId !== target.id && n.playerId !== target.id)
+        .map((n) =>
+          n.actorId === target.id
+            ? {
+                ...n,
+                actorId: 'deleted',
+                actorNickname: n.anonymous ? ANONYMOUS_DISPLAY_NAME : DELETED_PLAYER_DISPLAY_NAME,
+                actorJerseyNumber: undefined,
+                actorAvatarBg: undefined,
+                actorAvatarPreset: undefined,
+                actorRole: undefined,
+                actorHiddenFromRoster: undefined,
+              }
+            : n,
+        );
+    }
 
     // 4. Remove user & presence (all old session tokens immediately fail getUserByToken)
     this.db.users.splice(targetIdx, 1);

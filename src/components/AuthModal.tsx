@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
+import { AlertCircle, Check, Eye, EyeOff, Lock } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import {
+  AVATAR_BG_PALETTE,
+  pickRandomSpectatorAvatarPreset,
+  SPECTATOR_AVATAR_PRESETS,
+  type SpectatorAvatarPresetId,
+} from '../shared/scoring';
 import type { PublicPlayer } from '../shared/types';
+import { AVATAR_BG_CLASS_MAP, PlayerAvatar, SpectatorAvatarIcon } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 
 interface AuthModalProps {
@@ -30,6 +37,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   const [registerAs, setRegisterAs] = useState<'player' | 'spectator'>('player');
+  const [spectatorPreset, setSpectatorPreset] = useState<SpectatorAvatarPresetId>(() =>
+    pickRandomSpectatorAvatarPreset(),
+  );
+  const [spectatorBg, setSpectatorBg] = useState<string>(AVATAR_BG_PALETTE[0].hex);
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -44,6 +55,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setConfirmPassword('');
       setShowRegisterPassword(false);
       setRegisterAs('player');
+      setSpectatorPreset(pickRandomSpectatorAvatarPreset());
+      setSpectatorBg(AVATAR_BG_PALETTE[0].hex);
       setError(null);
     }
   }, [open, initialMode, defaultAccount]);
@@ -87,7 +100,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await api.register(nickname, account, password, registerAs);
+      const res = await api.register(
+        nickname,
+        account,
+        password,
+        registerAs,
+        registerAs === 'spectator'
+          ? { avatarBg: spectatorBg, avatarPreset: spectatorPreset }
+          : undefined,
+      );
       setAuthToken(res.token);
       onSuccess(
         res.user,
@@ -267,6 +288,88 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             </div>
 
+            {registerAs === 'spectator' && (
+              <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3 space-y-2.5">
+                <div className="flex items-center gap-3">
+                  <PlayerAvatar
+                    nickname={nickname.trim() || '游客'}
+                    jerseyNumber="--"
+                    avatarBg={spectatorBg}
+                    avatarPreset={spectatorPreset}
+                    role="spectator"
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#141518]">选择游客专属徽章</p>
+                    <p className="text-[11px] text-[#6B7280] mt-0.5">
+                      游客无球衣号，可自由搭配观赛主题徽章与背景色
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  className="grid grid-cols-3 gap-2"
+                  role="radiogroup"
+                  aria-label="选择游客头像样式"
+                >
+                  {SPECTATOR_AVATAR_PRESETS.map((opt) => {
+                    const selected = spectatorPreset === opt.id;
+                    const bgClass = AVATAR_BG_CLASS_MAP[spectatorBg] ?? 'bg-[#1D2432] text-white';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={opt.label}
+                        title={opt.label}
+                        onClick={() => setSpectatorPreset(opt.id)}
+                        className={`min-h-[44px] px-2 py-1.5 rounded-xl border flex items-center gap-2 transition-all active:scale-95 ${
+                          selected
+                            ? 'border-[#C60100] bg-[#FEF2F2]/70 ring-1 ring-[#C60100]/40'
+                            : 'border-[#E6E8EC] bg-white hover:border-[#D1D5DB]'
+                        }`}
+                      >
+                        <span
+                          className={`w-7 h-7 rounded-lg ${bgClass} p-1 flex items-center justify-center shrink-0`}
+                        >
+                          <SpectatorAvatarIcon preset={opt.id} className="w-full h-full" />
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#141518] truncate">
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-6 gap-1.5" role="radiogroup" aria-label="选择游客头像背景色">
+                  {AVATAR_BG_PALETTE.map((option) => {
+                    const selected = spectatorBg.toUpperCase() === option.hex.toUpperCase();
+                    const bgClass = AVATAR_BG_CLASS_MAP[option.hex] ?? 'bg-[#1D2432] text-white';
+                    return (
+                      <button
+                        key={option.hex}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={option.label}
+                        title={option.label}
+                        onClick={() => setSpectatorBg(option.hex)}
+                        className={`h-7 rounded-lg ${bgClass} flex items-center justify-center transition-transform active:scale-95 ${
+                          selected
+                            ? 'ring-2 ring-offset-1 ring-[#C60100]'
+                            : 'opacity-85 hover:opacity-100'
+                        }`}
+                      >
+                        {selected && <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div>
               <label htmlFor="auth-nickname" className="block text-xs font-medium text-[#4B5563] mb-1.5">
                 {registerAs === 'spectator' ? '昵称（不可重复）' : '球场昵称（不可重复）'}
@@ -285,7 +388,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div>
               <label htmlFor="auth-account" className="block text-xs font-medium text-[#4B5563] mb-1.5">
-                球手账号（不可重复）
+                {registerAs === 'spectator' ? '登录账号（不可重复）' : '球手账号（不可重复）'}
               </label>
               <input
                 id="auth-account"

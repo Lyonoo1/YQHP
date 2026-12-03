@@ -21,8 +21,13 @@ import { api } from '../lib/api';
 import {
   AVATAR_BG_PALETTE,
   DEFAULT_INITIAL_PASSWORD,
+  SPECTATOR_AVATAR_PRESETS,
   canManageTargetAccount,
   formatJerseyNumber,
+  getDefaultSpectatorAvatarPreset,
+  normalizeSpectatorAvatarPreset,
+  pickRandomSpectatorAvatarPreset,
+  type SpectatorAvatarPresetId,
 } from '../shared/scoring';
 import type {
   AdminUserAccount,
@@ -37,6 +42,7 @@ import {
   AVATAR_BG_CLASS_MAP,
   getDefaultAvatarBgHex,
   PlayerAvatar,
+  SpectatorAvatarIcon,
   SuperAdminAvatar,
 } from './PlayerAvatar';
 
@@ -108,6 +114,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [account, setAccount] = useState('');
   const [jerseyNumber, setJerseyNumber] = useState('');
   const [avatarBg, setAvatarBg] = useState(AVATAR_BG_PALETTE[0].hex);
+  const [avatarPreset, setAvatarPreset] = useState<SpectatorAvatarPresetId>('melon');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('player');
@@ -181,6 +188,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setAccount('');
     setJerseyNumber('');
     setAvatarBg(AVATAR_BG_PALETTE[0].hex);
+    setAvatarPreset(pickRandomSpectatorAvatarPreset());
     setPassword('');
     setShowPassword(false);
     setRole('player');
@@ -195,10 +203,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setAccount(target.account);
     setJerseyNumber(target.jerseyNumber);
     setAvatarBg(target.avatarBg ?? getDefaultAvatarBgHex(target.nickname, target.jerseyNumber));
+    setAvatarPreset(
+      normalizeSpectatorAvatarPreset(target.avatarPreset) ??
+        getDefaultSpectatorAvatarPreset(target.id || target.nickname),
+    );
     setPassword('');
     setShowPassword(false);
     setRole(target.role);
-    setCanCreateDining(Boolean(target.canCreateDining));
+    setCanCreateDining(target.role === 'spectator' ? false : Boolean(target.canCreateDining));
     setAiEntryEnabled(!aiDisabledUserIds.includes(target.id));
     setFormError(null);
   };
@@ -249,14 +261,18 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
       }
       setSubmitting(true);
       try {
+        const effectiveCreateRole: UserRole = isSuperAdmin ? role : 'player';
         const res = await api.adminCreateUser({
           nickname: nickname.trim(),
           account: account.trim(),
           password,
-          jerseyNumber: role === 'spectator' ? undefined : jerseyNumber.trim() || undefined,
+          jerseyNumber:
+            effectiveCreateRole === 'spectator' ? undefined : jerseyNumber.trim() || undefined,
           avatarBg,
-          role: isSuperAdmin ? role : 'player',
-          canCreateDining: isSuperAdmin ? canCreateDining : undefined,
+          avatarPreset: effectiveCreateRole === 'spectator' ? avatarPreset : undefined,
+          role: effectiveCreateRole,
+          canCreateDining:
+            isSuperAdmin && effectiveCreateRole !== 'spectator' ? canCreateDining : undefined,
         });
         setUsers(res.users);
         onDataUpdate(res.bootstrap);
@@ -289,10 +305,18 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 ? formatJerseyNumber(jerseyNumber)
                 : undefined,
           avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
+          avatarPreset:
+            !editingUser.hiddenFromRoster && effectiveRole === 'spectator'
+              ? avatarPreset
+              : undefined,
           password: password.length > 0 ? password : undefined,
           role: canChangeRole ? role : undefined,
           canCreateDining:
-            isSuperAdmin && !editingUser.hiddenFromRoster ? canCreateDining : undefined,
+            isSuperAdmin && !editingUser.hiddenFromRoster
+              ? effectiveRole === 'spectator'
+                ? false
+                : canCreateDining
+              : undefined,
         });
         if (isSuperAdmin && !editingUser.hiddenFromRoster) {
           const wasEnabled = !aiDisabledUserIds.includes(editingUser.id);
@@ -318,7 +342,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   };
 
   const handleToggleDiningPermission = async (target: AdminUserAccount) => {
-    if (!isSuperAdmin || target.hiddenFromRoster || togglingDiningUserId) return;
+    if (
+      !isSuperAdmin ||
+      target.hiddenFromRoster ||
+      target.role === 'spectator' ||
+      togglingDiningUserId
+    ) {
+      return;
+    }
     const nextValue = !target.canCreateDining;
     setTogglingDiningUserId(target.id);
     try {
@@ -486,6 +517,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         nickname={u.nickname}
                         jerseyNumber={u.jerseyNumber}
                         avatarBg={u.avatarBg}
+                        avatarPreset={u.avatarPreset}
+                        role={u.role}
                         size="md"
                       />
                     )}
@@ -500,7 +533,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         >
                           {roleMeta.label}
                         </span>
-                        {!u.hiddenFromRoster && u.canCreateDining && (
+                        {!u.hiddenFromRoster && u.role !== 'spectator' && u.canCreateDining && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]">
                             <UtensilsCrossed className="w-2.5 h-2.5" aria-hidden="true" />
                             约饭权
@@ -524,12 +557,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
                       <p className="text-xs text-[#6B7280] mt-1.5 tabular-nums truncate">
                         账号 {u.account}
-                        {!u.hiddenFromRoster && ` · #${u.jerseyNumber}`}
+                        {!u.hiddenFromRoster && u.role !== 'spectator' && ` · #${u.jerseyNumber}`}
                         {` · ${formatShortDate(u.createdAt)}`}
                       </p>
                       <p className="text-xs text-[#6B7280] mt-1 tabular-nums truncate">
                         {u.hiddenFromRoster ? (
                           '系统账号 · 不计入评分榜与热度榜'
+                        ) : u.role === 'spectator' ? (
+                          `游客账号 · 发评 ${u.authoredCommentsCount} · 约饭 ${u.joinedRoomsCount}`
                         ) : (
                           <>
                             {`本周收评 ${u.receivedRatingsCount} · 发评 ${u.authoredCommentsCount} · 房间 ${u.joinedRoomsCount}`}
@@ -548,7 +583,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 {/* Actions */}
                 <div className="pt-3.5 border-t border-[#F3F4F6]">
                   <div className="flex items-center gap-2 flex-wrap justify-end [&>button]:flex-1">
-                    {isSuperAdmin && !u.hiddenFromRoster && (
+                    {isSuperAdmin && !u.hiddenFromRoster && u.role !== 'spectator' && (
                       <button
                         type="button"
                         disabled={togglingDiningUserId === u.id}
@@ -626,14 +661,17 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3 flex items-center gap-3">
                   <PlayerAvatar
                     nickname={previewNickname}
-                    jerseyNumber={previewJersey}
+                    jerseyNumber={role === 'spectator' ? '--' : previewJersey}
                     avatarBg={avatarBg}
+                    avatarPreset={role === 'spectator' ? avatarPreset : undefined}
+                    role={role}
                     size="md"
                   />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-[#141518] truncate">{previewNickname}</p>
                     <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums">
-                      账号 {account.trim().toUpperCase() || '--'} · #{formatJerseyNumber(previewJersey)}
+                      账号 {account.trim().toUpperCase() || '--'}
+                      {role === 'spectator' ? ' · 游客' : ` · #${formatJerseyNumber(previewJersey)}`}
                     </p>
                   </div>
                 </div>
@@ -663,7 +701,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                   onChange={(e) => setNickname(e.target.value)}
                   maxLength={16}
                   required
-                  placeholder="例如：园区库里"
+                  placeholder={role === 'spectator' ? '例如：场边吃瓜群众' : '例如：园区库里'}
                   className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                 />
               </div>
@@ -712,7 +750,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
               {!editingUser?.hiddenFromRoster && (
                 <>
-                  {role !== 'spectator' && (
+                  {role !== 'spectator' ? (
                     <div>
                       <label
                         htmlFor="admin-form-jersey"
@@ -731,6 +769,47 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         placeholder="如：08、23、99"
                         className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                       />
+                    </div>
+                  ) : (
+                    <div>
+                      <span className="block text-xs font-semibold text-[#4B5563] mb-2">
+                        游客专属徽章
+                      </span>
+                      <div
+                        className="grid grid-cols-3 gap-2"
+                        role="radiogroup"
+                        aria-label="选择游客头像样式"
+                      >
+                        {SPECTATOR_AVATAR_PRESETS.map((opt) => {
+                          const selected = avatarPreset === opt.id;
+                          const bgClass = AVATAR_BG_CLASS_MAP[avatarBg] ?? 'bg-[#1D2432] text-white';
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              aria-label={opt.label}
+                              title={opt.label}
+                              onClick={() => setAvatarPreset(opt.id)}
+                              className={`min-h-[44px] px-2 py-1.5 rounded-xl border flex items-center gap-2 transition-all active:scale-95 ${
+                                selected
+                                  ? 'border-[#C60100] bg-[#FEF2F2]/70 ring-1 ring-[#C60100]/40'
+                                  : 'border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#D1D5DB]'
+                              }`}
+                            >
+                              <span
+                                className={`w-7 h-7 rounded-lg ${bgClass} p-1 flex items-center justify-center shrink-0`}
+                              >
+                                <SpectatorAvatarIcon preset={opt.id} className="w-full h-full" />
+                              </span>
+                              <span className="text-[11px] font-semibold text-[#141518] truncate">
+                                {opt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -766,8 +845,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 </>
               )}
 
-              {/* Dining Creation Permission Toggle (super_admin only, non-hidden users) */}
-              {isSuperAdmin && !editingUser?.hiddenFromRoster && (
+              {/* Dining Creation Permission Toggle (super_admin only, non-hidden non-spectator users) */}
+              {isSuperAdmin && !editingUser?.hiddenFromRoster && role !== 'spectator' && (
                 <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB]/70 p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -856,7 +935,10 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                       type="button"
                       role="radio"
                       aria-checked={role === 'spectator'}
-                      onClick={() => setRole('spectator')}
+                      onClick={() => {
+                        setRole('spectator');
+                        setCanCreateDining(false);
+                      }}
                       className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         role === 'spectator'
                           ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
@@ -977,7 +1059,12 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                   确认永久删除「{deleteTarget.nickname}」？
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-1 tabular-nums">
-                  账号 {deleteTarget.account} · #{deleteTarget.jerseyNumber}
+                  账号 {deleteTarget.account}
+                  {deleteTarget.role === 'spectator'
+                    ? ' · 游客'
+                    : deleteTarget.jerseyNumber !== '--'
+                      ? ` · #${deleteTarget.jerseyNumber}`
+                      : ''}
                 </p>
               </div>
             </div>

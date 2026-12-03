@@ -313,12 +313,14 @@ async function startServer() {
       });
       return;
     }
-    const { nickname, account, password, registerAs } = req.body ?? {};
+    const { nickname, account, password, registerAs, avatarBg, avatarPreset } = req.body ?? {};
     const result = store.register({
       nickname: String(nickname ?? ''),
       account: String(account ?? ''),
       password: String(password ?? ''),
       registerAs: registerAs === 'spectator' ? 'spectator' : 'player',
+      avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+      avatarPreset: typeof avatarPreset === 'string' ? avatarPreset : undefined,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -352,7 +354,8 @@ async function startServer() {
   });
 
   router.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { nickname, account, currentPassword, password, jerseyNumber, avatarBg } = req.body ?? {};
+    const { nickname, account, currentPassword, password, jerseyNumber, avatarBg, avatarPreset } =
+      req.body ?? {};
     const result = store.updateProfile(req.user!, {
       nickname: typeof nickname === 'string' ? nickname : undefined,
       account: typeof account === 'string' ? account : undefined,
@@ -360,6 +363,7 @@ async function startServer() {
       password: typeof password === 'string' ? password : undefined,
       jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
       avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+      avatarPreset: typeof avatarPreset === 'string' ? avatarPreset : undefined,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -403,14 +407,23 @@ async function startServer() {
   );
 
   router.post('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
-    const { nickname, account, password, jerseyNumber, avatarBg, role, canCreateDining } =
-      req.body ?? {};
+    const {
+      nickname,
+      account,
+      password,
+      jerseyNumber,
+      avatarBg,
+      avatarPreset,
+      role,
+      canCreateDining,
+    } = req.body ?? {};
     const result = store.adminCreateUser(req.user!, {
       nickname: String(nickname ?? ''),
       account: String(account ?? ''),
       password: String(password ?? ''),
       jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
       avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+      avatarPreset: typeof avatarPreset === 'string' ? avatarPreset : undefined,
       role: typeof role === 'string' ? (role as UserRole) : undefined,
       canCreateDining: typeof canCreateDining === 'boolean' ? canCreateDining : undefined,
     });
@@ -431,14 +444,23 @@ async function startServer() {
     requireAuth,
     requireAdmin,
     (req: AuthedRequest, res: Response) => {
-      const { nickname, account, password, jerseyNumber, avatarBg, role, canCreateDining } =
-        req.body ?? {};
+      const {
+        nickname,
+        account,
+        password,
+        jerseyNumber,
+        avatarBg,
+        avatarPreset,
+        role,
+        canCreateDining,
+      } = req.body ?? {};
       const result = store.adminUpdateUser(req.user!, String(req.params.userId), {
         nickname: typeof nickname === 'string' ? nickname : undefined,
         account: typeof account === 'string' ? account : undefined,
         password: typeof password === 'string' ? password : undefined,
         jerseyNumber: typeof jerseyNumber === 'string' ? jerseyNumber : undefined,
         avatarBg: typeof avatarBg === 'string' ? avatarBg : undefined,
+        avatarPreset: typeof avatarPreset === 'string' ? avatarPreset : undefined,
         role: typeof role === 'string' ? (role as UserRole) : undefined,
         canCreateDining: typeof canCreateDining === 'boolean' ? canCreateDining : undefined,
       });

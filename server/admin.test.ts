@@ -414,3 +414,250 @@ test('getPublicPlayerActivity strictly hides sensitive user fields, anonymous au
   }
 });
 
+test('spectator dining permission is blocked, downgrade cleans active basketball rooms/invites, public activity works for spectators, and delete cleans diningMembers & notifications', () => {
+  const dir = createTempDir();
+  try {
+    const store = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+    const sa = store.login('yadmin', 'yqhp');
+    const yy01 = store.login('YY01', '123456');
+    const yy02 = store.login('YY02', '123456');
+    assert.equal(sa.ok && yy01.ok && yy02.ok, true);
+    if (!sa.ok || !yy01.ok || !yy02.ok) return;
+
+    // 1. Admin cannot create a spectator with canCreateDining=true
+    const badCreate = store.adminCreateUser(sa.user, {
+      nickname: '违规游客',
+      account: 'BADSPEC',
+      password: 'password123',
+      role: 'spectator',
+      canCreateDining: true,
+    });
+    assert.equal(badCreate.ok, false);
+    if (!badCreate.ok) assert.equal(badCreate.status, 400);
+
+    // 2. Register a normal player, grant dining permission, put them in basketball + dining rooms + pending invite
+    const targetReg = store.register({
+      nickname: '待降级球手',
+      account: 'DEMOTE1',
+      password: 'password123',
+    });
+    assert.equal(targetReg.ok, true);
+    if (!targetReg.ok) return;
+
+    const grantDining = store.adminUpdateUser(sa.user, targetReg.user.id, { canCreateDining: true });
+    assert.equal(grantDining.ok, true);
+    if (!grantDining.ok) return;
+    assert.equal(grantDining.user.canCreateDining, true);
+
+    const scheduledAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    const ballRoom = store.createRoom(targetReg.user, {
+      title: '即将降级球局',
+      mode: 'half_3v3',
+      courtNote: '东区1号场',
+      scheduledAt,
+    });
+    assert.equal(ballRoom.ok, true);
+    if (!ballRoom.ok) return;
+    assert.equal(store.joinRoom(yy01.user, ballRoom.room.id, 'blue').ok, true);
+    assert.equal(store.inviteToRoom(targetReg.user, ballRoom.room.id, yy02.user.id, 'red').ok, true);
+
+    const diningRoom = store.createRoom(sa.user, {
+      title: '保留的约饭局',
+      mode: 'dining',
+      courtNote: '园区烤肉',
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      scheduledAt,
+    });
+    assert.equal(diningRoom.ok, true);
+    if (!diningRoom.ok) return;
+    const reqRes = store.requestJoinDining(targetReg.user, diningRoom.room.id);
+    assert.equal(reqRes.ok, true);
+    if (!reqRes.ok) return;
+    const reqId = reqRes.room.joinRequests?.find((r) => r.userId === targetReg.user.id)?.id;
+    assert.ok(reqId);
+    assert.equal(store.respondDiningJoinRequest(sa.user, diningRoom.room.id, reqId, 'approve').ok, true);
+
+    // Downgrade player -> spectator: rejects if canCreateDining=true is passed
+    const badDowngrade = store.adminUpdateUser(sa.user, targetReg.user.id, {
+      role: 'spectator',
+      canCreateDining: true,
+    });
+    assert.equal(badDowngrade.ok, false);
+
+    // Proper downgrade: removes from basketball room & invites, transfers host to yy01, revokes canCreateDining, keeps dining membership
+    const downgraded = store.adminUpdateUser(sa.user, targetReg.user.id, {
+      role: 'spectator',
+    });
+    assert.equal(downgraded.ok, true);
+    if (!downgraded.ok) return;
+    assert.equal(downgraded.user.role, 'spectator');
+    assert.equal(downgraded.user.jerseyNumber, '--');
+    assert.equal(downgraded.user.canCreateDining, false);
+    assert.ok(downgraded.user.avatarPreset);
+
+    const bootAfterDowngrade = store.getBootstrap(yy01.user);
+    const updatedBallRoom = bootAfterDowngrade.rooms.find((r) => r.id === ballRoom.room.id);
+    assert.ok(updatedBallRoom);
+    assert.equal(updatedBallRoom.creatorId, yy01.user.id);
+    assert.equal(
+      updatedBallRoom.redTeam.some((s) => s?.userId === targetReg.user.id),
+      false,
+    );
+    assert.equal((updatedBallRoom.invites ?? []).length, 0);
+
+    const updatedDiningRoom = bootAfterDowngrade.rooms.find((r) => r.id === diningRoom.room.id);
+    assert.ok(updatedDiningRoom);
+    assert.equal(
+      updatedDiningRoom.diningMembers?.some((m) => m.userId === targetReg.user.id),
+      true,
+    );
+
+    // 3. Public activity works for spectators and strictly hides their anonymous comments
+    assert.equal(store.ratePlayer(downgraded.user, yy01.user.id, 4.5, '公开围观点评', false).ok, true);
+    assert.equal(store.addComment(downgraded.user, yy01.user.id, '游客匿名吐槽', true).ok, true);
+
+    const specActivity = store.getPublicPlayerActivity(downgraded.user.id);
+    assert.equal(specActivity.ok, true);
+    if (!specActivity.ok) return;
+    assert.equal(specActivity.activity.user.isSpectator, true);
+    assert.equal('role' in (specActivity.activity.user as unknown as Record<string, unknown>), false);
+    assert.ok(specActivity.activity.user.avatarPreset);
+    assert.equal(specActivity.activity.givenRatings.length, 1);
+    assert.equal(specActivity.activity.receivedRatings.length, 0);
+    assert.equal(
+      specActivity.activity.authoredComments.some((c) => c.content === '公开围观点评'),
+      true,
+    );
+    assert.equal(
+      specActivity.activity.authoredComments.some((c) => c.content === '游客匿名吐槽'),
+      false,
+    );
+    assert.equal(
+      specActivity.activity.joinedRooms.some((r) => r.roomId === diningRoom.room.id),
+      true,
+    );
+
+    // 4. Start & end dining room (moves to roomHistory) then delete user -> roomHistory.diningMembers anonymized & notifications cleaned
+    assert.equal(store.updateRoomStatus(sa.user, diningRoom.room.id, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(sa.user, diningRoom.room.id, 'ended').ok, true);
+    const delRes = store.adminDeleteUser(sa.user, downgraded.user.id);
+    assert.equal(delRes.ok, true);
+
+    const bootAfterDel = store.getBootstrap(yy01.user);
+    const archivedDining = bootAfterDel.roomHistory.find((r) => r.id === diningRoom.room.id);
+    assert.ok(archivedDining);
+    assert.equal(
+      archivedDining.diningMembers?.some((m) => m.userId === downgraded.user.id),
+      false,
+    );
+    const deletedDiningMember = archivedDining.diningMembers?.find(
+      (m) => m.userId === 'deleted' && m.nickname === DELETED_PLAYER_DISPLAY_NAME,
+    );
+    assert.ok(deletedDiningMember);
+    assert.equal(deletedDiningMember.avatarPreset, undefined);
+    assert.equal(deletedDiningMember.avatarBg, undefined);
+    assert.equal(deletedDiningMember.role, undefined);
+
+    // Notification authored by deleted spectator on yy01 is anonymized (actorId='deleted')
+    const notifFromDeleted = (bootAfterDel.notifications ?? []).find(
+      (n) => n.content === '公开围观点评',
+    );
+    assert.ok(notifFromDeleted);
+    assert.equal(notifFromDeleted.actorId, 'deleted');
+    assert.equal(notifFromDeleted.actorNickname, DELETED_PLAYER_DISPLAY_NAME);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('demoted dining host cannot generate/copy dining invite tokens and archived basketball slots enrich spectator avatarPreset', () => {
+  const dir = createTempDir();
+  try {
+    const store = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+    const sa = store.login('yadmin', 'yqhp');
+    const yy01 = store.login('YY01', '123456');
+    const yy02 = store.login('YY02', '123456');
+    const yy03 = store.login('YY03', '123456');
+    assert.equal(sa.ok && yy01.ok && yy02.ok && yy03.ok, true);
+    if (!sa.ok || !yy01.ok || !yy02.ok || !yy03.ok) return;
+
+    // Grant yy02 dining permission and let yy02 create a dining room + invite yy03
+    assert.equal(
+      store.adminUpdateUser(sa.user, yy02.user.id, { canCreateDining: true }).ok,
+      true,
+    );
+    const diningHostBoot = store.getBootstrap(yy02.user);
+    const diningRoom = store.createRoom(diningHostBoot.currentUser!, {
+      mode: 'dining',
+      title: '房主降级测试饭局',
+      courtNote: '园区川菜馆',
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      scheduledAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+    });
+    assert.equal(diningRoom.ok, true);
+    if (!diningRoom.ok) return;
+
+    const inv = store.inviteToRoom(diningHostBoot.currentUser!, diningRoom.room.id, yy03.user.id, 'dining');
+    assert.equal(inv.ok, true);
+    if (!inv.ok) return;
+
+    // Also archive a basketball room where yy02 played as starter
+    const bball = store.createRoom(yy02.user, {
+      title: '历史篮球局',
+      mode: 'half_3v3',
+      courtNote: '东区2号场',
+      scheduledAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+    assert.equal(bball.ok, true);
+    if (!bball.ok) return;
+    assert.equal(store.updateRoomStatus(yy02.user, bball.room.id, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(yy02.user, bball.room.id, 'ended').ok, true);
+
+    // Demote yy02 to spectator with chosen avatarPreset 'ticket'
+    const demote = store.adminUpdateUser(sa.user, yy02.user.id, {
+      role: 'spectator',
+      avatarPreset: 'ticket',
+    });
+    assert.equal(demote.ok, true);
+    if (!demote.ok) return;
+
+    // Demoted spectator dining host must be blocked from generating/copying invite tokens & inviting
+    const exclusiveTokenRes = store.getDiningInviteToken(
+      demote.user,
+      diningRoom.room.id,
+      inv.inviteId,
+    );
+    assert.equal(exclusiveTokenRes.ok, false);
+    if (!exclusiveTokenRes.ok) assert.equal(exclusiveTokenRes.status, 403);
+
+    const openTokenRes = store.getDiningOpenInviteToken(demote.user, diningRoom.room.id);
+    assert.equal(openTokenRes.ok, false);
+    if (!openTokenRes.ok) assert.equal(openTokenRes.status, 403);
+
+    const inviteAgainRes = store.inviteToRoom(demote.user, diningRoom.room.id, yy01.user.id, 'dining');
+    assert.equal(inviteAgainRes.ok, false);
+    if (!inviteAgainRes.ok) assert.equal(inviteAgainRes.status, 403);
+
+    // Historical basketball slot enriches demoted user's live spectator role and avatarPreset
+    const boot = store.getBootstrap(yy01.user);
+    const archivedBball = boot.roomHistory.find((r) => r.id === bball.room.id);
+    assert.ok(archivedBball);
+    const demotedSlot = archivedBball.redTeam.find((m) => m?.userId === yy02.user.id);
+    assert.ok(demotedSlot);
+    assert.equal(demotedSlot.role, 'spectator');
+    assert.equal(demotedSlot.avatarPreset, 'ticket');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+

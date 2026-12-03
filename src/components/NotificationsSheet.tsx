@@ -322,8 +322,15 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                     ) : (
                       <PlayerAvatar
                         nickname={item.actorNickname}
-                        jerseyNumber={item.actorJerseyNumber ?? ''}
+                        jerseyNumber={
+                          item.actorJerseyNumber ?? (item.actorRole === 'spectator' ? '--' : '')
+                        }
                         avatarBg={item.actorAvatarBg}
+                        avatarPreset={item.actorAvatarPreset}
+                        role={item.actorRole}
+                        isSystemAdmin={Boolean(
+                          item.actorHiddenFromRoster && item.actorRole === 'super_admin',
+                        )}
                         size="sm"
                       />
                     )}

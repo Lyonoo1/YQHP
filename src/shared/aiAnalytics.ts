@@ -394,6 +394,7 @@ export function buildAiAnalytics(params: {
         account: log.account,
         jerseyNumber: log.jerseyNumber,
         avatarBg: log.avatarBg,
+        avatarPreset: log.avatarPreset,
         role: log.role,
         disabled: disabledSet.has(log.userId),
         calls: 1,
@@ -426,6 +427,7 @@ export function buildAiAnalytics(params: {
         existing.account = log.account;
         existing.jerseyNumber = log.jerseyNumber;
         existing.avatarBg = log.avatarBg;
+        existing.avatarPreset = log.avatarPreset;
       }
     }
   }

@@ -1152,6 +1152,31 @@ test('spectators are blocked from basketball rooms but can join dining rooms', (
     assert.equal(specJoinBall.ok, false);
     if (!specJoinBall.ok) assert.equal(specJoinBall.status, 403);
 
+    // Spectator cannot invite anyone into a basketball room
+    const otherPlayer = store.login('YY01', '123456');
+    assert.equal(otherPlayer.ok, true);
+    if (!otherPlayer.ok) return;
+    const specInviteBall = store.inviteToRoom(
+      specReg.user,
+      ballRoom.room.id,
+      otherPlayer.user.id,
+      'blue',
+    );
+    assert.equal(specInviteBall.ok, false);
+    if (!specInviteBall.ok) assert.equal(specInviteBall.status, 403);
+
+    // Spectator cannot create dining rooms either
+    const specCreateDining = store.createRoom(specReg.user, {
+      mode: 'dining',
+      title: '游客想开的饭局',
+      courtNote: '园区食堂',
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      scheduledAt,
+    });
+    assert.equal(specCreateDining.ok, false);
+    if (!specCreateDining.ok) assert.equal(specCreateDining.status, 403);
+
     // Super admin creates dining room -> spectator CAN request and join dining room
     const superLogin = store.login('yadmin', 'yqhp');
     assert.equal(superLogin.ok, true);

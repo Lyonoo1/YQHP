@@ -92,6 +92,7 @@ interface RoomsViewProps {
   rooms: MatchRoom[];
   roomHistory: MatchRoom[];
   players: PlayerSummary[];
+  spectators?: PublicPlayer[];
   currentUser: PublicPlayer | null;
   focusRoomRequest?: { roomId: string; seq: number } | null;
   onFocusRoomHandled?: () => void;
@@ -128,6 +129,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   rooms,
   roomHistory,
   players,
+  spectators = [],
   currentUser,
   focusRoomRequest,
   onFocusRoomHandled,
@@ -198,6 +200,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     room: MatchRoom;
   } | null>(null);
 
+  const isSpectator = currentUser?.role === 'spectator';
   const allowCreateDining = canCreateDiningRoom(currentUser);
   const allowDeleteHistory = canDeleteRoomHistory(currentUser);
 
@@ -535,6 +538,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onRequireAuth();
       return;
     }
+    if (currentUser.role === 'spectator') {
+      return;
+    }
     if (!canCreateDiningRoom(currentUser) && courtType === 'dining') {
       setCourtType('half');
       setMode('half_3v3');
@@ -753,6 +759,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const openInviteModal = (roomId: string, team: RoomTeamSlot) => {
     if (!currentUser) {
       onRequireAuth();
+      return;
+    }
+    if (currentUser.role === 'spectator') {
       return;
     }
     setInviteModalState({ roomId, team });
@@ -1225,7 +1234,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               <Users className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
               <p className="text-sm font-semibold text-[#374151]">当前还没有约球房间</p>
               <p className="text-xs text-[#9CA3AF] mt-1">
-                点击右上角「创建房间」开启半场或全场自定义对局
+                {isSpectator
+                  ? '暂无进行中的约球或约饭房间，有新场次时会第一时间展示'
+                  : '点击右上角「创建房间」开启半场或全场自定义对局'}
               </p>
             </div>
           ) : (
@@ -1361,7 +1372,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 <span className={`text-xs font-bold ${team.theme.text}`}>
                                   {team.label} ({teamFilled}/{room.teamSize})
                                 </span>
-                                {!isStarted && teamFilled < room.teamSize && (
+                                {!isStarted && !isSpectator && teamFilled < room.teamSize && (
                                   <button
                                     type="button"
                                     onClick={() => openInviteModal(room.id, team.slot)}
@@ -1451,6 +1462,21 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     >
                                       空位
                                     </div>
+                                  );
+                                }
+
+                                if (isSpectator) {
+                                  return (
+                                    <button
+                                      key={`${team.slot}-spectator-empty-${slotIdx}`}
+                                      type="button"
+                                      disabled
+                                      data-testid={`spectator-disabled-slot-${team.slot}-${slotIdx}`}
+                                      aria-label={`${team.label} ${slotIdx + 1}号位空位（游客不可加入）`}
+                                      className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6]/80 text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center cursor-not-allowed select-none"
+                                    >
+                                      空位
+                                    </button>
                                   );
                                 }
 
@@ -1571,7 +1597,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       红队替补 ({redBench.length}/{perTeamLimit})
                                     </span>
                                   </div>
-                                  {canJoinRedBench && (
+                                  {!isSpectator && canJoinRedBench && (
                                     <button
                                       type="button"
                                       disabled={isBusy}
@@ -1585,16 +1611,28 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 </div>
                                 {redBench.map((sub) => renderBenchMemberCard(sub, 'red'))}
                                 {canJoinRedBench ? (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleJoinSlot(room.id, 'bench_red')}
-                                    aria-label={`加入 ${room.title} 红队替补`}
-                                    className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/45 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
-                                  >
-                                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                                    <span>红队替补</span>
-                                  </button>
+                                  isSpectator ? (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      data-testid="spectator-disabled-bench-red"
+                                      aria-label="红队替补空位（游客不可加入）"
+                                      className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6]/80 text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center cursor-not-allowed select-none"
+                                    >
+                                      替补空位
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleJoinSlot(room.id, 'bench_red')}
+                                      aria-label={`加入 ${room.title} 红队替补`}
+                                      className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/45 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
+                                    >
+                                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                                      <span>红队替补</span>
+                                    </button>
+                                  )
                                 ) : (
                                   redBench.length === 0 && (
                                     <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
@@ -1613,7 +1651,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       蓝队替补 ({blueBench.length}/{perTeamLimit})
                                     </span>
                                   </div>
-                                  {canJoinBlueBench && (
+                                  {!isSpectator && canJoinBlueBench && (
                                     <button
                                       type="button"
                                       disabled={isBusy}
@@ -1627,16 +1665,28 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 </div>
                                 {blueBench.map((sub) => renderBenchMemberCard(sub, 'blue'))}
                                 {canJoinBlueBench ? (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleJoinSlot(room.id, 'bench_blue')}
-                                    aria-label={`加入 ${room.title} 蓝队替补`}
-                                    className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
-                                  >
-                                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                                    <span>蓝队替补</span>
-                                  </button>
+                                  isSpectator ? (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      data-testid="spectator-disabled-bench-blue"
+                                      aria-label="蓝队替补空位（游客不可加入）"
+                                      className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6]/80 text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center cursor-not-allowed select-none"
+                                    >
+                                      替补空位
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleJoinSlot(room.id, 'bench_blue')}
+                                      aria-label={`加入 ${room.title} 蓝队替补`}
+                                      className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
+                                    >
+                                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                                      <span>蓝队替补</span>
+                                    </button>
+                                  )
                                 ) : (
                                   blueBench.length === 0 && (
                                     <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
@@ -1732,7 +1782,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         撤回
                                       </button>
                                     </div>
-                                  ) : (
+                                  ) : !isSpectator ? (
                                     <button
                                       type="button"
                                       onClick={() => handleCopyPendingInviteLink(room, inv)}
@@ -1742,7 +1792,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       <Link2 className="w-3 h-3" />
                                       <span>复制邀请</span>
                                     </button>
-                                  )}
+                                  ) : null}
                                 </div>
                               );
                             })}
@@ -1787,36 +1837,38 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           </button>
                         </div>
                       ) : null
-                    ) : (
+                    ) : !isSpectator || inRoom || canManage ? (
                       <div className="px-3.5 py-2.5 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-2 text-xs">
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              const { red: redBench, blue: blueBench } =
-                                getBenchMembersBySide(room);
-                              const perTeamLimit = getPerTeamBenchLimit(room);
-                              const openStarterTeam = roomTeams.find(
-                                (t) => t.members.filter(Boolean).length < room.teamSize,
-                              );
-                              const defaultTeam: RoomTeamSlot = openStarterTeam
-                                ? openStarterTeam.slot
-                                : room.benchLimit > 0
-                                  ? redBench.length < perTeamLimit
-                                    ? 'bench_red'
-                                    : blueBench.length < perTeamLimit
-                                      ? 'bench_blue'
-                                      : 'bench_red'
-                                  : 'red';
-                              openInviteModal(room.id, defaultTeam);
-                            }}
-                            aria-label={`邀请球手进入 ${room.title}`}
-                            className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 text-[#C60100] hover:bg-[#FEF2F2] font-medium flex items-center gap-1"
-                          >
-                            <UserPlus className="w-3.5 h-3.5" />
-                            <span>邀请</span>
-                          </button>
+                          {!isSpectator && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                const { red: redBench, blue: blueBench } =
+                                  getBenchMembersBySide(room);
+                                const perTeamLimit = getPerTeamBenchLimit(room);
+                                const openStarterTeam = roomTeams.find(
+                                  (t) => t.members.filter(Boolean).length < room.teamSize,
+                                );
+                                const defaultTeam: RoomTeamSlot = openStarterTeam
+                                  ? openStarterTeam.slot
+                                  : room.benchLimit > 0
+                                    ? redBench.length < perTeamLimit
+                                      ? 'bench_red'
+                                      : blueBench.length < perTeamLimit
+                                        ? 'bench_blue'
+                                        : 'bench_red'
+                                    : 'red';
+                                openInviteModal(room.id, defaultTeam);
+                              }}
+                              aria-label={`邀请球手进入 ${room.title}`}
+                              className="min-h-[36px] px-2.5 rounded-lg border border-[#C60100]/35 text-[#C60100] hover:bg-[#FEF2F2] font-medium flex items-center gap-1"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>邀请</span>
+                            </button>
+                          )}
 
                           {inRoom && (
                             <button
@@ -1846,7 +1898,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           )}
                         </div>
                       </div>
-                    )}
+                    ) : null}
                   </article>
                 );
               })}
@@ -2065,6 +2117,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 nickname={member.nickname}
                                 jerseyNumber={member.jerseyNumber}
                                 avatarBg={member.avatarBg}
+                                avatarPreset={member.avatarPreset}
+                                role={member.role}
                                 size="sm"
                               />
                             );
@@ -2172,6 +2226,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         nickname={member.nickname}
                                         jerseyNumber={member.jerseyNumber}
                                         avatarBg={member.avatarBg}
+                                        avatarPreset={member.avatarPreset}
+                                        role={member.role}
                                         size="sm"
                                       />
                                       <div className="min-w-0 flex-1 flex items-center gap-1">
@@ -2258,6 +2314,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     nickname={sub.nickname}
                                     jerseyNumber={sub.jerseyNumber}
                                     avatarBg={sub.avatarBg}
+                                    avatarPreset={sub.avatarPreset}
+                                    role={sub.role}
                                     size="sm"
                                   />
                                   <div className="flex items-center gap-1 min-w-0 flex-1">
@@ -3194,6 +3252,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         room={inviteTargetRoom}
         initialTeam={inviteModalState?.team ?? 'red'}
         players={players}
+        spectators={spectators}
         currentUser={currentUser}
         onClose={() => setInviteModalState(null)}
         onDataUpdate={onDataUpdate}

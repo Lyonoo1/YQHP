@@ -224,3 +224,89 @@ test('RegisterRateLimiter allows 10 registrations per IP per hour and rejects th
   assert.equal(afterWindow.allowed, true);
 });
 
+test('spectator avatarPreset lifecycle, comment/notification author metadata, and super_admin non-00 metadata', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const targetPlayer = store.login('YY01', '123456');
+    const superAdmin = store.login('yadmin', 'yqhp');
+    assert.equal(targetPlayer.ok && superAdmin.ok, true);
+    if (!targetPlayer.ok || !superAdmin.ok) return;
+
+    // Register spectator with explicit avatarPreset and avatarBg
+    const specReg = store.register({
+      nickname: '爆米花游客',
+      account: 'SPECA1',
+      password: 'password123',
+      registerAs: 'spectator',
+      avatarPreset: 'popcorn',
+      avatarBg: '#C60100',
+    });
+    assert.equal(specReg.ok, true);
+    if (!specReg.ok) return;
+    assert.equal(specReg.user.avatarPreset, 'popcorn');
+    assert.equal(specReg.user.avatarBg, '#C60100');
+    assert.equal(specReg.user.canCreateDining, false);
+
+    // Invalid avatarPreset is rejected on profile update
+    const badPreset = store.updateProfile(specReg.user, { avatarPreset: 'invalid_icon' });
+    assert.equal(badPreset.ok, false);
+
+    // Valid avatarPreset update persists
+    const goodPreset = store.updateProfile(specReg.user, { avatarPreset: 'whistle' });
+    assert.equal(goodPreset.ok, true);
+    if (!goodPreset.ok) return;
+    assert.equal(goodPreset.user.avatarPreset, 'whistle');
+
+    // Spectator posts a public comment and an anonymous comment; super_admin posts a public comment
+    assert.equal(store.addComment(goodPreset.user, targetPlayer.user.id, '场边吹哨围观', false).ok, true);
+    assert.equal(store.addComment(goodPreset.user, targetPlayer.user.id, '匿名吃瓜一条', true).ok, true);
+    assert.equal(store.addComment(superAdmin.user, targetPlayer.user.id, '超管点评一下', false).ok, true);
+
+    const boot = store.getBootstrap(targetPlayer.user);
+    assert.equal(
+      boot.spectators?.some((s) => s.id === goodPreset.user.id && s.avatarPreset === 'whistle'),
+      true,
+    );
+
+    const comments = boot.commentsByPlayer[targetPlayer.user.id] ?? [];
+    const specPublic = comments.find((c) => c.content === '场边吹哨围观');
+    assert.ok(specPublic);
+    assert.equal(specPublic.authorRole, 'spectator');
+    assert.equal(specPublic.authorAvatarPreset, 'whistle');
+    assert.equal(specPublic.authorAvatarBg, '#C60100');
+
+    const specAnon = comments.find((c) => c.content === '匿名吃瓜一条');
+    assert.ok(specAnon);
+    assert.equal(specAnon.authorRole, undefined);
+    assert.equal(specAnon.authorAvatarPreset, undefined);
+    assert.equal(specAnon.authorAvatarBg, undefined);
+
+    const adminPublic = comments.find((c) => c.content === '超管点评一下');
+    assert.ok(adminPublic);
+    assert.equal(adminPublic.authorRole, 'super_admin');
+    assert.equal(adminPublic.authorHiddenFromRoster, true);
+
+    // Notifications carry enriched actor metadata for both spectator and super_admin
+    const specNotif = (boot.notifications ?? []).find((n) => n.content === '场边吹哨围观');
+    assert.ok(specNotif);
+    assert.equal(specNotif.actorRole, 'spectator');
+    assert.equal(specNotif.actorAvatarPreset, 'whistle');
+
+    const adminNotif = (boot.notifications ?? []).find((n) => n.content === '超管点评一下');
+    assert.ok(adminNotif);
+    assert.equal(adminNotif.actorRole, 'super_admin');
+    assert.equal(adminNotif.actorHiddenFromRoster, true);
+
+    // Switching spectator to player clears avatarPreset
+    const switched = store.switchToPlayer(goodPreset.user);
+    assert.equal(switched.ok, true);
+    if (!switched.ok) return;
+    assert.equal(switched.user.role, 'player');
+    assert.equal(switched.user.avatarPreset, undefined);
+    assert.notEqual(switched.user.jerseyNumber, '--');
+  } finally {
+    cleanup();
+  }
+});
+
+

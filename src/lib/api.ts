@@ -133,10 +133,18 @@ export const api = {
     account: string,
     password: string,
     registerAs: 'player' | 'spectator' = 'player',
+    options?: { avatarBg?: string; avatarPreset?: string },
   ): Promise<{ token: string; user: PublicPlayer }> {
     return request('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ nickname, account, password, registerAs }),
+      body: JSON.stringify({
+        nickname,
+        account,
+        password,
+        registerAs,
+        avatarBg: options?.avatarBg,
+        avatarPreset: options?.avatarPreset,
+      }),
     });
   },
 
@@ -167,6 +175,7 @@ export const api = {
     password?: string;
     jerseyNumber?: string;
     avatarBg?: string;
+    avatarPreset?: string;
   }): Promise<BootstrapResponse> {
     const res = await request<BootstrapResponse & { token?: string }>('/api/auth/profile', {
       method: 'PATCH',
@@ -519,6 +528,7 @@ export const api = {
     password: string;
     jerseyNumber?: string;
     avatarBg?: string;
+    avatarPreset?: string;
     role?: UserRole;
     canCreateDining?: boolean;
   }): Promise<{
@@ -540,6 +550,7 @@ export const api = {
       password?: string;
       jerseyNumber?: string;
       avatarBg?: string;
+      avatarPreset?: string;
       role?: UserRole;
       canCreateDining?: boolean;
     },

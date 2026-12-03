@@ -348,6 +348,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                         nickname={member.nickname}
                         jerseyNumber={member.jerseyNumber}
                         avatarBg={member.avatarBg}
+                        avatarPreset={member.avatarPreset}
+                        role={member.role}
                         size="sm"
                       />
                     </button>
@@ -365,7 +367,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                       )}
                     </div>
                     <span className="block text-[10px] text-[#9CA3AF] leading-none mt-0.5">
-                      {isMe ? '我' : '已入局'}
+                      {isMe ? '我' : member.role === 'spectator' ? '游客 · 已入局' : '已入局'}
                     </span>
                   </div>
                   {canKick && (
@@ -406,6 +408,8 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                       nickname={req.nickname}
                       jerseyNumber={req.jerseyNumber}
                       avatarBg={req.avatarBg}
+                      avatarPreset={req.avatarPreset}
+                      role={req.role}
                       size="sm"
                     />
                     <div className="min-w-0 flex-1">
@@ -470,20 +474,22 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isBusy || isCopying}
-                        onClick={() => void handleCopyInviteClick(inv)}
-                        aria-label={`复制给 ${inv.inviteeNickname} 的专属链接`}
-                        className="min-h-[32px] px-2 rounded-md border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] text-[11px] font-semibold flex items-center gap-0.5 whitespace-nowrap disabled:opacity-45"
-                      >
-                        {isCopied ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <Link2 className="w-3 h-3" />
-                        )}
-                        <span>{isCopied ? '已复制' : '复制专属链接'}</span>
-                      </button>
+                      {currentUser?.role !== 'spectator' && (
+                        <button
+                          type="button"
+                          disabled={isBusy || isCopying}
+                          onClick={() => void handleCopyInviteClick(inv)}
+                          aria-label={`复制给 ${inv.inviteeNickname} 的专属链接`}
+                          className="min-h-[32px] px-2 rounded-md border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] text-[11px] font-semibold flex items-center gap-0.5 whitespace-nowrap disabled:opacity-45"
+                        >
+                          {isCopied ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Link2 className="w-3 h-3" />
+                          )}
+                          <span>{isCopied ? '已复制' : '复制专属链接'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy || cancelingInviteIds.has(inv.id)}
@@ -644,16 +650,18 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  disabled={isBusy || isFull}
-                  onClick={() => onOpenInvite(room.id)}
-                  aria-label={`邀请好友加入约饭 ${room.title}`}
-                  className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#D97706]/45 text-[#B45309] hover:bg-[#FFFBEB] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>邀请</span>
-                </button>
+                {currentUser?.role !== 'spectator' && (
+                  <button
+                    type="button"
+                    disabled={isBusy || isFull}
+                    onClick={() => onOpenInvite(room.id)}
+                    aria-label={`邀请好友加入约饭 ${room.title}`}
+                    className="min-h-[36px] px-3 shrink-0 rounded-lg border border-[#D97706]/45 text-[#B45309] hover:bg-[#FFFBEB] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>邀请</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

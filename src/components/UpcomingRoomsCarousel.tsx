@@ -282,6 +282,8 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                                 nickname={member.nickname}
                                 jerseyNumber={member.jerseyNumber}
                                 avatarBg={member.avatarBg}
+                                avatarPreset={member.avatarPreset}
+                                role={member.role}
                                 size="sm"
                               />
                             )}

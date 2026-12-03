@@ -188,6 +188,34 @@ describe('aiPrompts Guess-You-Want suggestion engine', () => {
     );
   });
 
+  it('tailors opening suggestions for spectator accounts with sideline watch perspective', () => {
+    const spectatorCtx = {
+      ...sampleCtx,
+      currentUser: {
+        id: 'spec1',
+        account: 'SPEC1',
+        nickname: '场边吃瓜',
+        jerseyNumber: '--',
+        role: 'spectator' as const,
+        avatarPreset: 'melon',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    const batch = buildOpeningSuggestions(spectatorCtx, 0, 4);
+    assert.ok(
+      batch.some((s) => s.id === 'open_spectator_watchguide'),
+      'should offer sideline watchguide prompt for spectator',
+    );
+    assert.ok(
+      !batch.some((s) => s.id === 'open_my_scout'),
+      'should not offer personal player scout report for spectator',
+    );
+    assert.ok(
+      batch.some((s) => s.id.startsWith('open_room_watch_')),
+      'should offer match watch prediction instead of join recommendation for spectator',
+    );
+  });
+
   it('detects conversation topics accurately', () => {
     assert.equal(detectConversationTopic('给我推荐一个5v5分队阵容', ''), 'room_matchup');
     assert.equal(detectConversationTopic('帮我写几条虎扑神评', ''), 'hupu_comment');

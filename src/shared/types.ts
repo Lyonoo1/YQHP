@@ -20,6 +20,7 @@ export interface PublicPlayer {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
   role?: UserRole;
   hiddenFromRoster?: boolean;
   canCreateDining?: boolean;
@@ -93,6 +94,8 @@ export interface PublicActivityUser {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
+  isSpectator?: boolean;
 }
 
 export interface PublicUserActivityResponse {
@@ -121,6 +124,11 @@ export interface ReplyRecord {
   playerId: string;
   authorId: string;
   authorNickname: string;
+  authorJerseyNumber?: string;
+  authorAvatarBg?: string;
+  authorAvatarPreset?: string;
+  authorRole?: UserRole;
+  authorHiddenFromRoster?: boolean;
   anonymous?: boolean;
   replyToUserId?: string;
   replyToNickname?: string;
@@ -134,6 +142,11 @@ export interface CommentRecord {
   playerId: string;
   authorId: string;
   authorNickname: string;
+  authorJerseyNumber?: string;
+  authorAvatarBg?: string;
+  authorAvatarPreset?: string;
+  authorRole?: UserRole;
+  authorHiddenFromRoster?: boolean;
   anonymous?: boolean;
   authorStars: number | null;
   content: string;
@@ -198,6 +211,8 @@ export interface RoomSlotMember {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
+  role?: UserRole;
   isSystemAdmin?: boolean;
   benchTeam?: 'red' | 'blue';
   joinedAt: string;
@@ -221,6 +236,8 @@ export interface DiningJoinRequest {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
+  role?: UserRole;
   note?: string;
   createdAt: string;
 }
@@ -323,6 +340,7 @@ export interface AiUsageLogRecord {
   account: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
   role: UserRole;
   model: string;
   enableThinking: boolean;
@@ -393,6 +411,7 @@ export interface AiUserUsageRankItem {
   account: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
   role: UserRole;
   disabled: boolean;
   calls: number;
@@ -442,6 +461,7 @@ export interface AiUserDetailResponse {
     account: string;
     jerseyNumber: string;
     avatarBg?: string;
+    avatarPreset?: string;
     role: UserRole;
     disabled: boolean;
   };
@@ -467,6 +487,9 @@ export interface UserNotification {
   actorNickname: string;
   actorJerseyNumber?: string;
   actorAvatarBg?: string;
+  actorAvatarPreset?: string;
+  actorRole?: UserRole;
+  actorHiddenFromRoster?: boolean;
   anonymous?: boolean;
   playerId: string;
   playerNickname: string;
@@ -489,6 +512,7 @@ export interface BootstrapResponse {
   onlineCount: number;
   currentUser: PublicPlayer | null;
   players: PlayerSummary[];
+  spectators?: PublicPlayer[];
   commentsByPlayer: Record<string, CommentRecord[]>;
   rooms: MatchRoom[];
   roomHistory: MatchRoom[];

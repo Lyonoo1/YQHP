@@ -293,13 +293,18 @@ export default function App() {
 
   const activityFallbackUser = useMemo(() => {
     if (!activityPlayerId || !data) return null;
-    const found = data.players.find((p) => p.id === activityPlayerId);
+    const found =
+      data.players.find((p) => p.id === activityPlayerId) ??
+      (data.spectators ?? []).find((s) => s.id === activityPlayerId) ??
+      (data.currentUser?.id === activityPlayerId ? data.currentUser : undefined);
     if (!found) return null;
     return {
       id: found.id,
       nickname: found.nickname,
       jerseyNumber: found.jerseyNumber,
       avatarBg: found.avatarBg,
+      avatarPreset: found.avatarPreset,
+      role: found.role,
     };
   }, [activityPlayerId, data]);
 
@@ -492,15 +497,17 @@ export default function App() {
                 <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>记录</span>
               </button>
-              <button
-                type="button"
-                data-testid="rooms-create-btn"
-                onClick={() => setRoomsCreateSeq((s) => s + 1)}
-                className="h-8 px-2.5 rounded-lg bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-xs"
-              >
-                <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>创建房间</span>
-              </button>
+              {data?.currentUser?.role !== 'spectator' && (
+                <button
+                  type="button"
+                  data-testid="rooms-create-btn"
+                  onClick={() => setRoomsCreateSeq((s) => s + 1)}
+                  className="h-8 px-2.5 rounded-lg bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>创建房间</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -608,6 +615,7 @@ export default function App() {
                   rooms={data.rooms}
                   roomHistory={data.roomHistory ?? []}
                   players={data.players}
+                  spectators={data.spectators ?? []}
                   currentUser={data.currentUser}
                   focusRoomRequest={focusRoomRequest}
                   onFocusRoomHandled={() => setFocusRoomRequest(null)}

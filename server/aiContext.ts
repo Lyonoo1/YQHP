@@ -37,6 +37,7 @@ export function buildParkScoutSystemPrompt(
   currentUser: PublicPlayer,
 ): string {
   const isSuperAdmin = currentUser.role === 'super_admin' || Boolean(currentUser.hiddenFromRoster);
+  const isSpectator = currentUser.role === 'spectator';
 
   const heatRanked = sortLeaderboard(bootstrap.players, 'heat');
   const topHeat = heatRanked.slice(0, 8);
@@ -95,6 +96,20 @@ export function buildParkScoutSystemPrompt(
   let personalSection = '';
   if (isSuperAdmin) {
     personalSection = `当前对话者是「园区虎扑」系统超级管理员（${currentUser.nickname}），不参与球员花名册评分，请以园区运营顾问与球探视角回答问题。`;
+  } else if (isSpectator) {
+    const myRatedCount = bootstrap.players.filter((p) => p.myStars !== null).length;
+    const myDiningRooms = bootstrap.rooms
+      .filter((r) => isDiningRoom(r) && getMemberRoomTeam(r, currentUser.id) !== null)
+      .map((r) => `《${r.title}》(约饭)`);
+    const myDiningHistoryCount = (bootstrap.roomHistory ?? []).filter(
+      (r) => isDiningRoom(r) && getMemberRoomTeam(r, currentUser.id) !== null,
+    ).length;
+
+    personalSection = [
+      `当前对话者是场边游客（${currentUser.nickname}），无球衣号、不上球员评分榜、不参与篮球上场占座，主要负责场边观赛吃瓜、给球员打分点评以及参与园区约饭局（如需上场打球可在「我的」一键加入球员榜）`,
+      `今日已给 ${myRatedCount} 位球手打分；当前已参与约饭：${myDiningRooms.join('、') || '暂无'}；历史参与约饭：${myDiningHistoryCount} 场`,
+      '请以轻松有趣的场边观赛吃瓜搭子与赛事解说视角陪伴对话，不要假设对方会亲自上场打球或拥有个人球员评分/排名。',
+    ].join('；');
   } else {
     const mySummary = bootstrap.players.find((p) => p.id === currentUser.id);
     const myRank = heatRanked.findIndex((p) => p.id === currentUser.id) + 1;

@@ -329,7 +329,27 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
 
         {/* Action Body */}
         <div className="mt-4 space-y-3 overflow-y-auto flex-1">
-          {roomStarted ? (
+          {currentUser?.role === 'spectator' && !showSwitchLogin ? (
+            <div className="space-y-3" data-testid="spectator-invite-readonly">
+              <p className="text-xs text-[#3730A3] bg-[#EEF2FF] border border-[#C7D2FE] rounded-xl px-3 py-2.5 leading-relaxed">
+                当前登录为游客身份（{currentUser.nickname}），游客仅支持观赛浏览、打分评论与参与约饭，暂不可加入篮球约球房。如需上场打球，可在「我的」页面一键加入球员榜。
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
+              >
+                知道了，去围观房间
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSwitchLogin(true)}
+                className="w-full py-1.5 text-xs text-[#6B7280] hover:text-[#141518]"
+              >
+                切换球员账号登录
+              </button>
+            </div>
+          ) : roomStarted ? (
             <div className="space-y-3">
               <p className="text-xs text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-xl px-3 py-2.5 leading-relaxed">
                 该约球房间已开打，暂不支持继续加入或接受邀请。你可以前往约球房查看当前战况或其他房间。

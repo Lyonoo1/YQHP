@@ -199,7 +199,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
               <Lock className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" aria-hidden="true" />
               <p className="text-xs text-[#78350F] leading-relaxed">
                 {isOpenInvite ? (
-                  <>请先登录你的球手账号，验证后即可直接加入本次约饭局。</>
+                  <>请先登录你的账号，验证后即可直接加入本次约饭局。</>
                 ) : (
                   <>
                     该约饭邀请为<span className="font-bold">一对一专属链接</span>

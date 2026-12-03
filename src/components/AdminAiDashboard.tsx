@@ -635,6 +635,9 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                             nickname={u.nickname}
                             jerseyNumber={u.jerseyNumber}
                             avatarBg={u.avatarBg}
+                            avatarPreset={u.avatarPreset}
+                            role={u.role}
+                            isSystemAdmin={Boolean(u.hiddenFromRoster && u.role === 'super_admin')}
                             size="sm"
                           />
                           <div className="min-w-0">
@@ -655,7 +658,10 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                             </div>
                             <p className="text-[11px] text-[#6B7280] tabular-nums truncate mt-0.5">
                               {u.account}
-                              {u.role !== 'spectator' ? ` · #${u.jerseyNumber}` : ''} ·{' '}
+                              {u.role !== 'spectator' && u.jerseyNumber !== '--'
+                                ? ` · #${u.jerseyNumber}`
+                                : ''}{' '}
+                              ·{' '}
                               <span className={isDisabled ? 'text-[#C60100] font-medium' : 'text-[#15803D]'}>
                                 {isDisabled ? '已关闭入口' : '已开启'}
                               </span>
@@ -1230,6 +1236,9 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                               nickname={u.nickname}
                               jerseyNumber={u.jerseyNumber}
                               avatarBg={u.avatarBg}
+                              avatarPreset={u.avatarPreset}
+                              role={u.role}
+                              isSystemAdmin={u.role === 'super_admin' && u.jerseyNumber === '--'}
                               size="sm"
                             />
                             <div className="min-w-0 flex-1">
@@ -1469,9 +1478,15 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
               </h3>
               {userDetail && (
                 <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5">
-                  账号 {userDetail.user.account} · #{userDetail.user.jerseyNumber} · 累计{' '}
-                  {userDetail.allTime.totalCalls}次 / {formatTokens(userDetail.allTime.totalTokens)}{' '}
-                  Token
+                  账号 {userDetail.user.account}
+                  {userDetail.user.role !== 'spectator' &&
+                  userDetail.user.jerseyNumber !== '--'
+                    ? ` · #${userDetail.user.jerseyNumber}`
+                    : userDetail.user.role === 'spectator'
+                      ? ' · 游客'
+                      : ''}{' '}
+                  · 累计 {userDetail.allTime.totalCalls}次 /{' '}
+                  {formatTokens(userDetail.allTime.totalTokens)} Token
                 </p>
               )}
             </div>
@@ -1479,7 +1494,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
 
           <div className="flex-1 min-h-0 overflow-y-auto sheet-scroll-layer pt-3 space-y-3">
             {userDetailLoading || !userDetail ? (
-              <p className="text-xs text-[#9CA3AF] text-center py-8">正在加载该球手五维数据...</p>
+              <p className="text-xs text-[#9CA3AF] text-center py-8">正在加载该成员五维数据...</p>
             ) : (
               <>
                 <div className="grid grid-cols-2 gap-2">

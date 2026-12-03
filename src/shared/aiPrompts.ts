@@ -332,6 +332,7 @@ export function buildOpeningSuggestionPool(
 
   const isSuperAdmin =
     ctx.currentUser.role === 'super_admin' || Boolean(ctx.currentUser.hiddenFromRoster);
+  const isSpectator = ctx.currentUser.role === 'spectator';
 
   const pool: AiPromptSuggestion[] = [];
 
@@ -355,6 +356,16 @@ export function buildOpeningSuggestionPool(
       prompt: '请从园区运营视角，用表格加要点总结本周园区球手评分活跃度、热门球手表现以及当前约球房的参与趋势。',
       source: 'local',
     });
+  } else if (isSpectator) {
+    pool.push({
+      id: 'open_spectator_watchguide',
+      category: '观赛指南',
+      tag: '场边吃瓜',
+      label: '场边吃瓜指南：本周最值得围观的焦点球手与看点',
+      prompt:
+        '我是一名场边观赛游客，请结合本周园区评分、热度榜和神评，用有趣接地气的解说视角给我整理一份「场边吃瓜观赛指南」，推荐最值得关注的球手和场边看点。',
+      source: 'local',
+    });
   } else {
     pool.push({
       id: 'open_my_scout',
@@ -366,7 +377,36 @@ export function buildOpeningSuggestionPool(
     });
   }
 
-  if (featuredRoom) {
+  if (isSpectator) {
+    if (featuredRoom) {
+      pool.push({
+        id: `open_room_watch_${featuredRoom.id}`,
+        category: '观赛预测',
+        tag: '赛前前瞻',
+        label: `「${featuredRoom.title}」阵容看点分析：哪队更有胜算？`,
+        prompt: `作为场边观赛游客，帮我分析一下园区约球房「${featuredRoom.title}」目前的阵容配置和实力对比，说说比赛看点并预测哪边胜算更大。`,
+        source: 'local',
+      });
+    } else if (featuredDining) {
+      pool.push({
+        id: `open_dining_watch_${featuredDining.id}`,
+        category: '约饭情报',
+        tag: '约饭探店',
+        label: `约饭局「${featuredDining.title}」氛围怎么样？`,
+        prompt: `介绍一下当前园区约饭局「${featuredDining.title}」的时间、餐厅、消费方式和已入局成员，看看适不适合去凑个热闹。`,
+        source: 'local',
+      });
+    } else {
+      pool.push({
+        id: 'open_spectator_rooms',
+        category: '观赛预测',
+        tag: '场边看点',
+        label: '最近有哪些精彩的园区球局或约饭局可以围观？',
+        prompt: '看看当前园区有哪些约球房和约饭局，站在场边观赛游客的角度帮我盘点最值得围观的场次与热门看点。',
+        source: 'local',
+      });
+    }
+  } else if (featuredRoom) {
     pool.push({
       id: `open_room_${featuredRoom.id}`,
       category: '约球推荐',

@@ -60,6 +60,60 @@ export function normalizeAvatarBg(color?: string): string | undefined {
   return match?.hex;
 }
 
+export interface SpectatorAvatarPresetOption {
+  id: SpectatorAvatarPresetId;
+  label: string;
+}
+
+export type SpectatorAvatarPresetId =
+  | 'melon'
+  | 'popcorn'
+  | 'camera'
+  | 'whistle'
+  | 'megaphone'
+  | 'ticket'
+  | 'clipboard'
+  | 'sunglasses'
+  | 'drink';
+
+export const SPECTATOR_AVATAR_PRESETS: SpectatorAvatarPresetOption[] = [
+  { id: 'melon', label: '吃瓜群众' },
+  { id: 'popcorn', label: '爆米花' },
+  { id: 'camera', label: '场边摄影' },
+  { id: 'whistle', label: '裁判哨子' },
+  { id: 'megaphone', label: '应援喇叭' },
+  { id: 'ticket', label: 'VIP球票' },
+  { id: 'clipboard', label: '战术板' },
+  { id: 'sunglasses', label: '酷炫墨镜' },
+  { id: 'drink', label: '场边冰饮' },
+];
+
+export function isValidSpectatorAvatarPreset(preset: string): boolean {
+  const lower = preset.trim().toLowerCase();
+  return SPECTATOR_AVATAR_PRESETS.some((p) => p.id === lower);
+}
+
+export function normalizeSpectatorAvatarPreset(preset?: string): SpectatorAvatarPresetId | undefined {
+  if (!preset) return undefined;
+  const lower = preset.trim().toLowerCase();
+  const match = SPECTATOR_AVATAR_PRESETS.find((p) => p.id === lower);
+  return match?.id;
+}
+
+export function getDefaultSpectatorAvatarPreset(seed: string): SpectatorAvatarPresetId {
+  const cleanSeed = seed.trim() || 'spectator';
+  let hash = 0;
+  for (let i = 0; i < cleanSeed.length; i++) {
+    hash = (hash * 31 + cleanSeed.charCodeAt(i)) >>> 0;
+  }
+  return SPECTATOR_AVATAR_PRESETS[hash % SPECTATOR_AVATAR_PRESETS.length].id;
+}
+
+export function pickRandomSpectatorAvatarPreset(): SpectatorAvatarPresetId {
+  const idx = Math.floor(Math.random() * SPECTATOR_AVATAR_PRESETS.length);
+  return SPECTATOR_AVATAR_PRESETS[idx]?.id ?? 'melon';
+}
+
 export function validateProfileUpdateInput(
   input: {
     nickname?: string;
@@ -67,6 +121,7 @@ export function validateProfileUpdateInput(
     password?: string;
     jerseyNumber?: string;
     avatarBg?: string;
+    avatarPreset?: string;
   },
   existingUsers: (Pick<PublicPlayer, 'id' | 'account'> & { nickname?: string })[],
   currentUserId: string,
@@ -85,7 +140,7 @@ export function validateProfileUpdateInput(
           normalizeNickname(u.nickname) === normalizedNick,
       )
     ) {
-      return { valid: false, error: '该昵称已被其他球手占用，请换一个球场外号' };
+      return { valid: false, error: '该昵称已被其他用户占用，请换一个昵称' };
     }
   }
 
@@ -100,7 +155,7 @@ export function validateProfileUpdateInput(
         (u) => u.id !== currentUserId && normalizeAccount(u.account) === normalizedAcc,
       )
     ) {
-      return { valid: false, error: '该账号已被其他球手占用，请更换账号' };
+      return { valid: false, error: '该账号已被其他用户占用，请更换账号' };
     }
   }
 
@@ -120,6 +175,12 @@ export function validateProfileUpdateInput(
   if (input.avatarBg !== undefined && input.avatarBg.trim() !== '') {
     if (!isValidAvatarBg(input.avatarBg)) {
       return { valid: false, error: '请选择有效的头像背景色' };
+    }
+  }
+
+  if (input.avatarPreset !== undefined && input.avatarPreset.trim() !== '') {
+    if (!isValidSpectatorAvatarPreset(input.avatarPreset)) {
+      return { valid: false, error: '请选择有效的游客头像样式' };
     }
   }
 
@@ -490,6 +551,7 @@ export function canCreateDiningRoom(
 ): boolean {
   if (!actor) return false;
   if (actor.role === 'super_admin') return true;
+  if (actor.role === 'spectator') return false;
   return Boolean(!actor.hiddenFromRoster && actor.canCreateDining);
 }
 
@@ -630,6 +692,7 @@ export function validateAdminCreateUserInput(
     password: string;
     jerseyNumber?: string;
     avatarBg?: string;
+    avatarPreset?: string;
   },
   existingUsers: Pick<PublicPlayer, 'account' | 'nickname'>[],
 ): RegistrationValidationResult {
@@ -655,6 +718,12 @@ export function validateAdminCreateUserInput(
   if (input.avatarBg !== undefined && input.avatarBg.trim() !== '') {
     if (!isValidAvatarBg(input.avatarBg)) {
       return { valid: false, error: '请选择有效的头像背景色' };
+    }
+  }
+
+  if (input.avatarPreset !== undefined && input.avatarPreset.trim() !== '') {
+    if (!isValidSpectatorAvatarPreset(input.avatarPreset)) {
+      return { valid: false, error: '请选择有效的游客头像样式' };
     }
   }
 

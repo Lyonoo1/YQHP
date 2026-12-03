@@ -1,5 +1,11 @@
 import React, { useId } from 'react';
-import { formatJerseyNumber } from '../shared/scoring';
+import {
+  formatJerseyNumber,
+  getDefaultSpectatorAvatarPreset,
+  normalizeSpectatorAvatarPreset,
+  type SpectatorAvatarPresetId,
+} from '../shared/scoring';
+import type { UserRole } from '../shared/types';
 
 export const AVATAR_BG_CLASS_MAP: Record<string, string> = {
   '#1D2432': 'bg-[#1D2432] text-white',
@@ -51,10 +57,14 @@ export function getDefaultAvatarBgHex(nickname: string, jerseyNumber: string): s
 }
 
 interface SuperAdminAvatarProps {
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  shape?: 'rounded' | 'circle';
 }
 
-export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({ size = 'md' }) => {
+export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({
+  size = 'md',
+  shape = 'rounded',
+}) => {
   const uid = useId().replace(/:/g, '');
   const bgId = `sa-bg-${uid}`;
   const glowId = `sa-glow-${uid}`;
@@ -62,12 +72,23 @@ export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({ size = 'md' 
   const gemId = `sa-gem-${uid}`;
   const rimId = `sa-rim-${uid}`;
 
+  const radius =
+    shape === 'circle'
+      ? 'rounded-full'
+      : size === 'xs' || size === 'sm'
+        ? 'rounded-lg'
+        : size === 'lg'
+          ? 'rounded-2xl'
+          : 'rounded-xl';
+
   const dims =
-    size === 'sm'
-      ? 'w-10 h-10 rounded-xl'
-      : size === 'lg'
-        ? 'w-12 h-12 rounded-2xl'
-        : 'w-11 h-11 rounded-xl';
+    size === 'xs'
+      ? `w-6 h-6 ${radius}`
+      : size === 'sm'
+        ? `w-9 h-9 ${radius}`
+        : size === 'lg'
+          ? `w-12 h-12 ${radius}`
+          : `w-11 h-11 ${radius}`;
 
   return (
     <div
@@ -150,24 +171,199 @@ export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({ size = 'md' 
         <rect x="12.5" y="33.2" width="23" height="2.8" rx="1.4" fill={`url(#${crownId})`} />
 
         {/* Subtle inner gold rim */}
-        <rect
-          x="1"
-          y="1"
-          width="46"
-          height="46"
-          rx="11"
-          stroke={`url(#${rimId})`}
-          strokeWidth="1.2"
-        />
+        {shape === 'circle' ? (
+          <circle cx="24" cy="24" r="22.5" stroke={`url(#${rimId})`} strokeWidth="1.2" />
+        ) : (
+          <rect
+            x="1"
+            y="1"
+            width="46"
+            height="46"
+            rx="11"
+            stroke={`url(#${rimId})`}
+            strokeWidth="1.2"
+          />
+        )}
       </svg>
     </div>
   );
+};
+
+export const SpectatorAvatarIcon: React.FC<{
+  preset: SpectatorAvatarPresetId;
+  className?: string;
+}> = ({ preset, className = 'w-full h-full' }) => {
+  switch (preset) {
+    case 'melon':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Watermelon rind */}
+          <path
+            d="M9 20.5C9 29.6 15.7 37 24 37C32.3 37 39 29.6 39 20.5H9Z"
+            fill="#22C55E"
+          />
+          <path
+            d="M11.6 20.5C11.6 28 17.2 34.2 24 34.2C30.8 34.2 36.4 28 36.4 20.5H11.6Z"
+            fill="#DCFCE7"
+          />
+          {/* Watermelon flesh */}
+          <path
+            d="M13.5 20.5C13.5 26.9 18.2 32.1 24 32.1C29.8 32.1 34.5 26.9 34.5 20.5H13.5Z"
+            fill="#EF4444"
+          />
+          {/* Seeds */}
+          <ellipse cx="19" cy="24.5" rx="1.15" ry="1.8" transform="rotate(-18 19 24.5)" fill="#18181B" />
+          <ellipse cx="24" cy="27.2" rx="1.15" ry="1.8" fill="#18181B" />
+          <ellipse cx="29" cy="24.5" rx="1.15" ry="1.8" transform="rotate(18 29 24.5)" fill="#18181B" />
+          <ellipse cx="21.5" cy="22.8" rx="0.95" ry="1.4" transform="rotate(-10 21.5 22.8)" fill="#18181B" />
+          <ellipse cx="26.5" cy="22.8" rx="0.95" ry="1.4" transform="rotate(10 26.5 22.8)" fill="#18181B" />
+          {/* Top sparkle */}
+          <path d="M24 11V14.5M18 13.5L20 15.8M30 13.5L28 15.8" stroke="#FEF08A" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    case 'popcorn':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Puffy popcorn top */}
+          <circle cx="17.5" cy="17.5" r="4.2" fill="#FEF3C7" />
+          <circle cx="24" cy="15" r="4.8" fill="#FFFBEB" />
+          <circle cx="30.5" cy="17.5" r="4.2" fill="#FDE68A" />
+          <circle cx="20.5" cy="19.5" r="3.6" fill="#FDE68A" />
+          <circle cx="27.5" cy="19.5" r="3.6" fill="#FEF3C7" />
+          {/* Bucket */}
+          <path d="M14 21H34L31.4 37.5H16.6L14 21Z" fill="#FFFFFF" />
+          <path d="M17.5 21H21.2L20.3 37.5H17.6L17.5 21Z" fill="#EF4444" />
+          <path d="M26.8 21H30.5L29.6 37.5H27L26.8 21Z" fill="#EF4444" />
+          <rect x="13" y="19.5" width="22" height="2.6" rx="1.3" fill="#F59E0B" />
+        </svg>
+      );
+    case 'camera':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Camera top hump */}
+          <path d="M18.5 14.5L20.5 12H27.5L29.5 14.5H18.5Z" fill="#E5E7EB" />
+          {/* Body */}
+          <rect x="10.5" y="15" width="27" height="20" rx="4.5" fill="#F9FAFB" />
+          <rect x="10.5" y="19" width="27" height="4" fill="#EF4444" />
+          {/* Lens */}
+          <circle cx="24" cy="25.5" r="6.8" fill="#1F2937" stroke="#E5E7EB" strokeWidth="1.6" />
+          <circle cx="24" cy="25.5" r="3.8" fill="#38BDF8" />
+          <circle cx="22.4" cy="24" r="1.2" fill="#FFFFFF" />
+          {/* Flash */}
+          <circle cx="32.5" cy="17.5" r="1.4" fill="#FACC15" />
+        </svg>
+      );
+    case 'whistle':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Lanyard ring */}
+          <circle cx="13.5" cy="17.5" r="3.2" stroke="#FDE68A" strokeWidth="2" />
+          {/* Whistle body */}
+          <path
+            d="M15.5 20H35.5C36.8 20 37.5 21 37.2 22.2L36 25.5H29.5C28.8 31.2 24.4 35 19.2 35C13.8 35 10.2 31.2 10.2 26.2C10.2 22.8 12.4 20 15.5 20Z"
+            fill="#F3F4F6"
+          />
+          <circle cx="19.5" cy="27.2" r="3.6" fill="#F59E0B" />
+          <path d="M26 20H31V22.8H26V20Z" fill="#1F2937" />
+          {/* Sound waves */}
+          <path d="M36 14.5L39 12.5M38.5 18H41.5" stroke="#FEF08A" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    case 'megaphone':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Handle */}
+          <path d="M16.5 28L19 36.2C19.3 37.1 20.2 37.6 21.1 37.4L23 36.8L20.5 28H16.5Z" fill="#E5E7EB" />
+          {/* Cone */}
+          <path d="M13 21.5L32.5 13.5V34.5L13 26.5V21.5Z" fill="#F9FAFB" />
+          <path d="M29 14.9L32.5 13.5V34.5L29 33.1V14.9Z" fill="#EF4444" />
+          <rect x="10.5" y="20.5" width="4.2" height="7" rx="2" fill="#F59E0B" />
+          {/* Cheer waves */}
+          <path d="M36 19L39.5 17M36.5 24H40.5M36 29L39.5 31" stroke="#FEF08A" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+    case 'ticket':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Ticket body */}
+          <path
+            d="M10 17C10 15.3 11.3 14 13 14H35C36.7 14 38 15.3 38 17V21C36.3 21 35 22.3 35 24C35 25.7 36.3 27 38 27V31C38 32.7 36.7 34 35 34H13C11.3 34 10 32.7 10 31V27C11.7 27 13 25.7 13 24C13 22.3 11.7 21 10 21V17Z"
+            fill="#FDE68A"
+          />
+          {/* Stub divider */}
+          <path d="M28.5 15.5V32.5" stroke="#B45309" strokeWidth="1.5" strokeDasharray="2.2 2.2" />
+          {/* Star emblem */}
+          <path
+            d="M19.5 19.2L21 22.3L24.4 22.8L21.9 25.2L22.5 28.6L19.5 27L16.5 28.6L17.1 25.2L14.6 22.8L18 22.3L19.5 19.2Z"
+            fill="#DC2626"
+          />
+          <rect x="31" y="20" width="3" height="8" rx="1.2" fill="#B45309" fillOpacity="0.65" />
+        </svg>
+      );
+    case 'clipboard':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Board */}
+          <rect x="12.5" y="13.5" width="23" height="25" rx="3.2" fill="#F8FAFC" />
+          {/* Clip */}
+          <rect x="18.5" y="10.5" width="11" height="5" rx="2" fill="#F59E0B" />
+          {/* Court lines & X/O play */}
+          <circle cx="19" cy="22" r="2.2" stroke="#DC2626" strokeWidth="1.8" />
+          <path d="M27.5 20L31 23.5M31 20L27.5 23.5" stroke="#2563EB" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M19 26.5C21 31 27 31 29.5 26.5" stroke="#16A34A" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="2 2" />
+          <path d="M27.8 26.2L30 25.8L30.2 28.1" stroke="#16A34A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'sunglasses':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Bridge & frame */}
+          <path d="M8.5 20.5H39.5" stroke="#FDE68A" strokeWidth="2.4" strokeLinecap="round" />
+          {/* Left lens */}
+          <path
+            d="M10 20.5H22.2V25.5C22.2 28.8 19.5 31.2 16.1 31.2C12.7 31.2 10 28.8 10 25.5V20.5Z"
+            fill="#111827"
+            stroke="#FDE68A"
+            strokeWidth="1.6"
+          />
+          {/* Right lens */}
+          <path
+            d="M25.8 20.5H38V25.5C38 28.8 35.3 31.2 31.9 31.2C28.5 31.2 25.8 28.8 25.8 25.5V20.5Z"
+            fill="#111827"
+            stroke="#FDE68A"
+            strokeWidth="1.6"
+          />
+          {/* Glint */}
+          <path d="M13 23.2L16.2 27.2" stroke="#FFFFFF" strokeOpacity="0.65" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M28.8 23.2L32 27.2" stroke="#FFFFFF" strokeOpacity="0.65" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      );
+    case 'drink':
+      return (
+        <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+          {/* Straw */}
+          <path d="M26 19L28.5 11.5L33 10.5" stroke="#FEF08A" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          {/* Cup */}
+          <path d="M15.5 19.5H32.5L30.2 37.5H17.8L15.5 19.5Z" fill="#F8FAFC" />
+          {/* Cold soda / sports drink fill */}
+          <path d="M17.2 24H30.8L29.4 35.8H18.6L17.2 24Z" fill="#38BDF8" />
+          {/* Ice cubes */}
+          <rect x="19.5" y="25.8" width="4" height="4" rx="0.9" fill="#E0F2FE" />
+          <rect x="24.8" y="27.2" width="3.8" height="3.8" rx="0.9" fill="#BAE6FD" />
+          {/* Lid */}
+          <rect x="14" y="17.5" width="20" height="3" rx="1.5" fill="#EF4444" />
+        </svg>
+      );
+  }
 };
 
 interface PlayerAvatarProps {
   nickname: string;
   jerseyNumber: string;
   avatarBg?: string;
+  avatarPreset?: string;
+  role?: UserRole;
+  isSystemAdmin?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg';
   shape?: 'rounded' | 'circle';
 }
@@ -176,10 +372,18 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   nickname,
   jerseyNumber,
   avatarBg,
+  avatarPreset,
+  role,
+  isSystemAdmin,
   size = 'md',
   shape = 'rounded',
 }) => {
+  if (isSystemAdmin || (role === 'super_admin' && jerseyNumber === '--')) {
+    return <SuperAdminAvatar size={size} shape={shape} />;
+  }
+
   const displayJersey = formatJerseyNumber(jerseyNumber);
+  const isSpectatorAvatar = role === 'spectator' || displayJersey === '--';
   const normalizedBg = avatarBg?.trim().toUpperCase();
   const palette =
     (normalizedBg && AVATAR_BG_CLASS_MAP[normalizedBg]) ||
@@ -199,6 +403,21 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
           ? `w-14 h-14 ${radius} text-2xl`
           : `w-11 h-11 ${radius} text-lg`;
 
+  if (isSpectatorAvatar) {
+    const resolvedPreset =
+      normalizeSpectatorAvatarPreset(avatarPreset) ??
+      getDefaultSpectatorAvatarPreset(nickname || 'spectator');
+    return (
+      <div
+        className={`${dims} ${palette} relative flex items-center justify-center shrink-0 select-none overflow-hidden shadow-xs`}
+        aria-hidden="true"
+      >
+        <div className="absolute inset-0 bg-gradient-to-b from-white/15 via-transparent to-black/20 pointer-events-none" />
+        <SpectatorAvatarIcon preset={resolvedPreset} className="w-[84%] h-[84%] relative z-[1]" />
+      </div>
+    );
+  }
+
   const initial = nickname.trim().slice(0, 1).toUpperCase();
 
   return (
@@ -217,3 +436,4 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     </div>
   );
 };
+
