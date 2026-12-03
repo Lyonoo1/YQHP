@@ -300,3 +300,52 @@ export class LoginRateLimiter {
     }
   }
 }
+
+export interface RegisterRateLimiterOptions {
+  maxPerWindow?: number;
+  windowMs?: number;
+}
+
+export class RegisterRateLimiter {
+  private readonly maxPerWindow: number;
+  private readonly windowMs: number;
+  private readonly hits = new Map<string, number[]>();
+
+  constructor(options: RegisterRateLimiterOptions = {}) {
+    this.maxPerWindow = Math.max(1, Math.floor(options.maxPerWindow ?? 10));
+    this.windowMs = Math.max(1000, Math.floor(options.windowMs ?? 60 * 60 * 1000));
+  }
+
+  public checkAndRecord(
+    ip: string,
+    nowMs: number = Date.now(),
+  ): { allowed: true; remaining: number } | { allowed: false; retryAfterSeconds: number } {
+    const key = ip.trim() || 'unknown';
+    const cutoff = nowMs - this.windowMs;
+    const prev = this.hits.get(key) ?? [];
+    const recent = prev.filter((ts) => ts > cutoff);
+
+    if (recent.length >= this.maxPerWindow) {
+      const oldest = recent[0];
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + this.windowMs - nowMs) / 1000));
+      this.hits.set(key, recent);
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    recent.push(nowMs);
+    this.hits.set(key, recent);
+    return { allowed: true, remaining: this.maxPerWindow - recent.length };
+  }
+
+  public prune(nowMs: number = Date.now()): void {
+    const cutoff = nowMs - this.windowMs;
+    for (const [key, list] of this.hits.entries()) {
+      const recent = list.filter((ts) => ts > cutoff);
+      if (recent.length === 0) {
+        this.hits.delete(key);
+      } else {
+        this.hits.set(key, recent);
+      }
+    }
+  }
+}

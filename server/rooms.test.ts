@@ -1112,3 +1112,169 @@ test('basketball room: host can end a started room into history, but not an unst
     cleanup();
   }
 });
+
+test('spectators are blocked from basketball rooms but can join dining rooms', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '球局房主', account: 'SPB1', password: 'password123' });
+    const specReg = store.register({
+      nickname: '约饭游客',
+      account: 'SPB2',
+      password: 'password123',
+      registerAs: 'spectator',
+    });
+    assert.equal(hostReg.ok && specReg.ok, true);
+    if (!hostReg.ok || !specReg.ok) return;
+
+    const scheduledAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    // Spectator cannot create basketball room
+    const specCreateBall = store.createRoom(specReg.user, {
+      mode: 'half_3v3',
+      title: '游客想开的球局',
+      courtNote: '东区1号场',
+      scheduledAt,
+    });
+    assert.equal(specCreateBall.ok, false);
+    if (!specCreateBall.ok) assert.equal(specCreateBall.status, 403);
+
+    // Host creates basketball room -> spectator cannot join
+    const ballRoom = store.createRoom(hostReg.user, {
+      mode: 'half_3v3',
+      title: '正式3v3',
+      courtNote: '东区1号场',
+      scheduledAt,
+    });
+    assert.equal(ballRoom.ok, true);
+    if (!ballRoom.ok) return;
+
+    const specJoinBall = store.joinRoom(specReg.user, ballRoom.room.id, 'blue', 0);
+    assert.equal(specJoinBall.ok, false);
+    if (!specJoinBall.ok) assert.equal(specJoinBall.status, 403);
+
+    // Super admin creates dining room -> spectator CAN request and join dining room
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+    const diningRoom = store.createRoom(superLogin.user, {
+      mode: 'dining',
+      title: '打完球聚餐',
+      courtNote: '园区火锅店',
+      diningCapacity: 6,
+      diningCostMode: 'aa',
+      scheduledAt,
+    });
+    assert.equal(diningRoom.ok, true);
+    if (!diningRoom.ok) return;
+
+    const specRequestDining = store.requestJoinDining(specReg.user, diningRoom.room.id, '我也来吃');
+    assert.equal(specRequestDining.ok, true);
+    if (!specRequestDining.ok) return;
+    const reqId = specRequestDining.room.joinRequests?.find((r) => r.userId === specReg.user.id)?.id;
+    assert.ok(reqId);
+
+    const approved = store.respondDiningJoinRequest(superLogin.user, diningRoom.room.id, reqId, 'approve');
+    assert.equal(approved.ok, true);
+    if (!approved.ok) return;
+    assert.equal(
+      approved.room.diningMembers?.some((m) => m.userId === specReg.user.id),
+      true,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('5v5 score recording enforces mode, role permissions, status, range validation, and clearing', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '全场房主', account: 'SC01', password: 'password123' });
+    const otherReg = store.register({ nickname: '普通队友', account: 'SC02', password: 'password123' });
+    assert.equal(hostReg.ok && otherReg.ok, true);
+    if (!hostReg.ok || !otherReg.ok) return;
+
+    const scheduledAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    // 3v3 room does NOT support score recording
+    const room3v3 = store.createRoom(hostReg.user, {
+      mode: 'half_3v3',
+      title: '半场不记比分',
+      courtNote: '西区1号场',
+      scheduledAt,
+    });
+    assert.equal(room3v3.ok, true);
+    if (!room3v3.ok) return;
+    assert.equal(store.updateRoomStatus(hostReg.user, room3v3.room.id, 'playing').ok, true);
+    const score3v3 = store.updateRoomScore(hostReg.user, room3v3.room.id, 21, 18);
+    assert.equal(score3v3.ok, false);
+    if (!score3v3.ok) assert.equal(score3v3.status, 400);
+    const end3v3WithScore = store.updateRoomStatus(hostReg.user, room3v3.room.id, 'ended', {
+      scoreRed: 21,
+      scoreBlue: 18,
+    });
+    assert.equal(end3v3WithScore.ok, false);
+
+    // 5v5 room score workflow
+    const room5v5 = store.createRoom(hostReg.user, {
+      mode: 'full_5v5',
+      title: '周五全场5v5',
+      courtNote: '体育馆主馆',
+      scheduledAt,
+    });
+    assert.equal(room5v5.ok, true);
+    if (!room5v5.ok) return;
+    const roomId = room5v5.room.id;
+
+    // Recruiting status cannot set score yet
+    const beforePlay = store.updateRoomScore(hostReg.user, roomId, 10, 8);
+    assert.equal(beforePlay.ok, false);
+    if (!beforePlay.ok) assert.equal(beforePlay.status, 400);
+
+    // Start playing
+    assert.equal(store.updateRoomStatus(hostReg.user, roomId, 'playing').ok, true);
+
+    // Non-host regular player is rejected (403)
+    const otherScore = store.updateRoomScore(otherReg.user, roomId, 50, 48);
+    assert.equal(otherScore.ok, false);
+    if (!otherScore.ok) assert.equal(otherScore.status, 403);
+
+    // Validation errors: half-null, out-of-range, negative
+    assert.equal(store.updateRoomScore(hostReg.user, roomId, 50, null).ok, false);
+    assert.equal(store.updateRoomScore(hostReg.user, roomId, 1000, 80).ok, false);
+    assert.equal(store.updateRoomScore(hostReg.user, roomId, -1, 20).ok, false);
+
+    // Host sets score while playing
+    const playScore = store.updateRoomScore(hostReg.user, roomId, 42, 39);
+    assert.equal(playScore.ok, true);
+    if (!playScore.ok) return;
+    assert.equal(playScore.room.scoreRed, 42);
+    assert.equal(playScore.room.scoreBlue, 39);
+
+    // Host ends match with final score
+    const ended = store.updateRoomStatus(hostReg.user, roomId, 'ended', {
+      scoreRed: 88,
+      scoreBlue: 82,
+    });
+    assert.equal(ended.ok, true);
+    if (!ended.ok) return;
+    assert.equal(ended.room.scoreRed, 88);
+    assert.equal(ended.room.scoreBlue, 82);
+
+    // Host edits archived ended room score in roomHistory
+    const editHistory = store.updateRoomScore(hostReg.user, roomId, 90, 85);
+    assert.equal(editHistory.ok, true);
+    if (!editHistory.ok) return;
+    assert.equal(editHistory.room.scoreRed, 90);
+    assert.equal(editHistory.room.scoreBlue, 85);
+
+    // Host clears score by sending both null
+    const cleared = store.updateRoomScore(hostReg.user, roomId, null, null);
+    assert.equal(cleared.ok, true);
+    if (!cleared.ok) return;
+    assert.equal(cleared.room.scoreRed, undefined);
+    assert.equal(cleared.room.scoreBlue, undefined);
+  } finally {
+    cleanup();
+  }
+});
+

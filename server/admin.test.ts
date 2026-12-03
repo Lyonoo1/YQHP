@@ -40,7 +40,10 @@ test('system super_admin defaults to yadmin/yqhp, stays hidden from roster, and 
       store1.createRoom(loginRes.user, { title: '超管房', mode: 'half_3v3' }).ok,
       true,
     );
-    const existingRoom = boot.rooms[0];
+    const existingRoom = boot.rooms.find(
+      (r) => r.mode !== 'dining' && r.status === 'recruiting' && r.redTeam.some((s) => s === null),
+    )!;
+    assert.ok(existingRoom);
     assert.equal(store1.joinRoom(loginRes.user, existingRoom.id, 'red').ok, true);
     assert.equal(
       store1.inviteToRoom(player1.user, existingRoom.id, loginRes.user.id, 'red').ok,

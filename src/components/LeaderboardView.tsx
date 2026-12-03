@@ -1,13 +1,21 @@
-import React, { useMemo } from 'react';
-import { ChevronRight, Flame } from 'lucide-react';
-import { sortLeaderboard } from '../shared/scoring';
-import type { LeaderboardSort, PlayerSummary } from '../shared/types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, ChevronRight, Clock, Flame } from 'lucide-react';
+import { api } from '../lib/api';
+import { isRosterUser, sortLeaderboard } from '../shared/scoring';
+import type {
+  LeaderboardSort,
+  PlayerSummary,
+  WeeklyArchive,
+  WeeklyArchiveIndexItem,
+} from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { StarDisplay } from './StarRating';
 
 interface LeaderboardViewProps {
   players: PlayerSummary[];
   currentDate: string;
+  resetAt?: string;
+  msUntilReset?: number;
   sortMode: LeaderboardSort;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
@@ -19,168 +27,412 @@ const SORT_DESC: Record<LeaderboardSort, string> = {
   lowest: '按本周实时均分从低到高排行',
 };
 
+const SETTLEMENT_COUNTDOWN_WINDOW_MS = 28 * 60 * 60 * 1000;
+
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
   currentDate,
+  resetAt,
+  msUntilReset,
   sortMode,
   onSelectPlayer,
   onViewActivity,
 }) => {
+  const [archives, setArchives] = useState<WeeklyArchiveIndexItem[]>([]);
+  const [selectedWeekKey, setSelectedWeekKey] = useState<string>('current');
+  const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
+  const [loadingArchive, setLoadingArchive] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listArchives()
+      .then((res) => {
+        if (active && Array.isArray(res.archives)) {
+          setArchives(res.archives);
+        }
+      })
+      .catch(() => {
+        // Non-blocking archive index fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (selectedWeekKey === 'current' || archiveCache[selectedWeekKey]) return;
+    let active = true;
+    setLoadingArchive(true);
+    api
+      .getArchive(selectedWeekKey)
+      .then((archive) => {
+        if (active) {
+          setArchiveCache((prev) => ({ ...prev, [selectedWeekKey]: archive }));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setSelectedWeekKey('current');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingArchive(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedWeekKey, archiveCache]);
+
+  const isArchiveMode = selectedWeekKey !== 'current';
+  const activeArchive = isArchiveMode ? archiveCache[selectedWeekKey] ?? null : null;
+
+  const sourcePlayers = useMemo(() => {
+    if (isArchiveMode) {
+      return activeArchive ? activeArchive.players : [];
+    }
+    return players.filter(isRosterUser);
+  }, [isArchiveMode, activeArchive, players]);
+
   const ranked = useMemo(
-    () => sortLeaderboard(players, sortMode),
-    [players, sortMode],
+    () => sortLeaderboard(sourcePlayers, sortMode),
+    [sourcePlayers, sortMode],
   );
 
-  const topThree = ranked.slice(0, 3);
-  const rest = ranked.slice(3);
+  const podiumCandidates = useMemo(
+    () => ranked.filter((p) => !p.belowThreshold).slice(0, 3),
+    [ranked],
+  );
+  const podiumIds = useMemo(
+    () => new Set(podiumCandidates.map((p) => p.id)),
+    [podiumCandidates],
+  );
+  const rest = useMemo(
+    () => ranked.filter((p) => !podiumIds.has(p.id)),
+    [ranked, podiumIds],
+  );
 
-  // Arrange podium order: #2 left, #1 center, #3 right
-  const podiumOrder =
-    topThree.length === 3
-      ? [
-          { rank: 2, player: topThree[1], tone: 'text-[#64748B]', ring: 'border-[#CBD5E1]' },
-          { rank: 1, player: topThree[0], tone: 'text-[#D97706]', ring: 'border-[#F59E0B]' },
-          { rank: 3, player: topThree[2], tone: 'text-[#B45309]', ring: 'border-[#D97706]/50' },
-        ]
-      : topThree.map((p, idx) => ({
-          rank: idx + 1,
-          player: p,
-          tone: 'text-[#C60100]',
-          ring: 'border-[#E6E8EC]',
-        }));
+  // Arrange podium order: #2 left, #1 center, #3 right; empty slots stay open when < 3 qualify
+  const podiumSlots = [
+    {
+      rank: 2,
+      player: podiumCandidates[1] ?? null,
+      tone: 'text-[#64748B]',
+      ring: 'border-[#CBD5E1]',
+    },
+    {
+      rank: 1,
+      player: podiumCandidates[0] ?? null,
+      tone: 'text-[#D97706]',
+      ring: 'border-[#F59E0B]',
+    },
+    {
+      rank: 3,
+      player: podiumCandidates[2] ?? null,
+      tone: 'text-[#B45309]',
+      ring: 'border-[#D97706]/50',
+    },
+  ];
+
+  // Sunday 20:00+ (resetAt - now <= 28h) subtle settlement countdown
+  const settlementCountdownText = useMemo(() => {
+    if (isArchiveMode) return null;
+    const parsedReset = resetAt ? Date.parse(resetAt) : Number.NaN;
+    const remainingMs = Number.isFinite(parsedReset)
+      ? parsedReset - nowMs
+      : (msUntilReset ?? 0);
+    if (remainingMs <= 0 || remainingMs > SETTLEMENT_COUNTDOWN_WINDOW_MS) {
+      return null;
+    }
+    const totalMinutes = Math.max(1, Math.floor(remainingMs / 60_000));
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    return `距离本周结算还剩 ${hours} 小时 ${mins} 分`;
+  }, [isArchiveMode, resetAt, msUntilReset, nowMs]);
 
   return (
     <div className="px-3 pt-2.5 pb-6 space-y-2.5">
-      {/* Compact Unboxed Meta Caption */}
+      {/* Compact Unboxed Meta Caption + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
         <h1 className="sr-only">园区实时热度榜</h1>
         <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] truncate">
           <Flame className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
-          <span className="truncate">{SORT_DESC[sortMode]}</span>
+          <span className="truncate">
+            {isArchiveMode && activeArchive
+              ? `往期榜单 · ${activeArchive.range.start.slice(5)} ~ ${activeArchive.range.end.slice(5)}`
+              : SORT_DESC[sortMode]}
+          </span>
         </span>
-        <span className="tabular-nums shrink-0">{currentDate}</span>
+
+        {archives.length > 0 ? (
+          <label className="inline-flex items-center gap-1 shrink-0 text-[#4B5563] font-medium">
+            <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
+            <span className="sr-only">选择榜单周期</span>
+            <select
+              aria-label="选择榜单周期"
+              data-testid="leaderboard-week-select"
+              value={selectedWeekKey}
+              onChange={(e) => setSelectedWeekKey(e.target.value)}
+              className="bg-transparent text-[11px] font-semibold text-[#141518] focus:outline-none cursor-pointer tabular-nums"
+            >
+              <option value="current">本周实时</option>
+              {archives.map((item) => (
+                <option key={item.weekKey} value={item.weekKey}>
+                  {item.range.start.slice(5)} ~ {item.range.end.slice(5)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="tabular-nums shrink-0">{currentDate}</span>
+        )}
       </div>
 
-      {/* Top 3 Podium */}
-      {podiumOrder.length > 0 && (
-        <section
-          aria-label="前三名球手"
-          className="grid grid-cols-3 gap-2 items-end"
+      {/* Sunday 20:00+ Settlement Countdown */}
+      {settlementCountdownText && (
+        <div
+          data-testid="leaderboard-settlement-countdown"
+          className="px-1 flex items-center gap-1 text-[11px] text-[#B45309] font-medium tabular-nums"
         >
-          {podiumOrder.map(({ rank, player, tone, ring }) => (
-            <article
-              key={player.id}
-              className={`bg-white rounded-2xl border ${ring} px-2.5 flex flex-col items-center text-center ${
-                rank === 1 ? 'py-4 shadow-sm' : 'py-3'
-              }`}
-            >
-              <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
-                NO.{rank}
-              </span>
-              <button
-                type="button"
-                onClick={() => onViewActivity(player.id)}
-                aria-label={`查看 ${player.nickname} 的个人活动记录`}
-                className="rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
-              >
-                <PlayerAvatar
-                  nickname={player.nickname}
-                  jerseyNumber={player.jerseyNumber}
-                  avatarBg={player.avatarBg}
-                  size={rank === 1 ? 'lg' : 'md'}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectPlayer(player.id)}
-                aria-label={`第${rank}名 ${player.nickname}，评分 ${
-                  player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
-                }`}
-                className="w-full flex flex-col items-center mt-2 active:opacity-80"
-              >
-                <span className="text-xs font-bold text-[#141518] truncate w-full">
-                  {player.nickname}
-                </span>
-                <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
-                  {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                </span>
-                <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
-                  热度 {player.heatScore}
-                </span>
-              </button>
-            </article>
-          ))}
-        </section>
+          <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+          <span>{settlementCountdownText}</span>
+        </div>
       )}
 
-      {/* Ranked List #4+ */}
-      <section
-        aria-label="完整排行榜"
-        className="bg-white rounded-2xl border border-[#E6E8EC] divide-y divide-[#F0F2F5] overflow-hidden"
-      >
-        {rest.map((player, idx) => {
-          const rank = idx + 4;
-          return (
-            <div
-              key={player.id}
-              className="w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFBFD] transition-colors"
+      {/* Archive Read-Only Notice */}
+      {isArchiveMode && activeArchive && (
+        <div className="px-3 py-2 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2 text-[11px] text-[#4B5563]">
+          <span className="tabular-nums truncate">
+            历史快照 · 共 {activeArchive.ratingCount} 评 · {activeArchive.raterCount} 人参与（只读）
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedWeekKey('current')}
+            className="text-[#C60100] font-semibold shrink-0 hover:underline"
+          >
+            回本周
+          </button>
+        </div>
+      )}
+
+      {loadingArchive ? (
+        <div className="space-y-2.5">
+          <div className="h-36 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+          <div className="h-24 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+        </div>
+      ) : (
+        <>
+          {/* Top 3 Podium */}
+          {ranked.length > 0 && (
+            <section
+              aria-label="前三名球手"
+              className="grid grid-cols-3 gap-2 items-end"
             >
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
-                  {rank}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onViewActivity(player.id)}
-                  aria-label={`查看 ${player.nickname} 的个人活动记录`}
-                  className="rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all shrink-0"
+              {podiumSlots.map(({ rank, player, tone, ring }) =>
+                player ? (
+                  <article
+                    key={player.id}
+                    className={`bg-white rounded-2xl border ${ring} px-2.5 flex flex-col items-center text-center ${
+                      rank === 1 ? 'py-4 shadow-sm' : 'py-3'
+                    }`}
+                  >
+                    <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
+                      NO.{rank}
+                    </span>
+                    {isArchiveMode ? (
+                      <PlayerAvatar
+                        nickname={player.nickname}
+                        jerseyNumber={player.jerseyNumber}
+                        avatarBg={player.avatarBg}
+                        size={rank === 1 ? 'lg' : 'md'}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onViewActivity(player.id)}
+                        aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                        className="rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                      >
+                        <PlayerAvatar
+                          nickname={player.nickname}
+                          jerseyNumber={player.jerseyNumber}
+                          avatarBg={player.avatarBg}
+                          size={rank === 1 ? 'lg' : 'md'}
+                        />
+                      </button>
+                    )}
+                    {isArchiveMode ? (
+                      <div className="w-full flex flex-col items-center mt-2">
+                        <span className="text-xs font-bold text-[#141518] truncate w-full">
+                          {player.nickname}
+                        </span>
+                        <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
+                          {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                        </span>
+                        <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                          热度 {player.heatScore}
+                        </span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onSelectPlayer(player.id)}
+                        aria-label={`第${rank}名 ${player.nickname}，评分 ${
+                          player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
+                        }`}
+                        className="w-full flex flex-col items-center mt-2 active:opacity-80"
+                      >
+                        <span className="text-xs font-bold text-[#141518] truncate w-full">
+                          {player.nickname}
+                        </span>
+                        <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
+                          {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                        </span>
+                        <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                          热度 {player.heatScore}
+                        </span>
+                      </button>
+                    )}
+                  </article>
+                ) : (
+                  <div
+                    key={`empty-podium-${rank}`}
+                    aria-label={`第${rank}名虚位以待`}
+                    className={`bg-white/60 rounded-2xl border border-dashed border-[#D1D5DB] px-2.5 flex flex-col items-center justify-center text-center ${
+                      rank === 1 ? 'py-4 min-h-[158px]' : 'py-3 min-h-[138px]'
+                    }`}
+                  >
+                    <span className={`font-score text-lg font-extrabold leading-none mb-2 opacity-40 ${tone}`}>
+                      NO.{rank}
+                    </span>
+                    <span className="text-[11px] text-[#9CA3AF]">虚位以待</span>
+                  </div>
+                ),
+              )}
+            </section>
+          )}
+
+          {/* Ranked List */}
+          <section
+            aria-label="完整排行榜"
+            className="bg-white rounded-2xl border border-[#E6E8EC] divide-y divide-[#F0F2F5] overflow-hidden"
+          >
+            {rest.map((player, idx) => {
+              const rank = podiumCandidates.length + idx + 1;
+              const dimmedClass = player.belowThreshold ? 'opacity-50' : '';
+              return (
+                <div
+                  key={player.id}
+                  className={`w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFBFD] transition-colors ${dimmedClass}`}
                 >
-                  <PlayerAvatar
-                    nickname={player.nickname}
-                    jerseyNumber={player.jerseyNumber}
-                    avatarBg={player.avatarBg}
-                    size="sm"
-                  />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onSelectPlayer(player.id)}
-                aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
-                className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left active:opacity-80"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-bold text-[#141518] truncate">
-                      {player.nickname}
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
+                      {rank}
                     </span>
+                    {isArchiveMode ? (
+                      <PlayerAvatar
+                        nickname={player.nickname}
+                        jerseyNumber={player.jerseyNumber}
+                        avatarBg={player.avatarBg}
+                        size="sm"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onViewActivity(player.id)}
+                        aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                        className="rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all shrink-0"
+                      >
+                        <PlayerAvatar
+                          nickname={player.nickname}
+                          jerseyNumber={player.jerseyNumber}
+                          avatarBg={player.avatarBg}
+                          size="sm"
+                        />
+                      </button>
+                    )}
                   </div>
-                  <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
-                    热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
-                  </p>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="text-right">
-                    <span
-                      className={`font-score text-xl font-extrabold leading-none ${
-                        player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
-                      }`}
-                    >
-                      {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                    </span>
-                    <div className="mt-0.5 flex justify-end">
-                      <StarDisplay score={player.averageScore} size="xs" />
+                  {isArchiveMode ? (
+                    <div className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-[#141518] truncate">
+                            {player.nickname}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
+                          热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <span
+                            className={`font-score text-xl font-extrabold leading-none ${
+                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                            }`}
+                          >
+                            {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                          </span>
+                          <div className="mt-0.5 flex justify-end">
+                            <StarDisplay score={player.averageScore} size="xs" />
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPlayer(player.id)}
+                      aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
+                      className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left active:opacity-80"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-[#141518] truncate">
+                            {player.nickname}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
+                          热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <span
+                            className={`font-score text-xl font-extrabold leading-none ${
+                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                            }`}
+                          >
+                            {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                          </span>
+                          <div className="mt-0.5 flex justify-end">
+                            <StarDisplay score={player.averageScore} size="xs" />
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
+                      </div>
+                    </button>
+                  )}
                 </div>
-              </button>
-            </div>
-          );
-        })}
-      </section>
+              );
+            })}
+          </section>
+        </>
+      )}
     </div>
   );
 };
+

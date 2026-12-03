@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Flame, History, Plus, Search, Star, Swords, User, X } from 'lucide-react';
+import { Bell, Flame, History, Plus, Search, Sparkles, Star, Swords, User, X } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
 import {
   DEFAULT_AI_PREFERENCES,
@@ -8,6 +8,7 @@ import {
   type AiUserPreferences,
 } from './lib/aiDock';
 import {
+  getMsUntilResetFromBootstrap,
   isValidBootstrapResponse,
   parseDiningInviteSearch,
   parseRoomInviteSearch,
@@ -18,10 +19,10 @@ import type {
   AiPublicStatus,
   BootstrapResponse,
   LeaderboardSort,
+  PlayerPatchResponse,
   PublicPlayer,
 } from './shared/types';
 import { AiChatSheet } from './components/AiChatSheet';
-import { AiFloatingBall } from './components/AiFloatingBall';
 import { AuthModal } from './components/AuthModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
@@ -100,6 +101,7 @@ export default function App() {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const skipNextScrollTopRef = useRef(false);
+  const mutationSeqRef = useRef(0);
 
   useEffect(() => {
     if (skipNextScrollTopRef.current) {
@@ -112,6 +114,7 @@ export default function App() {
   const handleJumpToRoom = useCallback((roomId: string) => {
     setActivityPlayerId(null);
     setSelectedPlayerId(null);
+    setNotificationsOpen(false);
     skipNextScrollTopRef.current = true;
     setActiveTab('rooms');
     setFocusRoomRequest((prev) => ({ roomId, seq: (prev?.seq ?? 0) + 1 }));
@@ -136,14 +139,18 @@ export default function App() {
   }, []);
 
   const fetchBootstrap = useCallback(async (silent = false) => {
+    const startMutationSeq = mutationSeqRef.current;
     try {
       if (!silent) setError(null);
       const payload = await api.bootstrap();
       if (!isValidBootstrapResponse(payload)) {
         throw new Error('园区数据格式异常，请稍后重试');
       }
+      if (silent && startMutationSeq !== mutationSeqRef.current) {
+        return;
+      }
       setData(payload);
-      setMsLeft(payload.msUntilReset);
+      setMsLeft(getMsUntilResetFromBootstrap(payload));
     } catch (err) {
       if (!silent) {
         setError(err instanceof Error ? err.message : '加载园区数据失败');
@@ -156,19 +163,42 @@ export default function App() {
   useEffect(() => {
     fetchBootstrap(false);
     const poll = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       fetchBootstrap(true);
     }, 8000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchBootstrap(true);
+      }
+    };
     const handlePageHide = () => sendPresenceLeave();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
     return () => {
       window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [fetchBootstrap]);
 
-  // Live 00:00 countdown ticker
+  // Live 00:00 countdown ticker (paused while detail/notifications overlays are open to avoid 1s full-tree re-renders)
+  const resetAtIso = data?.resetAt;
   useEffect(() => {
-    const tick = window.setInterval(() => {
+    if (selectedPlayerId || notificationsOpen) return;
+    const syncRemaining = () => {
+      if (resetAtIso) {
+        const parsed = Date.parse(resetAtIso);
+        if (Number.isFinite(parsed)) {
+          const remaining = parsed - Date.now();
+          if (remaining <= 0) {
+            fetchBootstrap(true);
+            setMsLeft(0);
+          } else {
+            setMsLeft(remaining);
+          }
+          return;
+        }
+      }
       setMsLeft((prev) => {
         if (prev <= 1000) {
           fetchBootstrap(true);
@@ -176,9 +206,10 @@ export default function App() {
         }
         return prev - 1000;
       });
-    }, 1000);
+    };
+    const tick = window.setInterval(syncRemaining, 1000);
     return () => window.clearInterval(tick);
-  }, [fetchBootstrap]);
+  }, [fetchBootstrap, resetAtIso, selectedPlayerId, notificationsOpen]);
 
   const openAuth = useCallback((mode: 'login' | 'register' = 'login') => {
     setAuthInitialMode(mode);
@@ -211,11 +242,49 @@ export default function App() {
         void fetchBootstrap(true);
         return;
       }
+      mutationSeqRef.current += 1;
       setData(next);
-      setMsLeft(next.msUntilReset);
+      setMsLeft(getMsUntilResetFromBootstrap(next));
     },
     [fetchBootstrap],
   );
+
+  const handlePlayerPatch = useCallback((patch: PlayerPatchResponse) => {
+    mutationSeqRef.current += 1;
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextPlayers = prev.players.map((p) => (p.id === patch.player.id ? patch.player : p));
+      let nextNotifications = prev.notifications;
+      let nextUnread = prev.unreadNotificationCount;
+      if (patch.readNotificationId && Array.isArray(prev.notifications)) {
+        let changedUnread = false;
+        nextNotifications = prev.notifications.map((n) => {
+          if (n.id === patch.readNotificationId && !n.read) {
+            changedUnread = true;
+            return { ...n, read: true };
+          }
+          return n;
+        });
+        if (changedUnread && typeof prev.unreadNotificationCount === 'number') {
+          nextUnread = Math.max(0, prev.unreadNotificationCount - 1);
+        }
+      }
+      return {
+        ...prev,
+        players: nextPlayers,
+        commentsByPlayer: {
+          ...prev.commentsByPlayer,
+          [patch.player.id]: patch.comments,
+        },
+        notifications: nextNotifications,
+        unreadNotificationCount: nextUnread,
+      };
+    });
+  }, []);
+
+  const handleCloseSelectedPlayer = useCallback(() => setSelectedPlayerId(null), []);
+  const handleRequireLogin = useCallback(() => openAuth('login'), [openAuth]);
+  const handleViewActivity = useCallback((id: string) => setActivityPlayerId(id), []);
 
   const selectedPlayer = useMemo(() => {
     if (!selectedPlayerId || !data) return null;
@@ -258,6 +327,9 @@ export default function App() {
   const latestNotificationText = useMemo(() => {
     const first = notifications[0];
     if (!first) return undefined;
+    if (first.kind === 'weekly_settlement') {
+      return first.content ?? '上周周榜已结算';
+    }
     if (first.kind === 'rating') {
       const score = typeof first.stars === 'number' ? starsToHupuScore(first.stars) : null;
       return `${first.actorNickname} 给你打了 ${score !== null ? `${score}分` : '分'}`;
@@ -373,7 +445,7 @@ export default function App() {
                 type="search"
                 value={ratingSearchQuery}
                 onChange={(e) => setRatingSearchQuery(e.target.value)}
-                placeholder="搜索球手昵称或球号（如 科比 / 09）"
+                placeholder="搜索球手昵称或球号"
                 className="w-full h-9 pl-8 pr-8 rounded-full bg-white/95 text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white shadow-xs"
               />
               {ratingSearchQuery && (
@@ -442,28 +514,43 @@ export default function App() {
             </div>
           )}
 
-          {/* Right Notification Bell */}
-          <button
-            type="button"
-            data-testid="header-notifications-btn"
-            onClick={handleOpenNotifications}
-            aria-label={
-              unreadNotificationCount > 0
-                ? `消息提醒，${unreadNotificationCount}条未读`
-                : '消息提醒'
-            }
-            className="relative w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
-          >
-            <Bell className="w-[19px] h-[19px] text-white" aria-hidden="true" />
-            {unreadNotificationCount > 0 && (
-              <span
-                data-testid="header-notifications-badge"
-                className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#C60100] text-[10px] font-extrabold leading-4 text-center tabular-nums shadow-xs"
+          {/* Right Utility Icons (AI Scout + Notification Bell — only on 评分 & 我的) */}
+          {(activeTab === 'ratings' || activeTab === 'profile') && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              {aiAvailableForCurrentUser && (
+                <button
+                  type="button"
+                  data-testid="header-ai-btn"
+                  onClick={() => setAiChatOpen(true)}
+                  aria-label="打开 AI 球探对话"
+                  className="w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+                >
+                  <Sparkles className="w-[18px] h-[18px] text-white" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="header-notifications-btn"
+                onClick={handleOpenNotifications}
+                aria-label={
+                  unreadNotificationCount > 0
+                    ? `消息提醒，${unreadNotificationCount}条未读`
+                    : '消息提醒'
+                }
+                className="relative w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
               >
-                {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
-              </span>
-            )}
-          </button>
+                <Bell className="w-[19px] h-[19px] text-white" aria-hidden="true" />
+                {unreadNotificationCount > 0 && (
+                  <span
+                    data-testid="header-notifications-badge"
+                    className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#C60100] text-[10px] font-extrabold leading-4 text-center tabular-nums shadow-xs"
+                  >
+                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -504,6 +591,7 @@ export default function App() {
               {activeTab === 'ratings' && (
                 <RatingFeedView
                   players={data.players}
+                  currentUserId={currentUserId}
                   currentDate={data.currentDate}
                   countdownText={countdownText}
                   query={ratingSearchQuery}
@@ -517,6 +605,8 @@ export default function App() {
                 <LeaderboardView
                   players={data.players}
                   currentDate={data.currentDate}
+                  resetAt={data.resetAt}
+                  msUntilReset={data.msUntilReset}
                   sortMode={leaderboardSort}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
@@ -536,7 +626,9 @@ export default function App() {
                   onRequireAuth={() => openAuth('login')}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
+                  onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  hasDetailOverlay={Boolean(selectedPlayer || activityPlayerId)}
                 />
               )}
 
@@ -546,7 +638,6 @@ export default function App() {
                   players={data.players}
                   rooms={data.rooms}
                   aiStatus={aiStatus}
-                  aiFloatingVisible={aiPrefs.visible}
                   countdownText={countdownText}
                   unreadNotificationCount={unreadNotificationCount}
                   latestNotificationText={latestNotificationText}
@@ -556,15 +647,6 @@ export default function App() {
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onSelectRoom={handleJumpToRoom}
                   onViewActivity={(id) => setActivityPlayerId(id)}
-                  onToggleAiFloatingVisible={(next) => {
-                    updateAiPrefs((prev) => ({
-                      ...prev,
-                      visible: next,
-                      collapsed: next ? false : prev.collapsed,
-                    }));
-                    showToast(next ? '已显示 AI 悬浮球' : '已隐藏 AI 悬浮球');
-                  }}
-                  onOpenAiChat={() => setAiChatOpen(true)}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
                 />
@@ -660,11 +742,12 @@ export default function App() {
             players={data.players}
             comments={data.commentsByPlayer[selectedPlayer.id] ?? []}
             currentUser={data.currentUser}
-            onClose={() => setSelectedPlayerId(null)}
-            onRequireAuth={() => openAuth('login')}
+            onClose={handleCloseSelectedPlayer}
+            onRequireAuth={handleRequireLogin}
             onDataUpdate={handleDataUpdate}
+            onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
-            onViewActivity={(id) => setActivityPlayerId(id)}
+            onViewActivity={handleViewActivity}
           />
         )}
 
@@ -685,9 +768,11 @@ export default function App() {
             notifications={notifications}
             unreadCount={unreadNotificationCount}
             currentUser={data.currentUser}
+            dismissDisabled={Boolean(selectedPlayer || activityPlayerId)}
             onClose={() => setNotificationsOpen(false)}
             onSelectPlayer={(id) => setSelectedPlayerId(id)}
             onDataUpdate={handleDataUpdate}
+            onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
           />
         )}
@@ -699,16 +784,6 @@ export default function App() {
           onClose={() => setAuthModalOpen(false)}
           onSuccess={handleAuthSuccess}
         />
-
-        {/* Compact Edge-Dockable AI Floating Ball (Controlled by Super Admin global & per-user switches + Player Preference) */}
-        {aiAvailableForCurrentUser && (isSuperAdminUser || aiPrefs.visible) && (
-          <AiFloatingBall
-            prefs={aiPrefs}
-            containerRef={shellRef}
-            onUpdatePrefs={updateAiPrefs}
-            onOpenChat={() => setAiChatOpen(true)}
-          />
-        )}
 
         {/* AI Basketball Scout Chat Drawer */}
         {aiAvailableForCurrentUser && data?.currentUser && (

@@ -20,6 +20,13 @@ import type {
 export const ANONYMOUS_DISPLAY_NAME = '匿名球友';
 export const DELETED_PLAYER_DISPLAY_NAME = '已注销球手';
 export const DEFAULT_INITIAL_PASSWORD = '123456';
+export const MIN_RANKED_RATINGS = 3;
+
+export function isRosterUser(
+  u: { role?: UserRole; hiddenFromRoster?: boolean } | null | undefined,
+): boolean {
+  return Boolean(u && !u.hiddenFromRoster && u.role !== 'spectator');
+}
 
 export interface AvatarBgOption {
   hex: string;
@@ -119,7 +126,9 @@ export function validateProfileUpdateInput(
 }
 
 export function formatJerseyNumber(raw: string | number): string {
-  const digits = String(raw ?? '').replace(/\D/g, '');
+  const trimmed = String(raw ?? '').trim();
+  if (trimmed === '--') return '--';
+  const digits = trimmed.replace(/\D/g, '');
   if (!digits) return '00';
   const two = digits.slice(0, 2);
   return two.length === 1 ? `0${two}` : two;
@@ -327,7 +336,7 @@ export function canManageTargetAccount(
     if (targetRole === 'super_admin' || target.hiddenFromRoster) {
       return { allowed: false, reason: '系统超级管理员账号受保护，不可删除' };
     }
-    if (actorRole === 'admin' && targetRole !== 'player') {
+    if (actorRole === 'admin' && targetRole !== 'player' && targetRole !== 'spectator') {
       return { allowed: false, reason: '仅系统超级管理员可删除其他管理员账号' };
     }
     return { allowed: true };
@@ -352,7 +361,7 @@ export function canManageTargetAccount(
   }
 
   if (actorRole === 'admin') {
-    if (targetRole !== 'player' && target.id !== actor.id) {
+    if (targetRole !== 'player' && targetRole !== 'spectator' && target.id !== actor.id) {
       return { allowed: false, reason: '仅系统超级管理员可修改或重置其他管理员账号' };
     }
     return { allowed: true };
@@ -428,7 +437,7 @@ export function getShanghaiWeekKeyFromDateKey(dateKey: string): string {
   return getShanghaiWeekKey(new Date(parsedMs));
 }
 
-export function getMsUntilShanghaiMondayMidnight(date: Date = new Date()): number {
+export function getShanghaiNextMondayMidnight(date: Date = new Date()): Date {
   const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
   const shifted = new Date(date.getTime() + shanghaiOffsetMs);
   const daysSinceMonday = (shifted.getUTCDay() + 6) % 7;
@@ -438,8 +447,23 @@ export function getMsUntilShanghaiMondayMidnight(date: Date = new Date()): numbe
       shifted.getUTCMonth(),
       shifted.getUTCDate() - daysSinceMonday,
     ) - shanghaiOffsetMs;
-  const nextMondayUtcMs = mondayStartUtcMs + 7 * 24 * 60 * 60 * 1000;
-  return nextMondayUtcMs - date.getTime();
+  return new Date(mondayStartUtcMs + 7 * 24 * 60 * 60 * 1000);
+}
+
+export function getShanghaiWeekRange(weekKey: string): { start: string; end: string } {
+  const startMs = Date.parse(`${weekKey.trim()}T12:00:00+08:00`);
+  if (!Number.isFinite(startMs)) {
+    return { start: weekKey, end: weekKey };
+  }
+  const endDate = new Date(startMs + 6 * 24 * 60 * 60 * 1000);
+  return {
+    start: weekKey.trim(),
+    end: getShanghaiDateKey(endDate),
+  };
+}
+
+export function getMsUntilShanghaiMondayMidnight(date: Date = new Date()): number {
+  return getShanghaiNextMondayMidnight(date).getTime() - date.getTime();
 }
 
 export function shouldResetWeeklyData(storedDateKey: string, now: Date = new Date()): boolean {
@@ -581,27 +605,26 @@ export function sortLeaderboard(
 ): PlayerSummary[] {
   const list = Array.isArray(players) ? [...players] : [];
   if (sortMode === 'heat') {
-    return list.sort((a, b) => {
-      if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
-      const scoreA = a.averageScore ?? -1;
-      const scoreB = b.averageScore ?? -1;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      return a.account.localeCompare(b.account);
-    });
+    return list
+      .map((p) => ({ ...p, belowThreshold: false }))
+      .sort((a, b) => {
+        if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
+        const scoreA = a.averageScore ?? -1;
+        const scoreB = b.averageScore ?? -1;
+        if (scoreB !== scoreA) return scoreB - scoreA;
+        return a.account.localeCompare(b.account);
+      });
   }
 
-  if (sortMode === 'highest') {
-    return list.sort((a, b) => {
-      const scoreA = a.averageScore ?? -1;
-      const scoreB = b.averageScore ?? -1;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
-      return b.heatScore - a.heatScore;
-    });
-  }
+  const compareHighest = (a: PlayerSummary, b: PlayerSummary): number => {
+    const scoreA = a.averageScore ?? -1;
+    const scoreB = b.averageScore ?? -1;
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
+    return b.heatScore - a.heatScore;
+  };
 
-  // 'lowest': Rated players from lowest average score upwards, unrated players last
-  return list.sort((a, b) => {
+  const compareLowest = (a: PlayerSummary, b: PlayerSummary): number => {
     if (a.averageScore === null && b.averageScore === null) {
       return a.account.localeCompare(b.account);
     }
@@ -609,7 +632,23 @@ export function sortLeaderboard(
     if (b.averageScore === null) return -1;
     if (a.averageScore !== b.averageScore) return a.averageScore - b.averageScore;
     return b.ratingCount - a.ratingCount;
-  });
+  };
+
+  const comparator = sortMode === 'highest' ? compareHighest : compareLowest;
+  const qualified: PlayerSummary[] = [];
+  const unqualified: PlayerSummary[] = [];
+
+  for (const p of list) {
+    if (p.ratingCount >= MIN_RANKED_RATINGS) {
+      qualified.push({ ...p, belowThreshold: false });
+    } else {
+      unqualified.push({ ...p, belowThreshold: true });
+    }
+  }
+
+  qualified.sort(comparator);
+  unqualified.sort(comparator);
+  return [...qualified, ...unqualified];
 }
 
 export type CommentSortMode = 'bright' | 'latest' | 'earliest';
@@ -1041,15 +1080,34 @@ export function canKickRoomMember(
 export function isValidBootstrapResponse(value: unknown): value is BootstrapResponse {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Record<string, unknown>;
+  const hasValidResetAt =
+    typeof candidate.resetAt === 'string' && Number.isFinite(Date.parse(candidate.resetAt));
+  const hasValidMsUntilReset =
+    typeof candidate.msUntilReset === 'number' && Number.isFinite(candidate.msUntilReset);
   return (
     Array.isArray(candidate.players) &&
     Array.isArray(candidate.rooms) &&
     typeof candidate.commentsByPlayer === 'object' &&
     candidate.commentsByPlayer !== null &&
     typeof candidate.currentDate === 'string' &&
-    typeof candidate.msUntilReset === 'number' &&
-    Number.isFinite(candidate.msUntilReset)
+    (hasValidResetAt || hasValidMsUntilReset)
   );
+}
+
+export function getMsUntilResetFromBootstrap(
+  bootstrap: Pick<BootstrapResponse, 'resetAt' | 'msUntilReset'>,
+  nowMs: number = Date.now(),
+): number {
+  if (typeof bootstrap.resetAt === 'string') {
+    const parsed = Date.parse(bootstrap.resetAt);
+    if (Number.isFinite(parsed)) {
+      return Math.max(0, parsed - nowMs);
+    }
+  }
+  if (typeof bootstrap.msUntilReset === 'number' && Number.isFinite(bootstrap.msUntilReset)) {
+    return Math.max(0, bootstrap.msUntilReset);
+  }
+  return 0;
 }
 
 export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'createdAt'>): number {
@@ -1059,6 +1117,25 @@ export function getRoomStartTimestampMs(room: Pick<MatchRoom, 'scheduledAt' | 'c
   }
   const created = Date.parse(room.createdAt);
   return Number.isFinite(created) ? created : Date.now();
+}
+
+export function sortActiveRoomsBySchedule<
+  T extends Pick<MatchRoom, 'id' | 'status' | 'scheduledAt' | 'createdAt'>,
+>(rooms: T[] | null | undefined): T[] {
+  const list = Array.isArray(rooms) ? [...rooms] : [];
+  return list.sort((a, b) => {
+    const aStarted = a.status === 'playing' || a.status === 'ended' ? 1 : 0;
+    const bStarted = b.status === 'playing' || b.status === 'ended' ? 1 : 0;
+    if (aStarted !== bStarted) return aStarted - bStarted;
+    const startDiff =
+      aStarted === 0
+        ? getRoomStartTimestampMs(a) - getRoomStartTimestampMs(b)
+        : getRoomStartTimestampMs(b) - getRoomStartTimestampMs(a);
+    if (startDiff !== 0) return startDiff;
+    const createdDiff = a.createdAt.localeCompare(b.createdAt);
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 export function getRoomEffectiveStartTimestampMs(

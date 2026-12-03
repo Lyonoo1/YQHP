@@ -13,6 +13,7 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { ROOM_MODE_CONFIGS } from '../shared/scoring';
 import type {
   AdminUserAccount,
@@ -72,6 +73,9 @@ function getRoleBadge(role: UserRole): { label: string; className: string } {
   if (role === 'admin') {
     return { label: '管理员', className: 'bg-[#FEF2F2] text-[#C60100] border border-[#FECACA]' };
   }
+  if (role === 'spectator') {
+    return { label: '游客', className: 'bg-[#EEF2FF] text-[#3730A3] border border-[#C7D2FE]' };
+  }
   return { label: '球手', className: 'bg-[#F3F4F6] text-[#4B5563]' };
 }
 
@@ -105,6 +109,8 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const commitRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+
+  useOverlayBackGuard(Boolean(userId), onClose);
 
   const loadActivity = useCallback(
     async (targetId: string) => {

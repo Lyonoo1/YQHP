@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_PLAYER_SEEDS,
+  MIN_RANKED_RATINGS,
   computePlayerSummary,
   createEmptyRoomSlots,
+  formatJerseyNumber,
   getShanghaiDateKey,
+  isRosterUser,
+  isValidBootstrapResponse,
   joinRoomSlot,
   removeMemberFromRoom,
   shouldResetDailyData,
+  sortActiveRoomsBySchedule,
   sortLeaderboard,
   validateRegistrationInput,
 } from './scoring';
@@ -116,19 +121,41 @@ test('leaderboard sorts dynamically by heat, highest score, and lowest score', (
       { id: 'r1', playerId: 'p1', authorId: 'u1', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
       { id: 'r2', playerId: 'p1', authorId: 'u2', stars: 5, updatedAt: '2026-11-26T01:00:00Z' },
       { id: 'r3', playerId: 'p1', authorId: 'u3', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r4', playerId: 'p1', authorId: 'u4', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r4b', playerId: 'p1', authorId: 'u5', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
     ],
-    [],
+    [
+      {
+        id: 'c1',
+        playerId: 'p1',
+        authorId: 'u1',
+        authorNickname: '球友',
+        authorStars: 4,
+        content: '今天表现太吸睛了',
+        likedBy: ['u2', 'u3'],
+        replies: [],
+        createdAt: '2026-11-26T01:05:00Z',
+      },
+    ],
     null,
   );
   const purePerfect = computePlayerSummary(
     { ...base, id: 'p2', account: 'YY02', nickname: '强哥' },
-    [{ id: 'r4', playerId: 'p2', authorId: 'u1', stars: 5, updatedAt: '2026-11-26T01:00:00Z' }],
+    [
+      { id: 'r5', playerId: 'p2', authorId: 'u1', stars: 5, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r6', playerId: 'p2', authorId: 'u2', stars: 5, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r7', playerId: 'p2', authorId: 'u3', stars: 5, updatedAt: '2026-11-26T01:00:00Z' },
+    ],
     [],
     null,
   );
   const lowScore = computePlayerSummary(
     { ...base, id: 'p3', account: 'YY03', nickname: 'pg one' },
-    [{ id: 'r5', playerId: 'p3', authorId: 'u1', stars: 2, updatedAt: '2026-11-26T01:00:00Z' }],
+    [
+      { id: 'r8', playerId: 'p3', authorId: 'u1', stars: 2, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r9', playerId: 'p3', authorId: 'u2', stars: 2, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r10', playerId: 'p3', authorId: 'u3', stars: 2, updatedAt: '2026-11-26T01:00:00Z' },
+    ],
     [],
     null,
   );
@@ -1186,5 +1213,176 @@ test('super_admin has supreme room management authority while ordinary admin can
   assert.equal(canDeleteRoomHistory(host), false);
   assert.equal(canDeleteRoomHistory(null), false);
 });
+
+test('sortLeaderboard enforces MIN_RANKED_RATINGS threshold on highest and lowest modes while marking belowThreshold', () => {
+  assert.equal(MIN_RANKED_RATINGS, 3);
+  const base: PublicPlayer = {
+    id: 'p0',
+    account: 'TH00',
+    nickname: '测试',
+    jerseyNumber: '10',
+    createdAt: '2026-11-26T00:00:00.000Z',
+  };
+
+  const qualifiedMid = computePlayerSummary(
+    { ...base, id: 'q_mid', account: 'TH01', nickname: '稳健哥' },
+    [
+      { id: 'r1', playerId: 'q_mid', authorId: 'u1', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r2', playerId: 'q_mid', authorId: 'u2', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r3', playerId: 'q_mid', authorId: 'u3', stars: 4, updatedAt: '2026-11-26T01:00:00Z' },
+    ],
+    [],
+    null,
+  );
+  const unqualifiedPerfect = computePlayerSummary(
+    { ...base, id: 'u_perf', account: 'TH02', nickname: '一票满分' },
+    [{ id: 'r4', playerId: 'u_perf', authorId: 'u1', stars: 5, updatedAt: '2026-11-26T01:00:00Z' }],
+    [],
+    null,
+  );
+  const unqualifiedLow = computePlayerSummary(
+    { ...base, id: 'u_low', account: 'TH03', nickname: '两票低分' },
+    [
+      { id: 'r5', playerId: 'u_low', authorId: 'u1', stars: 1, updatedAt: '2026-11-26T01:00:00Z' },
+      { id: 'r6', playerId: 'u_low', authorId: 'u2', stars: 1, updatedAt: '2026-11-26T01:00:00Z' },
+    ],
+    [],
+    null,
+  );
+  const zeroRated = computePlayerSummary(
+    { ...base, id: 'u_zero', account: 'TH04', nickname: '零分样本' },
+    [],
+    [],
+    null,
+  );
+
+  const byHighest = sortLeaderboard(
+    [unqualifiedPerfect, zeroRated, unqualifiedLow, qualifiedMid],
+    'highest',
+  );
+  assert.equal(byHighest[0].id, 'q_mid');
+  assert.equal(byHighest[0].belowThreshold, false);
+  assert.equal(byHighest[1].id, 'u_perf');
+  assert.equal(byHighest[1].belowThreshold, true);
+  assert.equal(byHighest[2].id, 'u_low');
+  assert.equal(byHighest[2].belowThreshold, true);
+  assert.equal(byHighest[3].id, 'u_zero');
+  assert.equal(byHighest[3].belowThreshold, true);
+
+  const byLowest = sortLeaderboard(
+    [unqualifiedLow, zeroRated, unqualifiedPerfect, qualifiedMid],
+    'lowest',
+  );
+  assert.equal(byLowest[0].id, 'q_mid');
+  assert.equal(byLowest[0].belowThreshold, false);
+  assert.equal(byLowest[1].id, 'u_low');
+  assert.equal(byLowest[1].belowThreshold, true);
+  assert.equal(byLowest[2].id, 'u_perf');
+  assert.equal(byLowest[2].belowThreshold, true);
+  assert.equal(byLowest[3].id, 'u_zero');
+  assert.equal(byLowest[3].belowThreshold, true);
+
+  const byHeat = sortLeaderboard(
+    [unqualifiedLow, zeroRated, unqualifiedPerfect, qualifiedMid],
+    'heat',
+  );
+  assert.equal(byHeat.every((p) => p.belowThreshold === false), true);
+});
+
+test('isRosterUser, formatJerseyNumber, and isValidBootstrapResponse support spectators and resetAt', () => {
+  assert.equal(isRosterUser({ role: 'player' }), true);
+  assert.equal(isRosterUser({ role: 'admin' }), true);
+  assert.equal(isRosterUser({ role: 'super_admin', hiddenFromRoster: true }), false);
+  assert.equal(isRosterUser({ role: 'spectator' }), false);
+
+  assert.equal(formatJerseyNumber('--'), '--');
+  assert.equal(formatJerseyNumber('3'), '03');
+  assert.equal(formatJerseyNumber('23'), '23');
+
+  assert.equal(
+    isValidBootstrapResponse({
+      currentDate: '2026-12-02',
+      resetAt: '2026-12-07T00:00:00+08:00',
+      players: [],
+      commentsByPlayer: {},
+      rooms: [],
+    }),
+    true,
+  );
+  assert.equal(
+    isValidBootstrapResponse({
+      currentDate: '2026-12-02',
+      msUntilReset: 1000,
+      players: [],
+      commentsByPlayer: {},
+      rooms: [],
+    }),
+    true,
+  );
+  assert.equal(
+    isValidBootstrapResponse({
+      currentDate: '2026-12-02',
+      players: [],
+      commentsByPlayer: {},
+      rooms: [],
+    }),
+    false,
+  );
+});
+
+test('sortActiveRoomsBySchedule orders upcoming rooms by soonest scheduledAt first and places playing rooms after', () => {
+  const ordered = sortActiveRoomsBySchedule([
+    {
+      id: 'room_playing_older',
+      status: 'playing' as const,
+      scheduledAt: '2026-12-02T09:00:00.000Z',
+      createdAt: '2026-12-02T06:00:00.000Z',
+    },
+    {
+      id: 'room_tomorrow',
+      status: 'recruiting' as const,
+      scheduledAt: '2026-12-03T09:30:00.000Z',
+      createdAt: '2026-12-02T10:00:00.000Z',
+    },
+    {
+      id: 'room_soon',
+      status: 'recruiting' as const,
+      scheduledAt: '2026-12-02T11:30:00.000Z',
+      createdAt: '2026-12-02T08:00:00.000Z',
+    },
+    {
+      id: 'room_playing_recent',
+      status: 'playing' as const,
+      scheduledAt: '2026-12-02T10:30:00.000Z',
+      createdAt: '2026-12-02T07:30:00.000Z',
+    },
+    {
+      id: 'room_later_today',
+      status: 'recruiting' as const,
+      scheduledAt: '2026-12-02T13:00:00.000Z',
+      createdAt: '2026-12-02T09:00:00.000Z',
+    },
+    {
+      id: 'room_soon_earlier_created',
+      status: 'recruiting' as const,
+      scheduledAt: '2026-12-02T11:30:00.000Z',
+      createdAt: '2026-12-02T07:00:00.000Z',
+    },
+  ]);
+
+  assert.deepEqual(
+    ordered.map((r) => r.id),
+    [
+      'room_soon_earlier_created',
+      'room_soon',
+      'room_later_today',
+      'room_tomorrow',
+      'room_playing_recent',
+      'room_playing_older',
+    ],
+  );
+});
+
+
 
 

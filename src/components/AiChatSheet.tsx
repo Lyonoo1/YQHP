@@ -16,6 +16,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { api, streamAiChat } from '../lib/api';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   loadAiChatHistory,
   saveAiChatHistory,
@@ -76,6 +77,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [messages, setMessages] = useState<AiLocalChatMessage[]>(() =>
     loadAiChatHistory(currentUser.id),
   );
+  useOverlayBackGuard(open, onClose);
   const [input, setInput] = useState('');
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});

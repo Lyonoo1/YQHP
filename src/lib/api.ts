@@ -14,6 +14,7 @@ import type {
   BootstrapResponse,
   DiningCostMode,
   DiningInviteResolveResponse,
+  PlayerPatchResponse,
   PublicPlayer,
   PublicUserActivityResponse,
   RoomInviteRecord,
@@ -21,6 +22,8 @@ import type {
   RoomStatus,
   RoomTeamSlot,
   UserRole,
+  WeeklyArchive,
+  WeeklyArchiveIndexItem,
 } from '../shared/types';
 
 // Keep auth token and tab clientId strictly in JS/React memory (never localStorage/sessionStorage)
@@ -129,11 +132,26 @@ export const api = {
     nickname: string,
     account: string,
     password: string,
+    registerAs: 'player' | 'spectator' = 'player',
   ): Promise<{ token: string; user: PublicPlayer }> {
     return request('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ nickname, account, password }),
+      body: JSON.stringify({ nickname, account, password, registerAs }),
     });
+  },
+
+  switchToPlayer(): Promise<BootstrapResponse> {
+    return request<BootstrapResponse>('/api/auth/switch-to-player', {
+      method: 'POST',
+    });
+  },
+
+  listArchives(): Promise<{ archives: WeeklyArchiveIndexItem[] }> {
+    return request<{ archives: WeeklyArchiveIndexItem[] }>('/api/archives');
+  },
+
+  getArchive(weekKey: string): Promise<WeeklyArchive> {
+    return request<WeeklyArchive>(`/api/archives/${encodeURIComponent(weekKey)}`);
   },
 
   logout(): Promise<{ ok: boolean }> {
@@ -176,6 +194,18 @@ export const api = {
     });
   },
 
+  ratePlayerCompact(
+    playerId: string,
+    stars: number,
+    comment?: string,
+    anonymous = false,
+  ): Promise<PlayerPatchResponse> {
+    return request(`/api/players/${encodeURIComponent(playerId)}/rate?compact=1`, {
+      method: 'POST',
+      body: JSON.stringify({ stars, comment, anonymous }),
+    });
+  },
+
   addComment(
     playerId: string,
     content: string,
@@ -187,8 +217,25 @@ export const api = {
     });
   },
 
+  addCommentCompact(
+    playerId: string,
+    content: string,
+    anonymous = false,
+  ): Promise<PlayerPatchResponse> {
+    return request(`/api/players/${encodeURIComponent(playerId)}/comments?compact=1`, {
+      method: 'POST',
+      body: JSON.stringify({ content, anonymous }),
+    });
+  },
+
   toggleCommentLike(commentId: string): Promise<BootstrapResponse> {
     return request(`/api/comments/${encodeURIComponent(commentId)}/like`, {
+      method: 'POST',
+    });
+  },
+
+  toggleCommentLikeCompact(commentId: string): Promise<PlayerPatchResponse> {
+    return request(`/api/comments/${encodeURIComponent(commentId)}/like?compact=1`, {
       method: 'POST',
     });
   },
@@ -206,8 +253,34 @@ export const api = {
     });
   },
 
+  addReplyCompact(
+    commentId: string,
+    content: string,
+    replyToUserId?: string,
+    replyToNickname?: string,
+    anonymous = false,
+    markNotificationId?: string,
+  ): Promise<PlayerPatchResponse> {
+    return request(`/api/comments/${encodeURIComponent(commentId)}/replies?compact=1`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content,
+        replyToUserId,
+        replyToNickname,
+        anonymous,
+        ...(markNotificationId ? { markNotificationId } : {}),
+      }),
+    });
+  },
+
   toggleReplyLike(replyId: string): Promise<BootstrapResponse> {
     return request(`/api/replies/${encodeURIComponent(replyId)}/like`, {
+      method: 'POST',
+    });
+  },
+
+  toggleReplyLikeCompact(replyId: string): Promise<PlayerPatchResponse> {
+    return request(`/api/replies/${encodeURIComponent(replyId)}/like?compact=1`, {
       method: 'POST',
     });
   },
@@ -218,8 +291,20 @@ export const api = {
     });
   },
 
+  deleteCommentCompact(commentId: string): Promise<PlayerPatchResponse> {
+    return request(`/api/comments/${encodeURIComponent(commentId)}?compact=1`, {
+      method: 'DELETE',
+    });
+  },
+
   deleteReply(replyId: string): Promise<BootstrapResponse> {
     return request(`/api/replies/${encodeURIComponent(replyId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  deleteReplyCompact(replyId: string): Promise<PlayerPatchResponse> {
+    return request(`/api/replies/${encodeURIComponent(replyId)}?compact=1`, {
       method: 'DELETE',
     });
   },
@@ -290,10 +375,25 @@ export const api = {
     });
   },
 
-  updateRoomStatus(roomId: string, status: RoomStatus): Promise<BootstrapResponse> {
+  updateRoomStatus(
+    roomId: string,
+    status: RoomStatus,
+    score?: { scoreRed?: number | null; scoreBlue?: number | null },
+  ): Promise<BootstrapResponse> {
     return request(`/api/rooms/${encodeURIComponent(roomId)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(score ? { status, ...score } : { status }),
+    });
+  },
+
+  updateRoomScore(
+    roomId: string,
+    scoreRed: number | null,
+    scoreBlue: number | null,
+  ): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/score`, {
+      method: 'PATCH',
+      body: JSON.stringify({ scoreRed, scoreBlue }),
     });
   },
 

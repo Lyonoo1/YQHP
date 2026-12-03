@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   canDeleteComment,
   sortPlayerComments,
@@ -18,6 +19,7 @@ import {
 import type {
   BootstrapResponse,
   CommentRecord,
+  PlayerPatchResponse,
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
@@ -33,9 +35,21 @@ interface PlayerDetailSheetProps {
   onClose: () => void;
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
+  onPlayerPatch?: (patch: PlayerPatchResponse) => void;
   onToast: (msg: string) => void;
   onViewActivity: (playerId: string) => void;
 }
+
+const QUICK_COMMENT_TAGS = [
+  '神准',
+  '铁匠',
+  '防守大闸',
+  '好传',
+  '关键先生',
+  '粘球',
+  '体力怪',
+  '早退买水',
+] as const;
 
 function formatHupuTime(iso: string): string {
   const date = new Date(iso);
@@ -47,7 +61,7 @@ function formatHupuTime(iso: string): string {
   return `${month}-${day} ${hh}:${mm}`;
 }
 
-export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
+const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   player,
   players,
   comments,
@@ -55,6 +69,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
   onClose,
   onRequireAuth,
   onDataUpdate,
+  onPlayerPatch,
   onToast,
   onViewActivity,
 }) => {
@@ -76,8 +91,11 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     };
   }, []);
 
+  useOverlayBackGuard(true, onClose);
+
   // Sticky bottom composer state (handles both top-level comments & nested replies)
   const [composerText, setComposerText] = useState('');
+  const [composerFocused, setComposerFocused] = useState(false);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [replyTarget, setReplyTarget] = useState<{
@@ -94,26 +112,76 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     replyCount?: number;
   } | null>(null);
   const [deletingComment, setDeletingComment] = useState(false);
+  const [optimisticMyStars, setOptimisticMyStars] = useState<number | null>(null);
+  const [optimisticLikes, setOptimisticLikes] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const canModerateComments = canDeleteComment(currentUser);
+  const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
 
   useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
+    setComposerFocused(false);
     setExpandedThreads({});
     setDeleteTarget(null);
+    setOptimisticMyStars(null);
+    setOptimisticLikes({});
   }, [player.id]);
+
+  const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
   const playersById = useMemo(
     () => new Map(players.map((p) => [p.id, p])),
     [players],
   );
 
+  const applyLikeOverride = (
+    likedBy: string[],
+    override: boolean | undefined,
+    userId: string | undefined,
+  ): string[] => {
+    if (override === undefined || !userId) return likedBy;
+    const has = likedBy.includes(userId);
+    if (override && !has) return [...likedBy, userId];
+    if (!override && has) return likedBy.filter((id) => id !== userId);
+    return likedBy;
+  };
+
+  const effectiveComments = useMemo(() => {
+    const uid = currentUser?.id;
+    return comments.map((c) => {
+      const nextLikedBy = applyLikeOverride(c.likedBy, optimisticLikes[c.id], uid);
+      let repliesChanged = false;
+      const nextReplies = c.replies.map((rep) => {
+        const repLikedBy = applyLikeOverride(rep.likedBy, optimisticLikes[rep.id], uid);
+        if (repLikedBy !== rep.likedBy) {
+          repliesChanged = true;
+          return { ...rep, likedBy: repLikedBy };
+        }
+        return rep;
+      });
+      if (nextLikedBy === c.likedBy && !repliesChanged) return c;
+      return {
+        ...c,
+        likedBy: nextLikedBy,
+        replies: nextReplies,
+      };
+    });
+  }, [comments, optimisticLikes, currentUser?.id]);
+
   const sortedComments = useMemo(
-    () => sortPlayerComments(comments, sortBy),
-    [comments, sortBy],
+    () => sortPlayerComments(effectiveComments, sortBy),
+    [effectiveComments, sortBy],
   );
+
+  const applyServerResult = (next: PlayerPatchResponse | BootstrapResponse) => {
+    if ('patch' in next && next.patch && onPlayerPatch) {
+      onPlayerPatch(next);
+    } else if (!('patch' in next)) {
+      onDataUpdate(next);
+    }
+  };
 
   const handleInstantRate = async (stars: number) => {
     if (!currentUser) {
@@ -121,11 +189,14 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       return;
     }
     const wasRatedToday = player.myStars !== null;
+    setOptimisticMyStars(stars);
     setSubmittingRate(true);
     try {
       // Ratings are strictly non-anonymous
-      const nextData = await api.ratePlayer(player.id, stars, undefined, false);
-      onDataUpdate(nextData);
+      const nextData = onPlayerPatch
+        ? await api.ratePlayerCompact(player.id, stars, undefined, false)
+        : await api.ratePlayer(player.id, stars, undefined, false);
+      applyServerResult(nextData);
       const score = starsToHupuScore(stars);
       onToast(
         wasRatedToday
@@ -135,6 +206,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打分失败');
     } finally {
+      setOptimisticMyStars(null);
       setSubmittingRate(false);
     }
   };
@@ -144,11 +216,23 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       onRequireAuth();
       return;
     }
+    const currentItem = effectiveComments.find((c) => c.id === commentId);
+    const currentlyLiked = Boolean(currentItem && currentItem.likedBy.includes(currentUser.id));
+    setOptimisticLikes((prev) => ({ ...prev, [commentId]: !currentlyLiked }));
     try {
-      const next = await api.toggleCommentLike(commentId);
-      onDataUpdate(next);
+      const next = onPlayerPatch
+        ? await api.toggleCommentLikeCompact(commentId)
+        : await api.toggleCommentLike(commentId);
+      applyServerResult(next);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setOptimisticLikes((prev) => {
+        if (!(commentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[commentId];
+        return next;
+      });
     }
   };
 
@@ -158,9 +242,13 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     try {
       const next =
         deleteTarget.kind === 'comment'
-          ? await api.deleteComment(deleteTarget.id)
-          : await api.deleteReply(deleteTarget.id);
-      onDataUpdate(next);
+          ? onPlayerPatch
+            ? await api.deleteCommentCompact(deleteTarget.id)
+            : await api.deleteComment(deleteTarget.id)
+          : onPlayerPatch
+            ? await api.deleteReplyCompact(deleteTarget.id)
+            : await api.deleteReply(deleteTarget.id);
+      applyServerResult(next);
       if (deleteTarget.kind === 'comment' && replyTarget?.commentId === deleteTarget.id) {
         setReplyTarget(null);
       }
@@ -178,11 +266,29 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       onRequireAuth();
       return;
     }
+    let currentlyLiked = false;
+    for (const c of effectiveComments) {
+      const found = c.replies.find((r) => r.id === replyId);
+      if (found) {
+        currentlyLiked = found.likedBy.includes(currentUser.id);
+        break;
+      }
+    }
+    setOptimisticLikes((prev) => ({ ...prev, [replyId]: !currentlyLiked }));
     try {
-      const next = await api.toggleReplyLike(replyId);
-      onDataUpdate(next);
+      const next = onPlayerPatch
+        ? await api.toggleReplyLikeCompact(replyId)
+        : await api.toggleReplyLike(replyId);
+      applyServerResult(next);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setOptimisticLikes((prev) => {
+        if (!(replyId in prev)) return prev;
+        const next = { ...prev };
+        delete next[replyId];
+        return next;
+      });
     }
   };
 
@@ -216,31 +322,46 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
       onToast(replyTarget ? '请输入回复内容' : '请输入评论内容');
       return;
     }
+    if (submittingComment) return;
+
+    const targetReply = replyTarget;
+    const isAnon = commentAnonymous;
 
     setSubmittingComment(true);
     try {
-      if (replyTarget) {
-        const next = await api.addReply(
-          replyTarget.commentId,
-          clean,
-          replyTarget.replyToUserId,
-          replyTarget.replyToNickname,
-          commentAnonymous,
-        );
-        onDataUpdate(next);
-        setExpandedThreads((prev) => ({ ...prev, [replyTarget.commentId]: true }));
-        onToast(
-          commentAnonymous
-            ? `已匿名回复 ${replyTarget.replyToNickname}`
-            : `已回复 ${replyTarget.replyToNickname}`,
-        );
+      if (targetReply) {
+        const next = onPlayerPatch
+          ? await api.addReplyCompact(
+              targetReply.commentId,
+              clean,
+              targetReply.replyToUserId,
+              targetReply.replyToNickname,
+              isAnon,
+            )
+          : await api.addReply(
+              targetReply.commentId,
+              clean,
+              targetReply.replyToUserId,
+              targetReply.replyToNickname,
+              isAnon,
+            );
+        applyServerResult(next);
+        setExpandedThreads((prev) => ({ ...prev, [targetReply.commentId]: true }));
         setReplyTarget(null);
+        setComposerText('');
+        onToast(
+          isAnon
+            ? `已匿名回复 ${targetReply.replyToNickname}`
+            : `已回复 ${targetReply.replyToNickname}`,
+        );
       } else {
-        const next = await api.addComment(player.id, clean, commentAnonymous);
-        onDataUpdate(next);
-        onToast(commentAnonymous ? '匿名评论已发布' : '评论已发布');
+        const next = onPlayerPatch
+          ? await api.addCommentCompact(player.id, clean, isAnon)
+          : await api.addComment(player.id, clean, isAnon);
+        applyServerResult(next);
+        setComposerText('');
+        onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
-      setComposerText('');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '发布失败');
     } finally {
@@ -299,7 +420,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-center bg-black/45"
+      className="fixed inset-0 z-[55] flex justify-center bg-black/45"
       role="dialog"
       aria-modal="true"
       aria-label={`${player.nickname} 虎扑评分详情`}
@@ -318,7 +439,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
         }}
       >
         {/* Fixed Detail Header anchored at top:0 of sheet container */}
-        <header className="absolute top-0 inset-x-0 z-[55] bg-white border-b border-[#F0F2F5] pt-safe">
+        <header className="absolute top-0 inset-x-0 z-[58] bg-white border-b border-[#F0F2F5] pt-safe">
           <div className="h-12 px-2 flex items-center justify-between">
             <button
               type="button"
@@ -425,46 +546,48 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
                 </div>
               </div>
 
-              {/* Bottom Instant Rating Strip (Strictly Non-Anonymous) */}
-              <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]/80 flex items-center justify-between gap-2">
-                <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
-                  {player.myStars !== null ? (
-                    <>
-                      <span className="text-[13px] font-medium text-[#4B5563]">
-                        今日已评
-                      </span>
-                      <span className="font-score text-sm font-extrabold text-[#C60100] tabular-nums">
-                        {starsToHupuScore(player.myStars)}分
-                      </span>
-                      {(player.myWeeklyRatingCount ?? 0) > 1 && (
+              {/* Bottom Instant Rating Strip (Hidden on own card; strictly non-anonymous) */}
+              {!isSelfCard && (
+                <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]/80 flex items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                    {displayMyStars !== null ? (
+                      <>
+                        <span className="text-[13px] font-medium text-[#4B5563]">
+                          今日已评
+                        </span>
+                        <span className="font-score text-sm font-extrabold text-[#C60100] tabular-nums">
+                          {starsToHupuScore(displayMyStars)}分
+                        </span>
+                        {(player.myWeeklyRatingCount ?? 0) > 1 && (
+                          <span className="text-[11px] text-[#6B7280] tabular-nums">
+                            · 本周已评 {player.myWeeklyRatingCount} 次
+                          </span>
+                        )}
+                      </>
+                    ) : currentUser && (player.myWeeklyRatingCount ?? 0) > 0 ? (
+                      <>
+                        <span className="text-[13px] font-medium text-[#141518]">
+                          今日可再评
+                        </span>
                         <span className="text-[11px] text-[#6B7280] tabular-nums">
                           · 本周已评 {player.myWeeklyRatingCount} 次
                         </span>
-                      )}
-                    </>
-                  ) : currentUser && (player.myWeeklyRatingCount ?? 0) > 0 ? (
-                    <>
-                      <span className="text-[13px] font-medium text-[#141518]">
-                        今日可再评
+                      </>
+                    ) : (
+                      <span className="text-[13px] font-medium text-[#6B7280]">
+                        {currentUser ? '点击星星打今日分' : '登录后点击打分'}
                       </span>
-                      <span className="text-[11px] text-[#6B7280] tabular-nums">
-                        · 本周已评 {player.myWeeklyRatingCount} 次
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-[13px] font-medium text-[#6B7280]">
-                      {currentUser ? '点击星星打今日分' : '登录后点击打分'}
-                    </span>
-                  )}
-                </div>
+                    )}
+                  </div>
 
-                <HupuInlineStarRater
-                  value={player.myStars}
-                  onCommit={handleInstantRate}
-                  disabled={submittingRate}
-                  onRequireAuth={!currentUser ? onRequireAuth : undefined}
-                />
-              </div>
+                  <HupuInlineStarRater
+                    value={displayMyStars}
+                    onCommit={handleInstantRate}
+                    disabled={submittingRate}
+                    onRequireAuth={!currentUser ? onRequireAuth : undefined}
+                  />
+                </div>
+              )}
             </div>
           </section>
 
@@ -754,6 +877,29 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
+          {/* Focus-only Quick Comment Tag Strip (auto-hides once user starts typing) */}
+          {composerFocused && !composerText.trim() && !replyTarget && (
+            <div
+              data-testid="quick-comment-tags"
+              className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {QUICK_COMMENT_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setComposerText((prev) => (prev ? `${prev} ${tag}` : tag));
+                    inputRef.current?.focus();
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-[#F4F5F7] hover:bg-[#FEF2F2] hover:text-[#C60100] active:scale-95 text-[11px] font-medium text-[#4B5563] whitespace-nowrap shrink-0 transition-colors"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
+
           <form onSubmit={handleSubmitComposer} className="flex items-center gap-2">
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
@@ -766,8 +912,13 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
               type="text"
               value={composerText}
               onFocus={() => {
-                if (!currentUser) onRequireAuth();
+                if (!currentUser) {
+                  onRequireAuth();
+                  return;
+                }
+                setComposerFocused(true);
               }}
+              onBlur={() => setComposerFocused(false)}
               onChange={(e) => setComposerText(e.target.value)}
               placeholder={
                 replyTarget
@@ -783,6 +934,7 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
               role="switch"
               aria-checked={commentAnonymous}
               aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => setCommentAnonymous((v) => !v)}
               className={`h-10 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
                 commentAnonymous
@@ -866,3 +1018,6 @@ export const PlayerDetailSheet: React.FC<PlayerDetailSheetProps> = ({
     </div>
   );
 };
+
+export const PlayerDetailSheet = React.memo(PlayerDetailSheetInner);
+

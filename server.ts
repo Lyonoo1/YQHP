@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createServer as createViteServer } from 'vite';
 import OpenAI from 'openai';
 import {
   LoginRateLimiter,
+  RegisterRateLimiter,
   SESSION_TOKEN_HEADER,
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
@@ -197,11 +199,57 @@ async function startServer() {
   app.use(express.json({ limit: '100kb' }));
 
   const router = express.Router();
+  // Lightweight gzip compression for JSON API responses >= 1KB (preserves Express ETag / 304)
+  router.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+    if (!/\bgzip\b/i.test(acceptEncoding)) {
+      next();
+      return;
+    }
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return originalJson(body);
+      }
+      const serialized = JSON.stringify(body);
+      if (typeof serialized !== 'string' || Buffer.byteLength(serialized, 'utf8') < 1024) {
+        return originalJson(body);
+      }
+      const compressed = zlib.gzipSync(serialized, { level: 4 });
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.vary('Accept-Encoding');
+      return res.send(compressed);
+    }) as Response['json'];
+    next();
+  });
   router.use('/api', attachUser);
 
-  // Bootstrap all daily data + current user
+  // Bootstrap all daily data + current user (no-cache triggers If-None-Match 304 validation via Express weak ETag)
   router.get('/api/bootstrap', (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.json(store.getBootstrap(req.user ?? null));
+  });
+
+  // Weekly permanent archive routes
+  router.get('/api/archives', (_req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ archives: store.listWeeklyArchives() });
+  });
+
+  router.get('/api/archives/:weekKey', (req: AuthedRequest, res: Response) => {
+    const weekKey = String(req.params.weekKey ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) {
+      res.status(400).json({ error: '无效的周榜日期格式' });
+      return;
+    }
+    const archive = store.getWeeklyArchive(weekKey);
+    if (!archive) {
+      res.status(404).json({ error: '未找到该周历史榜单' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(archive);
   });
 
   // Presence leave notification when closing tab
@@ -211,8 +259,10 @@ async function startServer() {
   });
 
   const loginRateLimiter = new LoginRateLimiter();
+  const registerRateLimiter = new RegisterRateLimiter({ maxPerWindow: 10, windowMs: 60 * 60 * 1000 });
   setInterval(() => {
     loginRateLimiter.prune();
+    registerRateLimiter.prune();
   }, 5 * 60_000).unref();
 
   // Auth routes
@@ -254,11 +304,21 @@ async function startServer() {
   });
 
   router.post('/api/auth/register', (req: AuthedRequest, res: Response) => {
-    const { nickname, account, password } = req.body ?? {};
+    const ip = req.ip || 'unknown';
+    const limitCheck = registerRateLimiter.checkAndRecord(ip);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', String(limitCheck.retryAfterSeconds));
+      res.status(429).json({
+        error: `当前网络注册过于频繁，请 ${Math.ceil(limitCheck.retryAfterSeconds / 60)} 分钟后再试`,
+      });
+      return;
+    }
+    const { nickname, account, password, registerAs } = req.body ?? {};
     const result = store.register({
       nickname: String(nickname ?? ''),
       account: String(account ?? ''),
       password: String(password ?? ''),
+      registerAs: registerAs === 'spectator' ? 'spectator' : 'player',
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -270,6 +330,15 @@ async function startServer() {
       buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
     );
     res.status(201).json({ token: result.token, user: result.user });
+  });
+
+  router.post('/api/auth/switch-to-player', requireAuth, (req: AuthedRequest, res: Response) => {
+    const result = store.switchToPlayer(req.user!);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(store.getBootstrap(result.user));
   });
 
   router.post('/api/auth/logout', (req: AuthedRequest, res: Response) => {
@@ -427,12 +496,29 @@ async function startServer() {
     res.json(result.activity);
   });
 
+  const respondWithPlayerMutation = (
+    req: AuthedRequest,
+    res: Response,
+    playerId: string,
+    statusCode = 200,
+  ): void => {
+    if (req.query.compact === '1') {
+      const patch = store.getPlayerPatch(req.user!, playerId);
+      if (patch) {
+        res.status(statusCode).json(patch);
+        return;
+      }
+    }
+    res.status(statusCode).json(store.getBootstrap(req.user!));
+  };
+
   // Rating & comments routes (Auth required)
   router.post('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
     const { stars, comment, anonymous } = req.body ?? {};
+    const targetPlayerId = String(req.params.playerId);
     const result = store.ratePlayer(
       req.user!,
-      String(req.params.playerId),
+      targetPlayerId,
       Number(stars),
       typeof comment === 'string' ? comment : undefined,
       Boolean(anonymous),
@@ -441,14 +527,15 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
-    res.json(store.getBootstrap(req.user!));
+    respondWithPlayerMutation(req, res, targetPlayerId);
   });
 
   router.post('/api/players/:playerId/comments', requireAuth, (req: AuthedRequest, res: Response) => {
     const { content, anonymous } = req.body ?? {};
+    const targetPlayerId = String(req.params.playerId);
     const result = store.addComment(
       req.user!,
-      String(req.params.playerId),
+      targetPlayerId,
       String(content ?? ''),
       Boolean(anonymous),
     );
@@ -456,7 +543,7 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
-    res.status(201).json(store.getBootstrap(req.user!));
+    respondWithPlayerMutation(req, res, targetPlayerId, 201);
   });
 
   router.post('/api/comments/:commentId/like', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -465,11 +552,12 @@ async function startServer() {
       res.status(404).json({ error: result.error });
       return;
     }
-    res.json(store.getBootstrap(req.user!));
+    respondWithPlayerMutation(req, res, result.playerId);
   });
 
   router.post('/api/comments/:commentId/replies', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { content, replyToUserId, replyToNickname, anonymous } = req.body ?? {};
+    const { content, replyToUserId, replyToNickname, anonymous, markNotificationId } =
+      req.body ?? {};
     const result = store.addReply(
       req.user!,
       String(req.params.commentId),
@@ -482,6 +570,22 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
+    let readNotificationId: string | undefined;
+    if (typeof markNotificationId === 'string' && markNotificationId.trim()) {
+      const readRes = store.markNotificationsRead(req.user!, {
+        notificationId: markNotificationId.trim(),
+      });
+      if (readRes.ok) {
+        readNotificationId = markNotificationId.trim();
+      }
+    }
+    if (req.query.compact === '1') {
+      const patch = store.getPlayerPatch(req.user!, result.reply.playerId);
+      if (patch) {
+        res.status(201).json(readNotificationId ? { ...patch, readNotificationId } : patch);
+        return;
+      }
+    }
     res.status(201).json(store.getBootstrap(req.user!));
   });
 
@@ -491,7 +595,7 @@ async function startServer() {
       res.status(404).json({ error: result.error });
       return;
     }
-    res.json(store.getBootstrap(req.user!));
+    respondWithPlayerMutation(req, res, result.playerId);
   });
 
   router.post('/api/notifications/read', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -517,7 +621,7 @@ async function startServer() {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      res.json(store.getBootstrap(req.user!));
+      respondWithPlayerMutation(req, res, result.playerId);
     },
   );
 
@@ -531,7 +635,7 @@ async function startServer() {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      res.json(store.getBootstrap(req.user!));
+      respondWithPlayerMutation(req, res, result.playerId);
     },
   );
 
@@ -645,16 +749,47 @@ async function startServer() {
   });
 
   router.patch('/api/rooms/:roomId/status', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { status } = req.body ?? {};
+    const { status, scoreRed, scoreBlue } = req.body ?? {};
+    const hasScore = scoreRed !== undefined || scoreBlue !== undefined;
+    const parseNullableNum = (val: unknown): number | null | undefined => {
+      if (val === undefined) return undefined;
+      if (val === null || val === '') return null;
+      return Number(val);
+    };
     const result = store.updateRoomStatus(
       req.user!,
       String(req.params.roomId),
       status as RoomStatus,
+      hasScore
+        ? {
+            scoreRed: parseNullableNum(scoreRed),
+            scoreBlue: parseNullableNum(scoreBlue),
+          }
+        : undefined,
     );
     if (!result.ok) {
       res
         .status(result.status ?? (result.error.includes('仅房主') ? 403 : 400))
         .json({ error: result.error });
+      return;
+    }
+    res.json(store.getBootstrap(req.user!));
+  });
+
+  router.patch('/api/rooms/:roomId/score', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { scoreRed, scoreBlue } = req.body ?? {};
+    const parseVal = (val: unknown): number | null => {
+      if (val === null || val === undefined || val === '') return null;
+      return Number(val);
+    };
+    const result = store.updateRoomScore(
+      req.user!,
+      String(req.params.roomId),
+      parseVal(scoreRed),
+      parseVal(scoreBlue),
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -1408,6 +1543,24 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`园区虎扑 server listening on http://0.0.0.0:${PORT}${BASE_PATH || '/'}`);
+  });
+
+  const flushAndExit = () => {
+    try {
+      store.flushSync();
+    } catch {
+      // Ignore flush error on shutdown
+    }
+    process.exit(0);
+  };
+  process.once('SIGINT', flushAndExit);
+  process.once('SIGTERM', flushAndExit);
+  process.once('beforeExit', () => {
+    try {
+      store.flushSync();
+    } catch {
+      // Ignore flush error on shutdown
+    }
   });
 }
 

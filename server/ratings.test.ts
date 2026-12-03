@@ -262,3 +262,45 @@ test('Only super_admin can delete comments and replies, preserving player rating
   }
 });
 
+test('self-rating is rejected; spectators can rate roster players but cannot be rated', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const playerReg = store.register({
+      nickname: '正常球手',
+      account: 'SR01',
+      password: 'password123',
+    });
+    const specReg = store.register({
+      nickname: '场边看客',
+      account: 'SP01',
+      password: 'password123',
+      registerAs: 'spectator',
+    });
+    assert.equal(playerReg.ok && specReg.ok, true);
+    if (!playerReg.ok || !specReg.ok) return;
+
+    // Player cannot rate self
+    const selfRate = store.ratePlayer(playerReg.user, playerReg.user.id, 5, '自己给自己满分');
+    assert.equal(selfRate.ok, false);
+    if (!selfRate.ok) {
+      assert.match(selfRate.error, /不能给自己打分/);
+    }
+
+    // Spectator CAN rate a roster player
+    const specRatesPlayer = store.ratePlayer(specReg.user, playerReg.user.id, 4, '场边加油很客观');
+    assert.equal(specRatesPlayer.ok, true);
+    const boot = store.getBootstrap(specReg.user);
+    const ratedTarget = boot.players.find((p) => p.id === playerReg.user.id);
+    assert.equal(ratedTarget?.ratingCount, 1);
+    assert.equal(ratedTarget?.averageScore, 8);
+    assert.equal(ratedTarget?.myStars, 4);
+
+    // Nobody can rate a spectator
+    const rateSpec = store.ratePlayer(playerReg.user, specReg.user.id, 5, '给观众打分');
+    assert.equal(rateSpec.ok, false);
+  } finally {
+    cleanup();
+  }
+});
+
+

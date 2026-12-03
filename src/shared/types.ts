@@ -6,7 +6,7 @@ export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
 export type LeaderboardSort = 'heat' | 'highest' | 'lowest';
-export type UserRole = 'super_admin' | 'admin' | 'player';
+export type UserRole = 'super_admin' | 'admin' | 'player' | 'spectator';
 
 export interface PublicPlayer {
   id: string;
@@ -17,6 +17,7 @@ export interface PublicPlayer {
   role?: UserRole;
   hiddenFromRoster?: boolean;
   canCreateDining?: boolean;
+  isDefaultPassword?: boolean;
   createdAt: string;
 }
 
@@ -149,6 +150,7 @@ export interface PlayerSummary extends PublicPlayer {
   heatScore: number;
   myStars: number | null; // Current user's rating for today (Asia/Shanghai)
   myWeeklyRatingCount?: number; // Total ratings current user submitted for this player this week
+  belowThreshold?: boolean;
   starDistribution: StarBreakdown[];
   topComment: {
     id: string;
@@ -157,6 +159,32 @@ export interface PlayerSummary extends PublicPlayer {
     content: string;
     likeCount: number;
   } | null;
+}
+
+export interface CommentSnapshot {
+  id: string;
+  playerId: string;
+  playerNickname: string;
+  authorNickname: string;
+  anonymous: boolean;
+  content: string;
+  likeCount: number;
+  createdAt: string;
+}
+
+export interface WeeklyArchive {
+  weekKey: string; // Monday date in Asia/Shanghai, e.g. '2026-11-30'
+  range: { start: string; end: string };
+  raterCount: number;
+  ratingCount: number;
+  players: PlayerSummary[];
+  topComments: CommentSnapshot[];
+}
+
+export interface WeeklyArchiveIndexItem {
+  weekKey: string;
+  range: { start: string; end: string };
+  ratingCount: number;
 }
 
 export interface RoomSlotMember {
@@ -227,6 +255,8 @@ export interface MatchRoom {
   diningMembers?: RoomSlotMember[];
   joinRequests?: DiningJoinRequest[];
   invites?: RoomInviteRecord[];
+  scoreRed?: number;
+  scoreBlue?: number;
   scheduledAt?: string;
   startedAt?: string;
   endedAt?: string;
@@ -418,7 +448,7 @@ export interface AiLogsResponse {
   logs: AiUsageLogRecord[];
 }
 
-export type NotificationKind = 'rating' | 'comment' | 'reply';
+export type NotificationKind = 'rating' | 'comment' | 'reply' | 'weekly_settlement';
 
 export interface UserNotification {
   id: string;
@@ -432,6 +462,9 @@ export interface UserNotification {
   playerId: string;
   playerNickname: string;
   stars?: number;
+  weekKey?: string;
+  rank?: number;
+  averageScore?: number;
   commentId?: string;
   replyId?: string;
   content?: string;
@@ -442,7 +475,8 @@ export interface UserNotification {
 
 export interface BootstrapResponse {
   currentDate: string;
-  msUntilReset: number;
+  resetAt: string;
+  msUntilReset?: number;
   onlineCount: number;
   currentUser: PublicPlayer | null;
   players: PlayerSummary[];
@@ -454,3 +488,9 @@ export interface BootstrapResponse {
   aiStatus: AiPublicStatus;
 }
 
+export interface PlayerPatchResponse {
+  patch: true;
+  player: PlayerSummary;
+  comments: CommentRecord[];
+  readNotificationId?: string;
+}

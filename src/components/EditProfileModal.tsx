@@ -62,6 +62,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     currentPassword.length > 0 || password.length > 0 || confirmPassword.length > 0;
 
   const isHiddenAdmin = Boolean(currentUser.hiddenFromRoster);
+  const isSpectator = currentUser.role === 'spectator';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,7 +94,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         account,
         currentPassword: isChangingPassword ? currentPassword : undefined,
         password: isChangingPassword ? password : undefined,
-        jerseyNumber: isHiddenAdmin ? undefined : formatJerseyNumber(jerseyNumber),
+        jerseyNumber: isHiddenAdmin || isSpectator ? undefined : formatJerseyNumber(jerseyNumber),
         avatarBg: isHiddenAdmin ? undefined : avatarBg,
       });
       onDataUpdate(next);
@@ -103,7 +104,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           ? '密码已修改，其他设备的旧登录状态已自动失效'
           : isHiddenAdmin
             ? '超级管理员信息已更新'
-            : '个人信息与球衣头像已更新',
+            : isSpectator
+              ? '个人信息已更新'
+              : '个人信息与球衣头像已更新',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试');
@@ -182,27 +185,29 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
           {!isHiddenAdmin && (
             <>
-              {/* Jersey Number */}
-              <div>
-                <label
-                  htmlFor="edit-jersey-number"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  球衣号码（00 - 99，个位数自动补 0）
-                </label>
-                <input
-                  id="edit-jersey-number"
-                  type="text"
-                  inputMode="numeric"
-                  pattern="\d{1,2}"
-                  maxLength={2}
-                  required
-                  value={jerseyNumber}
-                  onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
-                  placeholder="如：00、01、08、23"
-                  className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                />
-              </div>
+              {/* Jersey Number (Players only) */}
+              {!isSpectator && (
+                <div>
+                  <label
+                    htmlFor="edit-jersey-number"
+                    className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                  >
+                    球衣号码（00 - 99，个位数自动补 0）
+                  </label>
+                  <input
+                    id="edit-jersey-number"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="\d{1,2}"
+                    maxLength={2}
+                    required
+                    value={jerseyNumber}
+                    onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                    placeholder="如：00、01、08、23"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  />
+                </div>
+              )}
 
               {/* Avatar Background Color Swatches */}
               <div>

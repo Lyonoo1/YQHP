@@ -7,14 +7,17 @@ import {
   MessageSquare,
   Send,
   Star,
+  Trophy,
   UserRound,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
   NotificationKind,
+  PlayerPatchResponse,
   PublicPlayer,
   UserNotification,
 } from '../shared/types';
@@ -30,7 +33,9 @@ interface NotificationsSheetProps {
   onClose: () => void;
   onSelectPlayer: (playerId: string) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
+  onPlayerPatch?: (patch: PlayerPatchResponse) => void;
   onToast: (msg: string) => void;
+  dismissDisabled?: boolean;
 }
 
 type NotificationFilter = 'all' | 'interaction' | 'rating';
@@ -54,6 +59,9 @@ function getKindMeta(kind: NotificationKind): { label: string; colorClass: strin
   if (kind === 'reply') {
     return { label: '回复', colorClass: 'text-[#2563EB]' };
   }
+  if (kind === 'weekly_settlement') {
+    return { label: '周榜结算', colorClass: 'text-[#D97706]' };
+  }
   return { label: '评论', colorClass: 'text-[#D97706]' };
 }
 
@@ -65,7 +73,9 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   onClose,
   onSelectPlayer,
   onDataUpdate,
+  onPlayerPatch,
   onToast,
+  dismissDisabled = false,
 }) => {
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const [markingAll, setMarkingAll] = useState(false);
@@ -74,13 +84,15 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   const [replyAnonymous, setReplyAnonymous] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
 
+  useOverlayBackGuard(open && Boolean(currentUser), onClose);
+
   const counts = useMemo(() => {
     let interactionUnread = 0;
     let ratingUnread = 0;
     for (const item of notifications) {
       if (item.read) continue;
       if (item.kind === 'rating') ratingUnread += 1;
-      else interactionUnread += 1;
+      else if (item.kind === 'comment' || item.kind === 'reply') interactionUnread += 1;
     }
     return {
       allUnread: unreadCount,
@@ -111,17 +123,16 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
     }
   };
 
-  const handleOpenDetail = async (item: UserNotification) => {
-    if (!item.read) {
-      try {
-        const next = await api.markNotificationsRead({ notificationId: item.id });
-        onDataUpdate(next);
-      } catch {
-        // Non-blocking read sync
-      }
-    }
-    onClose();
+  const handleOpenDetail = (item: UserNotification) => {
     onSelectPlayer(item.playerId);
+    if (!item.read) {
+      void api
+        .markNotificationsRead({ notificationId: item.id })
+        .then((next) => onDataUpdate(next))
+        .catch(() => {
+          // Non-blocking read sync
+        });
+    }
   };
 
   const handleToggleReply = (item: UserNotification) => {
@@ -143,23 +154,36 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
       onToast('请输入回复内容');
       return;
     }
+    if (sendingReply) return;
     setSendingReply(true);
     try {
-      let next = await api.addReply(
-        item.commentId,
-        content,
-        item.anonymous ? undefined : item.actorId,
-        item.anonymous ? undefined : item.actorNickname,
-        replyAnonymous,
-      );
-      if (!item.read) {
-        try {
-          next = await api.markNotificationsRead({ notificationId: item.id });
-        } catch {
-          // Keep reply success even if mark-read fails
+      if (onPlayerPatch) {
+        const patch = await api.addReplyCompact(
+          item.commentId,
+          content,
+          item.anonymous ? undefined : item.actorId,
+          item.anonymous ? undefined : item.actorNickname,
+          replyAnonymous,
+          item.read ? undefined : item.id,
+        );
+        onPlayerPatch(patch);
+      } else {
+        let next = await api.addReply(
+          item.commentId,
+          content,
+          item.anonymous ? undefined : item.actorId,
+          item.anonymous ? undefined : item.actorNickname,
+          replyAnonymous,
+        );
+        if (!item.read) {
+          try {
+            next = await api.markNotificationsRead({ notificationId: item.id });
+          } catch {
+            // Keep reply success even if mark-read fails
+          }
         }
+        onDataUpdate(next);
       }
-      onDataUpdate(next);
       setReplyingId(null);
       setReplyText('');
       setReplyAnonymous(false);
@@ -181,6 +205,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
     <BottomSheetModal
       ariaLabel="消息提醒中心"
       onClose={onClose}
+      dismissDisabled={dismissDisabled}
       zIndexClass="z-50"
       panelClassName="w-full max-w-[480px] max-h-[86dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl pt-2.5 pb-4 shadow-2xl flex flex-col overflow-hidden"
     >
@@ -292,7 +317,11 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                 <div className="flex items-start gap-2.5">
                   {/* Actor Avatar */}
                   <div className="relative shrink-0 mt-0.5">
-                    {item.anonymous ? (
+                    {item.kind === 'weekly_settlement' ? (
+                      <div className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center">
+                        <Trophy className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                    ) : item.anonymous ? (
                       <div className="w-9 h-9 rounded-xl bg-[#374151] text-white flex items-center justify-center">
                         <UserRound className="w-4 h-4" aria-hidden="true" />
                       </div>
@@ -324,7 +353,9 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                             ? '给你打了分'
                             : item.kind === 'comment'
                               ? '评论了你'
-                              : '回复了你'}
+                              : item.kind === 'weekly_settlement'
+                                ? '上周结算'
+                                : '回复了你'}
                         </span>
                       </div>
                       <span className="text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
@@ -342,6 +373,13 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                           </span>
                         </div>
                         <StarDisplay score={hupuScore} size="xs" />
+                      </div>
+                    )}
+
+                    {/* Weekly Settlement Summary */}
+                    {item.kind === 'weekly_settlement' && item.content && (
+                      <div className="mt-2 px-3 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[13px] font-semibold text-[#92400E] leading-relaxed">
+                        {item.content}
                       </div>
                     )}
 
@@ -384,6 +422,11 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                           <span className="inline-flex items-center gap-1 text-[11px] text-[#6B7280]">
                             <MessageSquare className="w-3 h-3 text-[#9CA3AF]" aria-hidden="true" />
                             <span>{item.playerNickname} 的赛后主页</span>
+                          </span>
+                        )}
+                        {item.kind === 'weekly_settlement' && (
+                          <span className="text-[11px] text-[#6B7280] tabular-nums">
+                            {item.weekKey ? `周期 ${item.weekKey}` : '上周榜单结算'}
                           </span>
                         )}
                       </div>

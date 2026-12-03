@@ -288,9 +288,9 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       const res = await api.adminUpdateAiConfig({ bubbleEnabled: nextEnabled });
       setConfig(res.config);
       onDataUpdate(res.bootstrap);
-      onToast(nextEnabled ? '已对所有登录用户开启 AI 气泡展示' : '已全局关闭全站 AI 气泡展示');
+      onToast(nextEnabled ? '已对所有登录用户开启顶部 AI 入口' : '已全局关闭全站顶部 AI 入口');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '更新气泡开关失败');
+      onToast(err instanceof Error ? err.message : '更新 AI 入口开关失败');
     } finally {
       setTogglingBubble(false);
     }
@@ -347,8 +347,8 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       );
       onToast(
         nextDisabled
-          ? '已隐藏该成员 AI 气泡并暂停其 AI 权限'
-          : '已打开该成员 AI 气泡并恢复其 AI 权限',
+          ? '已关闭该成员顶部 AI 入口并暂停其 AI 权限'
+          : '已开启该成员顶部 AI 入口并恢复其 AI 权限',
       );
       void fetchAnalytics();
       if (selectedUserId === userId) {
@@ -381,8 +381,8 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       );
       onToast(
         nextDisabled
-          ? `已隐藏全部 ${managedUsers.length} 位成员的 AI 气泡`
-          : `已为全部 ${managedUsers.length} 位成员打开 AI 气泡`,
+          ? `已关闭全部 ${managedUsers.length} 位成员的顶部 AI 入口`
+          : `已为全部 ${managedUsers.length} 位成员开启顶部 AI 入口`,
       );
       void fetchAnalytics();
       if (selectedUserId) {
@@ -390,7 +390,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
         setUserDetail(refreshed);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '批量更新成员 AI 气泡失败');
+      onToast(err instanceof Error ? err.message : '批量更新成员 AI 入口失败');
     } finally {
       setBatchUpdating(false);
     }
@@ -486,24 +486,24 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 0. Super-Admin Global & Per-User AI Bubble Visibility Controls */}
+      {/* 0. Super-Admin Global & Per-User Top AI Entry Controls */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] overflow-hidden">
         <div className="p-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm font-bold text-[#141518]">全站 AI 气泡展示开关</p>
+            <p className="text-sm font-bold text-[#141518]">全站顶部 AI 入口开关</p>
             <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
               {configLoading
                 ? '正在读取全站开关状态...'
                 : config?.bubbleEnabled
-                  ? '全站已开启 · 可在下方下拉列表单独隐藏或打开某位成员的 AI 气泡'
-                  : '已全局关闭 · 所有用户均隐藏 AI 悬浮球与气泡设置'}
+                  ? '全站已开启 · 可在下方单独配置每位成员的顶部 AI 入口开启或关闭'
+                  : '已全局关闭 · 所有用户均隐藏顶部 AI 入口'}
             </p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={Boolean(config?.bubbleEnabled)}
-            aria-label="全站统一展示 AI 气泡"
+            aria-label="全站统一展示顶部 AI 入口"
             disabled={configLoading || togglingBubble || !config}
             onClick={() => void handleToggleGlobalBubble()}
             className={`relative w-12 h-7 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
@@ -518,7 +518,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
           </button>
         </div>
 
-        {/* Collapsible Per-Member AI Bubble Control Dropdown */}
+        {/* Collapsible Per-Member Top AI Entry Control Dropdown */}
         <div className="border-t border-[#F0F2F5]">
           <button
             type="button"
@@ -536,7 +536,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <Users className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
               <span className="text-xs font-bold text-[#141518] truncate">
-                成员 AI 气泡单独管控
+                成员个人 AI 入口管控
               </span>
               <span
                 className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold tabular-nums shrink-0 ${
@@ -583,7 +583,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                     value={memberSearch}
                     onChange={(e) => setMemberSearch(e.target.value)}
                     placeholder="搜索球手昵称、账号或球号..."
-                    aria-label="搜索成员 AI 气泡权限"
+                    aria-label="搜索成员 AI 入口权限"
                     className="w-full h-9 pl-8 pr-2.5 rounded-xl border border-[#E6E8EC] bg-white focus:border-[#C60100] focus:outline-none text-xs text-[#141518]"
                   />
                 </div>
@@ -599,7 +599,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                   onClick={() => void handleBatchUserAccess(false)}
                   className="h-9 px-2.5 rounded-xl border border-[#E6E8EC] bg-white hover:bg-[#F3F4F6] disabled:opacity-40 text-[11px] font-semibold text-[#141518] whitespace-nowrap shrink-0"
                 >
-                  全部打开
+                  全部开启
                 </button>
                 <button
                   type="button"
@@ -612,7 +612,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                   onClick={() => void handleBatchUserAccess(true)}
                   className="h-9 px-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-40 text-[11px] font-semibold text-[#C60100] whitespace-nowrap shrink-0"
                 >
-                  全部隐藏
+                  全部关闭
                 </button>
               </div>
 
@@ -647,11 +647,17 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                                   管理
                                 </span>
                               )}
+                              {u.role === 'spectator' && (
+                                <span className="px-1 py-0.5 rounded bg-[#EEF2FF] border border-[#C7D2FE] text-[#3730A3] text-[9px] font-semibold leading-none shrink-0">
+                                  游客
+                                </span>
+                              )}
                             </div>
                             <p className="text-[11px] text-[#6B7280] tabular-nums truncate mt-0.5">
-                              {u.account} · #{u.jerseyNumber} ·{' '}
+                              {u.account}
+                              {u.role !== 'spectator' ? ` · #${u.jerseyNumber}` : ''} ·{' '}
                               <span className={isDisabled ? 'text-[#C60100] font-medium' : 'text-[#15803D]'}>
-                                {isDisabled ? '已隐藏气泡' : '已开启'}
+                                {isDisabled ? '已关闭入口' : '已开启'}
                               </span>
                             </p>
                           </div>
@@ -661,7 +667,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                           type="button"
                           role="switch"
                           aria-checked={!isDisabled}
-                          aria-label={`${isDisabled ? '打开' : '隐藏'} ${u.nickname} 的 AI 气泡`}
+                          aria-label={`${isDisabled ? '开启' : '关闭'} ${u.nickname} 的顶部 AI 入口`}
                           disabled={busy}
                           onClick={() => void handleToggleUserAccess(u.id, !isDisabled)}
                           className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-50 ${

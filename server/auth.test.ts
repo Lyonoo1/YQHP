@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ParkHupuStore } from './store';
+import { RegisterRateLimiter } from './session';
 
 function createTempStore(): { store: ParkHupuStore; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-auth-test-'));
@@ -148,3 +149,78 @@ test('sliding session refreshes after 24h and revoking refreshed token invalidat
     cleanup();
   }
 });
+
+test('spectator registration, switchToPlayer smallest unused jersey, and isDefaultPassword scoping', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    // Seeded YY01 starts with default password -> isDefaultPassword=true only on currentUser
+    const seededLogin = store.login('YY01', '123456');
+    assert.equal(seededLogin.ok, true);
+    if (!seededLogin.ok) return;
+    assert.equal(seededLogin.user.isDefaultPassword, true);
+    const seededBoot = store.getBootstrap(seededLogin.user);
+    assert.equal(seededBoot.currentUser?.isDefaultPassword, true);
+    assert.equal(
+      seededBoot.players.every((p) => p.isDefaultPassword === undefined),
+      true,
+    );
+
+    // Register as spectator -> jerseyNumber='--', excluded from roster, isDefaultPassword=false
+    const specReg = store.register({
+      nickname: '围观群众A',
+      account: 'SPEC01',
+      password: 'spectator-pass',
+      registerAs: 'spectator',
+    });
+    assert.equal(specReg.ok, true);
+    if (!specReg.ok) return;
+    assert.equal(specReg.user.role, 'spectator');
+    assert.equal(specReg.user.jerseyNumber, '--');
+    assert.equal(specReg.user.isDefaultPassword, false);
+
+    const specBoot = store.getBootstrap(specReg.user);
+    assert.equal(specBoot.players.some((p) => p.id === specReg.user.id), false);
+
+    // Upgrade spectator -> player: default seeds take 00, 01, 02, so smallest unused jersey is '03'
+    const switched = store.switchToPlayer(specReg.user);
+    assert.equal(switched.ok, true);
+    if (!switched.ok) return;
+    assert.equal(switched.user.role, 'player');
+    assert.equal(switched.user.jerseyNumber, '03');
+
+    const afterSwitchBoot = store.getBootstrap(switched.user);
+    assert.equal(afterSwitchBoot.players.some((p) => p.id === specReg.user.id), true);
+
+    // Calling switchToPlayer again returns 400
+    const switchedAgain = store.switchToPlayer(switched.user);
+    assert.equal(switchedAgain.ok, false);
+    if (!switchedAgain.ok) assert.equal(switchedAgain.status, 400);
+  } finally {
+    cleanup();
+  }
+});
+
+test('RegisterRateLimiter allows 10 registrations per IP per hour and rejects the 11th', () => {
+  const limiter = new RegisterRateLimiter({ maxPerWindow: 10, windowMs: 60 * 60 * 1000 });
+  const t0 = Date.parse('2026-12-02T12:00:00.000Z');
+
+  for (let i = 0; i < 10; i += 1) {
+    const res = limiter.checkAndRecord('203.0.113.10', t0 + i * 1000);
+    assert.equal(res.allowed, true);
+  }
+
+  const eleventh = limiter.checkAndRecord('203.0.113.10', t0 + 11_000);
+  assert.equal(eleventh.allowed, false);
+  if (!eleventh.allowed) {
+    assert.ok(eleventh.retryAfterSeconds > 0);
+  }
+
+  // Different IP is unaffected
+  const otherIp = limiter.checkAndRecord('203.0.113.11', t0 + 11_000);
+  assert.equal(otherIp.allowed, true);
+
+  // After 1 hour window passes, original IP is allowed again
+  const afterWindow = limiter.checkAndRecord('203.0.113.10', t0 + 60 * 60 * 1000 + 1);
+  assert.equal(afterWindow.allowed, true);
+});
+

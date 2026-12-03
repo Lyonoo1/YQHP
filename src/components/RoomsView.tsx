@@ -16,10 +16,12 @@ import {
   History,
   ChevronRight,
   Search,
+  Star,
   UtensilsCrossed,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   buildDiningInviteLink,
   buildRoomInviteLink,
@@ -43,12 +45,14 @@ import {
   isDiningRoom,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
+  sortActiveRoomsBySchedule,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
   DiningCostMode,
   DiningJoinRequest,
   MatchRoom,
+  PlayerSummary,
   PublicPlayer,
   RoomCourtType,
   RoomInviteRecord,
@@ -59,13 +63,14 @@ import type {
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 import { DiningRoomCard } from './DiningRoomCard';
+import { PostMatchRateSheet } from './PostMatchRateSheet';
 import { RoomInviteModal } from './RoomInviteModal';
 import { UpcomingRoomsCarousel } from './UpcomingRoomsCarousel';
 
 interface RoomsViewProps {
   rooms: MatchRoom[];
   roomHistory: MatchRoom[];
-  players: PublicPlayer[];
+  players: PlayerSummary[];
   currentUser: PublicPlayer | null;
   focusRoomRequest?: { roomId: string; seq: number } | null;
   onFocusRoomHandled?: () => void;
@@ -74,7 +79,9 @@ interface RoomsViewProps {
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
+  onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
+  hasDetailOverlay?: boolean;
 }
 
 const HALF_MODES: RoomMode[] = ['half_2v2', 'half_3v3', 'half_4v4'];
@@ -115,9 +122,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   onRequireAuth,
   onDataUpdate,
   onToast,
+  onSelectPlayer,
   onViewActivity,
+  hasDetailOverlay = false,
 }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [postMatchRateRoomId, setPostMatchRateRoomId] = useState<string | null>(null);
+  const [endScoreRed, setEndScoreRed] = useState('');
+  const [endScoreBlue, setEndScoreBlue] = useState('');
+  const [scoreModalRoom, setScoreModalRoom] = useState<MatchRoom | null>(null);
+  const [scoreRedInput, setScoreRedInput] = useState('');
+  const [scoreBlueInput, setScoreBlueInput] = useState('');
+  const [savingScore, setSavingScore] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'basketball' | 'dining'>('all');
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
@@ -168,6 +184,94 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const allowCreateDining = canCreateDiningRoom(currentUser);
   const allowDeleteHistory = canDeleteRoomHistory(currentUser);
+
+  useOverlayBackGuard(
+    historyOpen,
+    useCallback(() => {
+      setHistoryOpen(false);
+      setConfirmDeleteHistoryId(null);
+    }, []),
+  );
+
+  const postMatchRateRoom = useMemo(() => {
+    if (!postMatchRateRoomId) return null;
+    return (
+      roomHistory.find((r) => r.id === postMatchRateRoomId) ??
+      rooms.find((r) => r.id === postMatchRateRoomId) ??
+      null
+    );
+  }, [postMatchRateRoomId, roomHistory, rooms]);
+
+  const sortedRooms = useMemo(() => sortActiveRoomsBySchedule(rooms), [rooms]);
+
+  const recentEndedRateableMatches = useMemo(() => {
+    if (!currentUser) return [];
+    const cutoffMs = now.getTime() - 24 * 60 * 60 * 1000;
+    return roomHistory
+      .filter((r) => {
+        if (isDiningRoom(r)) return false;
+        const endedTs = Date.parse(r.endedAt ?? r.scheduledAt ?? r.createdAt);
+        if (!Number.isFinite(endedTs) || endedTs < cutoffMs) return false;
+        const inMatch =
+          r.redTeam.some((s) => s?.userId === currentUser.id) ||
+          r.blueTeam.some((s) => s?.userId === currentUser.id) ||
+          r.bench.some((b) => b.userId === currentUser.id);
+        return inMatch;
+      })
+      .slice(0, 2);
+  }, [roomHistory, currentUser, now]);
+
+  const openScoreEditor = (room: MatchRoom) => {
+    setScoreModalRoom(room);
+    setScoreRedInput(typeof room.scoreRed === 'number' ? String(room.scoreRed) : '');
+    setScoreBlueInput(typeof room.scoreBlue === 'number' ? String(room.scoreBlue) : '');
+  };
+
+  const handleSaveScore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scoreModalRoom || savingScore) return;
+    const redRaw = scoreRedInput.trim();
+    const blueRaw = scoreBlueInput.trim();
+    if ((redRaw && !blueRaw) || (!redRaw && blueRaw)) {
+      onToast('请同时填写红蓝双方比分，或均留空以清空比分');
+      return;
+    }
+    let nextRed: number | null = null;
+    let nextBlue: number | null = null;
+    if (redRaw && blueRaw) {
+      const parsedRed = Number(redRaw);
+      const parsedBlue = Number(blueRaw);
+      if (
+        !Number.isInteger(parsedRed) ||
+        !Number.isInteger(parsedBlue) ||
+        parsedRed < 0 ||
+        parsedRed > 999 ||
+        parsedBlue < 0 ||
+        parsedBlue > 999
+      ) {
+        onToast('比分需为 0-999 的整数');
+        return;
+      }
+      nextRed = parsedRed;
+      nextBlue = parsedBlue;
+    }
+    setSavingScore(true);
+    try {
+      const next = await api.updateRoomScore(scoreModalRoom.id, nextRed, nextBlue);
+      onDataUpdate(next);
+      setScoreModalRoom(null);
+      onToast(
+        nextRed === null
+          ? '已清空该场比分'
+          : `已记录比分：红 ${nextRed} : ${nextBlue} 蓝`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '保存比分失败');
+    } finally {
+      setSavingScore(false);
+    }
+  };
+
   const liveEditingRoom = useMemo(() => {
     if (!editingRoom) return null;
     return rooms.find((r) => r.id === editingRoom.id) ?? editingRoom;
@@ -542,11 +646,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
   };
 
-  const handleEndRoom = async (room: MatchRoom) => {
+  const handleEndRoom = async (
+    room: MatchRoom,
+    score?: { scoreRed?: number | null; scoreBlue?: number | null },
+  ) => {
     if (!currentUser) return;
     setBusyRoomId(room.id);
     try {
-      const next = await api.updateRoomStatus(room.id, 'ended');
+      const next = await api.updateRoomStatus(room.id, 'ended', score);
       onDataUpdate(next);
       onToast(`球局「${room.title}」已结束并归档`);
     } catch (err) {
@@ -682,6 +789,36 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const handleConfirmRoomAction = async () => {
     if (!pendingRoomAction) return;
     const { kind, room } = pendingRoomAction;
+    if (kind === 'end' && room.mode === 'full_5v5') {
+      const redRaw = endScoreRed.trim();
+      const blueRaw = endScoreBlue.trim();
+      if ((redRaw && !blueRaw) || (!redRaw && blueRaw)) {
+        onToast('请同时填写红蓝比分，或均留空跳过');
+        return;
+      }
+      let scorePayload: { scoreRed: number; scoreBlue: number } | undefined;
+      if (redRaw && blueRaw) {
+        const parsedRed = Number(redRaw);
+        const parsedBlue = Number(blueRaw);
+        if (
+          !Number.isInteger(parsedRed) ||
+          !Number.isInteger(parsedBlue) ||
+          parsedRed < 0 ||
+          parsedRed > 999 ||
+          parsedBlue < 0 ||
+          parsedBlue > 999
+        ) {
+          onToast('比分需为 0-999 的整数');
+          return;
+        }
+        scorePayload = { scoreRed: parsedRed, scoreBlue: parsedBlue };
+      }
+      setPendingRoomAction(null);
+      setEndScoreRed('');
+      setEndScoreBlue('');
+      await handleEndRoom(room, scorePayload);
+      return;
+    }
     setPendingRoomAction(null);
     if (kind === 'delete') await handleDeleteRoom(room.id);
     else if (kind === 'end') await handleEndRoom(room);
@@ -945,8 +1082,58 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           {/* Upcoming Matches Carousel (within 2 hours) */}
           <UpcomingRoomsCarousel rooms={rooms} now={now} onSelectRoom={handleFocusRoom} />
 
+          {/* Recently Ended Basketball Matches Quick-Rate Strip */}
+          {recentEndedRateableMatches.length > 0 && (
+            <section
+              aria-label="刚结束的球局赛后打分"
+              className="space-y-2"
+            >
+              {recentEndedRateableMatches.map((endedRoom) => {
+                const hasScore =
+                  endedRoom.mode === 'full_5v5' &&
+                  typeof endedRoom.scoreRed === 'number' &&
+                  typeof endedRoom.scoreBlue === 'number';
+                return (
+                  <div
+                    key={endedRoom.id}
+                    data-testid={`recent-ended-room-${endedRoom.id}`}
+                    className="bg-white rounded-2xl border border-[#FECACA] px-3.5 py-3 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#4B5563] text-[10px] font-bold shrink-0">
+                          刚结束
+                        </span>
+                        <span className="text-xs font-bold text-[#141518] truncate">
+                          {endedRoom.title}
+                        </span>
+                        {hasScore && (
+                          <span className="text-[11px] font-score font-extrabold text-[#C60100] tabular-nums shrink-0">
+                            红 {endedRoom.scoreRed} : {endedRoom.scoreBlue} 蓝
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
+                        {ROOM_MODE_CONFIGS[endedRoom.mode]?.label} · {endedRoom.courtNote}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`open-post-match-rate-${endedRoom.id}`}
+                      onClick={() => setPostMatchRateRoomId(endedRoom.id)}
+                      className="min-h-[34px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Star className="w-3.5 h-3.5 fill-white" aria-hidden="true" />
+                      <span>给本场球友打分</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
           {/* Active Rooms List */}
-          {rooms.length === 0 ? (
+          {sortedRooms.length === 0 ? (
             <div className="bg-white rounded-2xl border border-[#E6E8EC] py-14 px-4 text-center">
               <Users className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
               <p className="text-sm font-semibold text-[#374151]">当前还没有约球房间</p>
@@ -956,7 +1143,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {rooms.map((room) => {
+              {sortedRooms.map((room) => {
                 if (isDiningRoom(room)) {
                   return (
                     <DiningRoomCard
@@ -1053,6 +1240,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             <Clock className="w-3 h-3 text-[#C60100] shrink-0" aria-hidden="true" />
                             <span>{formatRoomSchedule(room.scheduledAt)} 开打</span>
                           </span>
+                          {room.mode === 'full_5v5' &&
+                            typeof room.scoreRed === 'number' &&
+                            typeof room.scoreBlue === 'number' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[10px] font-bold tabular-nums">
+                                红 {room.scoreRed} : {room.scoreBlue} 蓝
+                              </span>
+                            )}
                         </p>
                       </div>
 
@@ -1490,10 +1684,30 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     {isStarted ? (
                       canManage ? (
                         <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-1.5 text-xs">
+                          {room.mode === 'full_5v5' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openScoreEditor(room)}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100]/40 hover:text-[#C60100] text-[#4B5563] font-medium whitespace-nowrap shrink-0"
+                            >
+                              {typeof room.scoreRed === 'number' && typeof room.scoreBlue === 'number'
+                                ? '改比分'
+                                : '记比分'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => setPendingRoomAction({ kind: 'end', room })}
+                            onClick={() => {
+                              setEndScoreRed(
+                                typeof room.scoreRed === 'number' ? String(room.scoreRed) : '',
+                              );
+                              setEndScoreBlue(
+                                typeof room.scoreBlue === 'number' ? String(room.scoreBlue) : '',
+                              );
+                              setPendingRoomAction({ kind: 'end', room });
+                            }}
                             aria-label={`结束球局 ${room.title}`}
                             className="min-h-[34px] px-2.5 rounded-lg border border-[#CCFBF1] bg-[#F0FDFA] text-[#0F766E] hover:bg-[#CCFBF1]/60 font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                           >
@@ -1564,6 +1778,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       {historyOpen && (
         <BottomSheetModal
           ariaLabel="记录"
+          dismissDisabled={Boolean(postMatchRateRoom || scoreModalRoom || hasDetailOverlay)}
           onClose={() => {
             setHistoryOpen(false);
             setConfirmDeleteHistoryId(null);
@@ -1728,6 +1943,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             <span>· {formatRoomSchedule(room.endedAt)} 结束</span>
                           )}
                         </p>
+                        {!dining &&
+                          room.mode === 'full_5v5' &&
+                          typeof room.scoreRed === 'number' &&
+                          typeof room.scoreBlue === 'number' && (
+                            <div className="mt-1.5">
+                              <span
+                                data-testid={`history-score-${room.id}`}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-xs font-score font-extrabold tabular-nums"
+                              >
+                                红 {room.scoreRed} : {room.scoreBlue} 蓝
+                              </span>
+                            </div>
+                          )}
                       </div>
 
                       <div className="text-right shrink-0 flex flex-col items-end">
@@ -2020,43 +2248,86 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     </div>
                     )}
 
-                    {allowDeleteHistory && (
-                      <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-1.5 text-xs">
-                        {confirmDeleteHistoryId === room.id ? (
-                          <>
-                            <button
-                              type="button"
-                              disabled={busyRoomId === room.id}
-                              onClick={() => setConfirmDeleteHistoryId(null)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#4B5563] hover:text-[#141518] font-medium"
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyRoomId === room.id}
-                              onClick={() => handleDeleteRoomHistory(room)}
-                              aria-label={`确认删除历史记录 ${room.title}`}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#C60100] hover:bg-[#A80000] text-white font-semibold flex items-center gap-1 disabled:opacity-55"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{busyRoomId === room.id ? '删除中...' : '确认删除'}</span>
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyRoomId === room.id}
-                            onClick={() => setConfirmDeleteHistoryId(room.id)}
-                            aria-label={`删除历史记录 ${room.title}`}
-                            className="min-h-[34px] px-2.5 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] font-medium flex items-center gap-1 shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>删除记录</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
+                    {(() => {
+                      const canRateHistoryMatch =
+                        !dining && isMemberInRoom(room, currentUser?.id);
+                      const hasScore =
+                        room.mode === 'full_5v5' &&
+                        typeof room.scoreRed === 'number' &&
+                        typeof room.scoreBlue === 'number';
+                      const canRecordScore =
+                        !dining &&
+                        room.mode === 'full_5v5' &&
+                        canManageRoom(currentUser, room);
+                      if (!canRateHistoryMatch && !canRecordScore && !allowDeleteHistory) {
+                        return null;
+                      }
+                      return (
+                        <div className="px-3.5 py-2 bg-white border-t border-[#F0F2F5] flex items-center justify-between gap-1.5 flex-wrap text-xs">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {canRateHistoryMatch && (
+                              <button
+                                type="button"
+                                data-testid={`history-rate-btn-${room.id}`}
+                                onClick={() => setPostMatchRateRoomId(room.id)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] hover:bg-[#FEE2E2] font-semibold inline-flex items-center gap-1 shrink-0"
+                              >
+                                <Star className="w-3.5 h-3.5 fill-[#C60100]" aria-hidden="true" />
+                                <span>给本场球友打分</span>
+                              </button>
+                            )}
+                            {canRecordScore && (
+                              <button
+                                type="button"
+                                data-testid={`history-score-btn-${room.id}`}
+                                onClick={() => openScoreEditor(room)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100]/40 hover:text-[#C60100] text-[#4B5563] font-medium shrink-0"
+                              >
+                                {hasScore ? '改比分' : '记比分'}
+                              </button>
+                            )}
+                          </div>
+
+                          {allowDeleteHistory && (
+                            <div className="flex items-center gap-1.5 ml-auto">
+                              {confirmDeleteHistoryId === room.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busyRoomId === room.id}
+                                    onClick={() => setConfirmDeleteHistoryId(null)}
+                                    className="min-h-[34px] px-2.5 rounded-lg border border-[#E6E8EC] text-[#4B5563] hover:text-[#141518] font-medium"
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyRoomId === room.id}
+                                    onClick={() => handleDeleteRoomHistory(room)}
+                                    aria-label={`确认删除历史记录 ${room.title}`}
+                                    className="min-h-[34px] px-3 rounded-lg bg-[#C60100] hover:bg-[#A80000] text-white font-semibold flex items-center gap-1 disabled:opacity-55"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>{busyRoomId === room.id ? '删除中...' : '确认删除'}</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={busyRoomId === room.id}
+                                  onClick={() => setConfirmDeleteHistoryId(room.id)}
+                                  aria-label={`删除历史记录 ${room.title}`}
+                                  className="min-h-[34px] px-2.5 rounded-lg text-[#B91C1C] hover:bg-[#FEF2F2] font-medium flex items-center gap-1 shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>删除记录</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </article>
                 );
               })}
@@ -2721,6 +2992,44 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           <p className="text-xs text-[#6B7280] truncate">「{pendingRoomAction.room.title}」</p>
           <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">{pendingActionCopy.desc}</p>
 
+          {pendingRoomAction.kind === 'end' && pendingRoomAction.room.mode === 'full_5v5' && (
+            <div className="mt-3.5 p-3 rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#141518]">记录本场 5v5 比分（选填）</span>
+                <span className="text-[11px] text-[#9CA3AF]">可留空跳过</span>
+              </div>
+              <div className="flex items-center justify-center gap-2.5">
+                <label className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-[#B91C1C]">红</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={3}
+                    value={endScoreRed}
+                    onChange={(e) => setEndScoreRed(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                    placeholder="--"
+                    aria-label="红队比分"
+                    className="w-16 h-10 text-center rounded-xl border border-[#FCA5A5] bg-white font-score text-lg font-extrabold text-[#141518] focus:outline-none focus:border-[#C60100]"
+                  />
+                </label>
+                <span className="font-score text-lg font-extrabold text-[#9CA3AF]">:</span>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={3}
+                    value={endScoreBlue}
+                    onChange={(e) => setEndScoreBlue(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                    placeholder="--"
+                    aria-label="蓝队比分"
+                    className="w-16 h-10 text-center rounded-xl border border-[#93C5FD] bg-white font-score text-lg font-extrabold text-[#141518] focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <span className="text-xs font-bold text-[#1D4ED8]">蓝</span>
+                </label>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
@@ -2830,6 +3139,88 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           </div>
         </BottomSheetModal>
       )}
+
+      {/* Standalone 5v5 Score Editor Modal */}
+      {scoreModalRoom && (
+        <BottomSheetModal
+          ariaLabel="记录 5v5 比分"
+          dismissDisabled={savingScore}
+          zIndexClass="z-[60]"
+          onClose={() => {
+            if (!savingScore) setScoreModalRoom(null);
+          }}
+          panelClassName="w-full max-w-[400px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl"
+        >
+          <form onSubmit={handleSaveScore} className="space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-[#141518]">记录 5v5 最终比分</h2>
+              <p className="text-xs text-[#6B7280] mt-0.5 truncate">
+                「{scoreModalRoom.title}」 · 留空保存可清空比分
+              </p>
+            </div>
+
+            <div className="flex items-center justify-center gap-3 py-2">
+              <label className="flex flex-col items-center gap-1.5">
+                <span className="text-xs font-bold text-[#B91C1C]">红队</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={3}
+                  value={scoreRedInput}
+                  onChange={(e) => setScoreRedInput(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                  placeholder="--"
+                  aria-label="红队最终比分"
+                  className="w-20 h-12 text-center rounded-xl border border-[#FCA5A5] bg-[#FEF2F2]/30 font-score text-2xl font-extrabold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                />
+              </label>
+              <span className="font-score text-2xl font-extrabold text-[#9CA3AF] pt-5">:</span>
+              <label className="flex flex-col items-center gap-1.5">
+                <span className="text-xs font-bold text-[#1D4ED8]">蓝队</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={3}
+                  value={scoreBlueInput}
+                  onChange={(e) => setScoreBlueInput(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                  placeholder="--"
+                  aria-label="蓝队最终比分"
+                  className="w-20 h-12 text-center rounded-xl border border-[#93C5FD] bg-[#EFF6FF]/30 font-score text-2xl font-extrabold text-[#141518] focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={savingScore}
+                onClick={() => setScoreModalRoom(null)}
+                className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white text-sm font-semibold text-[#374151]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={savingScore}
+                className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {savingScore ? '保存中...' : '保存比分'}
+              </button>
+            </div>
+          </form>
+        </BottomSheetModal>
+      )}
+
+      {/* Post-Match Quick Teammate Rating Drawer */}
+      <PostMatchRateSheet
+        room={postMatchRateRoom}
+        players={players}
+        currentUser={currentUser}
+        dismissDisabled={hasDetailOverlay}
+        onClose={() => setPostMatchRateRoomId(null)}
+        onSelectPlayer={onSelectPlayer}
+        onDataUpdate={onDataUpdate}
+        onToast={onToast}
+      />
     </div>
   );
 };

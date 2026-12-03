@@ -17,6 +17,7 @@ import {
   DINING_DEFAULT_CAPACITY,
   DINING_MAX_CAPACITY,
   DINING_MIN_CAPACITY,
+  MIN_RANKED_RATINGS,
   ROOM_MODE_CONFIGS,
   acceptRoomInvite,
   addRoomInvite,
@@ -31,12 +32,15 @@ import {
   getDiningCapacity,
   getDiningMembers,
   getMemberRoomTeam,
-  getMsUntilShanghaiMondayMidnight,
   getRatingDateKey,
   getShanghaiDateKey,
+  getShanghaiNextMondayMidnight,
+  getShanghaiWeekKeyFromDateKey,
+  getShanghaiWeekRange,
   isAdminRole,
   isDiningRoom,
   isRoomStarted,
+  isRosterUser,
   isSuperAdminRole,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
@@ -46,6 +50,8 @@ import {
   removeRoomInvite,
   shouldAutoStartRoom,
   shouldResetWeeklyData,
+  sortActiveRoomsBySchedule,
+  sortLeaderboard,
   updateRoomModeAndBench,
   validateAdminCreateUserInput,
   validateProfileUpdateInput,
@@ -59,10 +65,12 @@ import type {
   AdminUserActivityResponse,
   BootstrapResponse,
   CommentRecord,
+  CommentSnapshot,
   DiningCostMode,
   DiningInviteResolveResponse,
   DiningJoinRequest,
   MatchRoom,
+  PlayerPatchResponse,
   PlayerRatingRecord,
   PublicPlayer,
   PublicUserActivityResponse,
@@ -73,6 +81,8 @@ import type {
   RoomTeamSlot,
   UserNotification,
   UserRole,
+  WeeklyArchive,
+  WeeklyArchiveIndexItem,
 } from '../src/shared/types';
 
 interface StoredUser extends PublicPlayer {
@@ -127,8 +137,11 @@ function generateDiningInviteToken(): string {
   return crypto.randomBytes(24).toString('base64url');
 }
 
-function toPublicPlayer(user: StoredUser): PublicPlayer {
-  return {
+function toPublicPlayer(
+  user: StoredUser,
+  options?: { includeSelfMeta?: boolean },
+): PublicPlayer {
+  const pub: PublicPlayer = {
     id: user.id,
     account: user.account,
     nickname: user.nickname,
@@ -139,6 +152,38 @@ function toPublicPlayer(user: StoredUser): PublicPlayer {
     canCreateDining: user.role === 'super_admin' || Boolean(user.canCreateDining),
     createdAt: user.createdAt,
   };
+  if (options?.includeSelfMeta) {
+    pub.isDefaultPassword = Boolean(user.isDefaultPassword);
+  }
+  return pub;
+}
+
+const ARCHIVE_WEEK_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_ARCHIVE_CACHE_SIZE = 8;
+
+function parseRoomScoreUpdate(
+  scoreRed: number | null | undefined,
+  scoreBlue: number | null | undefined,
+):
+  | { ok: true; clear: true }
+  | { ok: true; clear: false; scoreRed: number; scoreBlue: number }
+  | { ok: false; error: string } {
+  if (scoreRed === null && scoreBlue === null) {
+    return { ok: true, clear: true };
+  }
+  if (
+    typeof scoreRed !== 'number' ||
+    typeof scoreBlue !== 'number' ||
+    !Number.isInteger(scoreRed) ||
+    !Number.isInteger(scoreBlue) ||
+    scoreRed < 0 ||
+    scoreRed > 999 ||
+    scoreBlue < 0 ||
+    scoreBlue > 999
+  ) {
+    return { ok: false, error: '比分需为 0-999 的整数，或红蓝双方同时留空' };
+  }
+  return { ok: true, clear: false, scoreRed, scoreBlue };
 }
 
 function createInitialDatabase(): DatabaseSchema {
@@ -1429,20 +1474,29 @@ function createInitialDatabase(): DatabaseSchema {
 export class ParkHupuStore {
   private readonly dataDir: string;
   private readonly dbFile: string;
+  private readonly archivesDir: string;
   private readonly configuredAdminAccount: string;
   private readonly configuredAdminPassword: string;
+  private readonly asyncPersistence: boolean;
   private db: DatabaseSchema;
   private revokedSessions = new Map<string, number>(); // jti -> expMs
   private onlinePresence = new Map<string, number>(); // presenceKey -> lastSeenMs
+  private archiveIndexCache: WeeklyArchiveIndexItem[] | null = null;
+  private archiveCache = new Map<string, WeeklyArchive>();
+  private writeInFlight = false;
+  private writeQueued = false;
 
   constructor(options?: {
     dataDir?: string;
     enableBackgroundTimer?: boolean;
+    asyncPersistence?: boolean;
     adminAccount?: string;
     adminPassword?: string;
   }) {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DATA_DIR;
     this.dbFile = path.join(this.dataDir, 'park-hupu-db.json');
+    this.archivesDir = path.join(this.dataDir, 'archives');
+    this.asyncPersistence = Boolean(options?.asyncPersistence);
     const rawAdminAccount = options?.adminAccount ?? process.env.ADMIN_ACCOUNT ?? 'yadmin';
     const cleanAdminAccount = rawAdminAccount.trim();
     this.configuredAdminAccount = /^[A-Za-z0-9_]{2,20}$/.test(cleanAdminAccount)
@@ -1700,13 +1754,271 @@ export class ParkHupuStore {
     }
   }
 
-  private saveToDisk(data: DatabaseSchema = this.db): void {
+  private writeSnapshotSync(data: DatabaseSchema = this.db): void {
     if (!fs.existsSync(this.dataDir)) {
       fs.mkdirSync(this.dataDir, { recursive: true });
     }
     const tmpFile = `${this.dbFile}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, JSON.stringify(data), 'utf-8');
     fs.renameSync(tmpFile, this.dbFile);
+  }
+
+  private drainAsyncWrites(): void {
+    if (this.writeInFlight) return;
+    this.writeInFlight = true;
+    this.writeQueued = false;
+    const payload = JSON.stringify(this.db);
+    const tmpFile = `${this.dbFile}.${process.pid}.tmp`;
+    void fs.promises
+      .mkdir(this.dataDir, { recursive: true })
+      .then(() => fs.promises.writeFile(tmpFile, payload, 'utf-8'))
+      .then(() => fs.promises.rename(tmpFile, this.dbFile))
+      .catch((err) => {
+        console.error('Async DB persistence failed:', err);
+      })
+      .finally(() => {
+        this.writeInFlight = false;
+        if (this.writeQueued) {
+          this.drainAsyncWrites();
+        }
+      });
+  }
+
+  private saveToDisk(data?: DatabaseSchema): void {
+    if (!this.asyncPersistence || (data && data !== this.db)) {
+      this.writeSnapshotSync(data ?? this.db);
+      return;
+    }
+    this.writeQueued = true;
+    if (!this.writeInFlight) {
+      // Defer to next tick so HTTP response flushes before serialization/disk write
+      setImmediate(() => {
+        if (this.writeQueued && !this.writeInFlight) {
+          this.drainAsyncWrites();
+        }
+      });
+    }
+  }
+
+  public flushSync(): void {
+    if (this.writeQueued || this.writeInFlight) {
+      this.writeQueued = false;
+      this.writeSnapshotSync(this.db);
+    }
+  }
+
+  private nextJerseyNumber(): string {
+    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
+    const occupied = new Set<string>();
+    for (const u of rosterUsers) {
+      const formatted = formatJerseyNumber(u.jerseyNumber);
+      if (/^\d{2}$/.test(formatted)) {
+        occupied.add(formatted);
+      }
+    }
+    for (let n = 0; n < 100; n += 1) {
+      const candidate = String(n).padStart(2, '0');
+      if (!occupied.has(candidate)) {
+        return candidate;
+      }
+    }
+    return formatJerseyNumber((rosterUsers.length + 1) % 100);
+  }
+
+  private cacheWeeklyArchive(archive: WeeklyArchive): void {
+    if (this.archiveCache.has(archive.weekKey)) {
+      this.archiveCache.delete(archive.weekKey);
+    }
+    this.archiveCache.set(archive.weekKey, archive);
+    while (this.archiveCache.size > MAX_ARCHIVE_CACHE_SIZE) {
+      const oldestKey = this.archiveCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.archiveCache.delete(oldestKey);
+      } else {
+        break;
+      }
+    }
+  }
+
+  private buildAndWriteWeeklyArchive(
+    prevWeekKey: string,
+  ): {
+    archive: WeeklyArchive;
+    settlementTargets: Array<{ playerId: string; playerNickname: string; rank: number; averageScore: number }>;
+  } | null {
+    if (!ARCHIVE_WEEK_KEY_RE.test(prevWeekKey)) return null;
+    if (this.db.ratings.length === 0 && this.db.comments.length === 0) return null;
+
+    const archiveFile = path.join(this.archivesDir, `${prevWeekKey}.json`);
+    if (fs.existsSync(archiveFile)) {
+      return null;
+    }
+
+    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
+    const ratingsByPlayer = new Map<string, PlayerRatingRecord[]>();
+    const distinctRaters = new Set<string>();
+    for (const r of this.db.ratings) {
+      distinctRaters.add(r.authorId);
+      const list = ratingsByPlayer.get(r.playerId) ?? [];
+      list.push(r);
+      ratingsByPlayer.set(r.playerId, list);
+    }
+
+    const commentsByPlayer: Record<string, CommentRecord[]> = {};
+    const flatComments: CommentSnapshot[] = [];
+    for (const u of rosterUsers) {
+      commentsByPlayer[u.id] = [];
+    }
+    for (const c of this.db.comments) {
+      const targetUser = usersById.get(c.playerId);
+      if (!targetUser || !isRosterUser(targetUser)) continue;
+      if (!commentsByPlayer[c.playerId]) {
+        commentsByPlayer[c.playerId] = [];
+      }
+      const sanitizedComment: CommentRecord = {
+        ...c,
+        authorId: c.anonymous ? 'anonymous' : c.authorId,
+        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
+        authorStars: c.anonymous ? null : c.authorStars,
+        replies: c.replies.map((rep) => ({
+          ...rep,
+          authorId: rep.anonymous ? 'anonymous' : rep.authorId,
+          authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : rep.authorNickname,
+        })),
+      };
+      commentsByPlayer[c.playerId].push(sanitizedComment);
+      flatComments.push({
+        id: c.id,
+        playerId: c.playerId,
+        playerNickname: targetUser.nickname,
+        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
+        anonymous: Boolean(c.anonymous),
+        content: c.content,
+        likeCount: c.likedBy.length,
+        createdAt: c.createdAt,
+      });
+    }
+
+    const summaries = rosterUsers.map((u) =>
+      computePlayerSummary(
+        toPublicPlayer(u),
+        ratingsByPlayer.get(u.id) ?? [],
+        commentsByPlayer[u.id] ?? [],
+        null,
+        this.db.currentDate,
+      ),
+    );
+    const rankedPlayers = sortLeaderboard(summaries, 'highest');
+
+    const topComments = flatComments
+      .sort((a, b) => {
+        if (b.likeCount !== a.likeCount) return b.likeCount - a.likeCount;
+        return b.createdAt.localeCompare(a.createdAt);
+      })
+      .slice(0, 10);
+
+    const archive: WeeklyArchive = {
+      weekKey: prevWeekKey,
+      range: getShanghaiWeekRange(prevWeekKey),
+      raterCount: distinctRaters.size,
+      ratingCount: this.db.ratings.length,
+      players: rankedPlayers,
+      topComments,
+    };
+
+    if (!fs.existsSync(this.archivesDir)) {
+      fs.mkdirSync(this.archivesDir, { recursive: true });
+    }
+    const tmpFile = `${archiveFile}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(archive), 'utf-8');
+    fs.renameSync(tmpFile, archiveFile);
+
+    this.archiveIndexCache = null;
+    this.cacheWeeklyArchive(archive);
+
+    const settlementTargets: Array<{
+      playerId: string;
+      playerNickname: string;
+      rank: number;
+      averageScore: number;
+    }> = [];
+    let qualifiedRank = 0;
+    for (const p of rankedPlayers) {
+      if (!p.belowThreshold && p.ratingCount >= MIN_RANKED_RATINGS && p.averageScore !== null) {
+        qualifiedRank += 1;
+        settlementTargets.push({
+          playerId: p.id,
+          playerNickname: p.nickname,
+          rank: qualifiedRank,
+          averageScore: p.averageScore,
+        });
+      }
+    }
+
+    return { archive, settlementTargets };
+  }
+
+  public listWeeklyArchives(): WeeklyArchiveIndexItem[] {
+    if (this.archiveIndexCache) {
+      return [...this.archiveIndexCache];
+    }
+    if (!fs.existsSync(this.archivesDir)) {
+      this.archiveIndexCache = [];
+      return [];
+    }
+    const entries = fs.readdirSync(this.archivesDir);
+    const items: WeeklyArchiveIndexItem[] = [];
+    for (const file of entries) {
+      if (!file.endsWith('.json')) continue;
+      const weekKey = file.slice(0, -5);
+      if (!ARCHIVE_WEEK_KEY_RE.test(weekKey)) continue;
+      try {
+        const raw = fs.readFileSync(path.join(this.archivesDir, file), 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<WeeklyArchive>;
+        items.push({
+          weekKey,
+          range:
+            parsed.range && typeof parsed.range.start === 'string' && typeof parsed.range.end === 'string'
+              ? parsed.range
+              : getShanghaiWeekRange(weekKey),
+          ratingCount: typeof parsed.ratingCount === 'number' ? parsed.ratingCount : 0,
+        });
+      } catch {
+        // Ignore malformed archive files
+      }
+    }
+    items.sort((a, b) => b.weekKey.localeCompare(a.weekKey));
+    this.archiveIndexCache = items;
+    return [...items];
+  }
+
+  public getWeeklyArchive(weekKey: string): WeeklyArchive | null {
+    const cleanKey = String(weekKey ?? '').trim();
+    if (!ARCHIVE_WEEK_KEY_RE.test(cleanKey)) {
+      return null;
+    }
+    const cached = this.archiveCache.get(cleanKey);
+    if (cached) {
+      // Refresh LRU position
+      this.cacheWeeklyArchive(cached);
+      return cached;
+    }
+    const archiveFile = path.join(this.archivesDir, `${cleanKey}.json`);
+    if (!fs.existsSync(archiveFile)) {
+      return null;
+    }
+    try {
+      const raw = fs.readFileSync(archiveFile, 'utf-8');
+      const parsed = JSON.parse(raw) as WeeklyArchive;
+      if (!parsed || parsed.weekKey !== cleanKey || !Array.isArray(parsed.players)) {
+        return null;
+      }
+      this.cacheWeeklyArchive(parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
   }
 
   public ensureDailyFreshness(now: Date = new Date()): boolean {
@@ -1720,12 +2032,34 @@ export class ParkHupuStore {
     }
 
     const todayKey = getShanghaiDateKey(now);
-    // 每周一 0 点仅清空评分、评论、回复、点赞与相关周提醒，不清空约球房间与约球记录
+    // 每周一 0 点先永久归档上周榜单快照，再清空评分、评论、回复、点赞与旧提醒，最后向达标球手推送周榜结算通知
     if (shouldResetWeeklyData(this.db.currentDate, now)) {
+      const prevWeekKey = getShanghaiWeekKeyFromDateKey(this.db.currentDate);
+      const archivedResult = prevWeekKey ? this.buildAndWriteWeeklyArchive(prevWeekKey) : null;
+
       this.db.currentDate = todayKey;
       this.db.ratings = [];
       this.db.comments = [];
       this.db.notifications = [];
+
+      if (archivedResult && archivedResult.settlementTargets.length > 0) {
+        const nowIso = now.toISOString();
+        for (const target of archivedResult.settlementTargets) {
+          this.pushNotification({
+            recipientId: target.playerId,
+            kind: 'weekly_settlement',
+            actorId: 'system_settlement',
+            actorNickname: '周榜结算',
+            playerId: target.playerId,
+            playerNickname: target.playerNickname,
+            weekKey: prevWeekKey,
+            rank: target.rank,
+            averageScore: target.averageScore,
+            content: `上周你排第 ${target.rank}，均分 ${target.averageScore.toFixed(1)}`,
+            createdAt: nowIso,
+          });
+        }
+      }
       changed = true;
     } else if (this.db.currentDate !== todayKey) {
       this.db.currentDate = todayKey;
@@ -1781,7 +2115,7 @@ export class ParkHupuStore {
       ? refreshSignedSessionToken(payload, nowMs).token
       : undefined;
     return {
-      user: toPublicPlayer(user),
+      user: toPublicPlayer(user, { includeSelfMeta: true }),
       payload,
       refreshedToken,
     };
@@ -1822,13 +2156,14 @@ export class ParkHupuStore {
     }
 
     const token = this.createSession(user.id, user.tokenVersion ?? 0);
-    return { ok: true, token, user: toPublicPlayer(user) };
+    return { ok: true, token, user: toPublicPlayer(user, { includeSelfMeta: true }) };
   }
 
   public register(input: {
     nickname: string;
     account: string;
     password: string;
+    registerAs?: 'player' | 'spectator';
   }): { ok: true; token: string; user: PublicPlayer } | { ok: false; error: string } {
     this.ensureDailyFreshness();
     const check = validateRegistrationInput(input, this.db.users);
@@ -1839,15 +2174,15 @@ export class ParkHupuStore {
     const cleanNickname = input.nickname.trim().replace(/\s+/g, ' ');
     const cleanAccount = normalizeAccount(input.account);
     const { salt, hash } = hashPassword(input.password);
-    const rosterCount = this.db.users.filter((u) => !u.hiddenFromRoster).length;
-    const nextNumber = formatJerseyNumber((rosterCount + 1) % 100);
+    const isSpectator = input.registerAs === 'spectator';
+    const nextNumber = isSpectator ? '--' : this.nextJerseyNumber();
 
     const newUser: StoredUser = {
       id: `player_${crypto.randomUUID().slice(0, 8)}`,
       account: cleanAccount,
       nickname: cleanNickname,
       jerseyNumber: nextNumber,
-      role: 'player',
+      role: isSpectator ? 'spectator' : 'player',
       hiddenFromRoster: false,
       isDefaultPassword: input.password === DEFAULT_INITIAL_PASSWORD,
       createdAt: new Date().toISOString(),
@@ -1860,7 +2195,26 @@ export class ParkHupuStore {
     this.saveToDisk();
 
     const token = this.createSession(newUser.id, newUser.tokenVersion ?? 0);
-    return { ok: true, token, user: toPublicPlayer(newUser) };
+    return { ok: true, token, user: toPublicPlayer(newUser, { includeSelfMeta: true }) };
+  }
+
+  public switchToPlayer(
+    user: PublicPlayer,
+  ): { ok: true; user: PublicPlayer } | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness();
+    const stored = this.db.users.find((u) => u.id === user.id);
+    if (!stored) {
+      return { ok: false, status: 404, error: '用户不存在' };
+    }
+    if (stored.role !== 'spectator') {
+      return { ok: false, status: 400, error: '当前账号已是球员身份，无需重复加入' };
+    }
+
+    stored.role = 'player';
+    stored.jerseyNumber = this.nextJerseyNumber();
+    this.syncUserDisplayReferences(stored);
+    this.saveToDisk();
+    return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }) };
   }
 
   private syncUserDisplayReferences(stored: StoredUser): void {
@@ -1977,7 +2331,7 @@ export class ParkHupuStore {
       stored.tokenVersion = (stored.tokenVersion ?? 0) + 1;
       rotatedToken = this.createSession(stored.id, stored.tokenVersion);
     }
-    if (input.jerseyNumber !== undefined) {
+    if (input.jerseyNumber !== undefined && stored.role !== 'spectator') {
       stored.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
     }
     if (input.avatarBg !== undefined) {
@@ -1987,7 +2341,7 @@ export class ParkHupuStore {
     this.syncUserDisplayReferences(stored);
 
     this.saveToDisk();
-    return { ok: true, user: toPublicPlayer(stored), token: rotatedToken };
+    return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }), token: rotatedToken };
   }
 
   public getBootstrap(
@@ -2009,14 +2363,14 @@ export class ParkHupuStore {
       ratingsByPlayer.set(r.playerId, list);
     }
 
-    const rosterUsers = this.db.users.filter((u) => !u.hiddenFromRoster);
+    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
     const commentsByPlayer: Record<string, CommentRecord[]> = {};
     for (const u of rosterUsers) {
       commentsByPlayer[u.id] = [];
     }
     for (const c of this.db.comments) {
       const targetUser = usersById.get(c.playerId);
-      if (targetUser?.hiddenFromRoster) continue;
+      if (!targetUser || !isRosterUser(targetUser)) continue;
       if (!commentsByPlayer[c.playerId]) {
         commentsByPlayer[c.playerId] = [];
       }
@@ -2152,6 +2506,12 @@ export class ParkHupuStore {
                 playerNickname: latestTarget?.nickname ?? n.playerNickname,
               };
             }
+            if (n.kind === 'weekly_settlement') {
+              return {
+                ...n,
+                playerNickname: latestTarget?.nickname ?? n.playerNickname,
+              };
+            }
             const latestActor = usersById.get(n.actorId);
             return {
               ...n,
@@ -2172,14 +2532,14 @@ export class ParkHupuStore {
 
     return {
       currentDate: todayKey,
-      msUntilReset: getMsUntilShanghaiMondayMidnight(now),
+      resetAt: getShanghaiNextMondayMidnight(now).toISOString(),
       onlineCount: this.getOnlineCount(),
-      currentUser: latestCurrentUser ? toPublicPlayer(latestCurrentUser) : null,
+      currentUser: latestCurrentUser
+        ? toPublicPlayer(latestCurrentUser, { includeSelfMeta: true })
+        : null,
       players,
       commentsByPlayer,
-      rooms: [...this.db.rooms]
-        .map(enrichRoom)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      rooms: sortActiveRoomsBySchedule(this.db.rooms.map(enrichRoom)),
       roomHistory: [...(this.db.roomHistory ?? [])]
         .map(enrichRoom)
         .sort((a, b) =>
@@ -2190,6 +2550,48 @@ export class ParkHupuStore {
       notifications: myNotifications,
       unreadNotificationCount,
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
+    };
+  }
+
+  public getPlayerPatch(
+    currentUser: PublicPlayer | null,
+    playerId: string,
+    now: Date = new Date(),
+  ): PlayerPatchResponse | null {
+    const targetUser = this.db.users.find((u) => u.id === playerId && isRosterUser(u));
+    if (!targetUser) return null;
+    const todayKey = getShanghaiDateKey(now);
+    const currentUserId = currentUser?.id ?? null;
+
+    const playerRatings = this.db.ratings.filter((r) => r.playerId === playerId);
+    const playerComments: CommentRecord[] = [];
+    for (const c of this.db.comments) {
+      if (c.playerId !== playerId) continue;
+      playerComments.push({
+        ...c,
+        authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
+        authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
+        authorStars: c.anonymous ? null : c.authorStars,
+        replies: c.replies.map((rep) => ({
+          ...rep,
+          authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
+          authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : rep.authorNickname,
+        })),
+      });
+    }
+
+    const player = computePlayerSummary(
+      toPublicPlayer(targetUser),
+      playerRatings,
+      playerComments,
+      currentUserId,
+      todayKey,
+    );
+
+    return {
+      patch: true,
+      player,
+      comments: playerComments,
     };
   }
 
@@ -2279,8 +2681,11 @@ export class ParkHupuStore {
     now: Date = new Date(),
   ): { ok: true } | { ok: false; error: string } {
     this.ensureDailyFreshness(now);
+    if (author.id === playerId) {
+      return { ok: false, error: '不能给自己打分' };
+    }
     const target = this.db.users.find((u) => u.id === playerId);
-    if (!target || target.hiddenFromRoster) {
+    if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
     if (!Number.isFinite(stars) || stars < 0 || stars > 5 || !Number.isInteger(stars * 2)) {
@@ -2410,7 +2815,7 @@ export class ParkHupuStore {
   ): { ok: true; comment: CommentRecord } | { ok: false; error: string } {
     this.ensureDailyFreshness(now);
     const target = this.db.users.find((u) => u.id === playerId);
-    if (!target || target.hiddenFromRoster) {
+    if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
     const content = contentInput.trim();
@@ -2465,7 +2870,7 @@ export class ParkHupuStore {
   public toggleCommentLike(
     author: PublicPlayer,
     commentId: string,
-  ): { ok: true; liked: boolean; count: number } | { ok: false; error: string } {
+  ): { ok: true; liked: boolean; count: number; playerId: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
     const comment = this.db.comments.find((c) => c.id === commentId);
     if (!comment) {
@@ -2483,7 +2888,7 @@ export class ParkHupuStore {
     }
 
     this.saveToDisk();
-    return { ok: true, liked, count: comment.likedBy.length };
+    return { ok: true, liked, count: comment.likedBy.length, playerId: comment.playerId };
   }
 
   public addReply(
@@ -2566,7 +2971,7 @@ export class ParkHupuStore {
   public toggleReplyLike(
     author: PublicPlayer,
     replyId: string,
-  ): { ok: true; liked: boolean; count: number } | { ok: false; error: string } {
+  ): { ok: true; liked: boolean; count: number; playerId: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
     for (const comment of this.db.comments) {
       const reply = comment.replies.find((r) => r.id === replyId);
@@ -2581,7 +2986,7 @@ export class ParkHupuStore {
           liked = true;
         }
         this.saveToDisk();
-        return { ok: true, liked, count: reply.likedBy.length };
+        return { ok: true, liked, count: reply.likedBy.length, playerId: comment.playerId };
       }
     }
     return { ok: false, error: '回复不存在或已于周一0点重置' };
@@ -2590,7 +2995,9 @@ export class ParkHupuStore {
   public deleteComment(
     actor: PublicPlayer,
     commentId: string,
-  ): { ok: true; deletedCommentId: string } | { ok: false; status: number; error: string } {
+  ):
+    | { ok: true; deletedCommentId: string; playerId: string }
+    | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const storedActor = this.db.users.find((u) => u.id === actor.id);
     if (!storedActor || storedActor.role !== 'super_admin') {
@@ -2604,18 +3011,21 @@ export class ParkHupuStore {
     if (idx < 0) {
       return { ok: false, status: 404, error: '评论不存在或已被删除' };
     }
+    const playerId = this.db.comments[idx].playerId;
     this.db.comments.splice(idx, 1);
     if (Array.isArray(this.db.notifications)) {
       this.db.notifications = this.db.notifications.filter((n) => n.commentId !== cleanId);
     }
     this.saveToDisk();
-    return { ok: true, deletedCommentId: cleanId };
+    return { ok: true, deletedCommentId: cleanId, playerId };
   }
 
   public deleteReply(
     actor: PublicPlayer,
     replyId: string,
-  ): { ok: true; deletedReplyId: string } | { ok: false; status: number; error: string } {
+  ):
+    | { ok: true; deletedReplyId: string; playerId: string }
+    | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const storedActor = this.db.users.find((u) => u.id === actor.id);
     if (!storedActor || storedActor.role !== 'super_admin') {
@@ -2633,7 +3043,7 @@ export class ParkHupuStore {
           this.db.notifications = this.db.notifications.filter((n) => n.replyId !== cleanId);
         }
         this.saveToDisk();
-        return { ok: true, deletedReplyId: cleanId };
+        return { ok: true, deletedReplyId: cleanId, playerId: comment.playerId };
       }
     }
     return { ok: false, status: 404, error: '回复不存在或已被删除' };
@@ -2658,8 +3068,8 @@ export class ParkHupuStore {
     }
 
     const isDining = input.mode === 'dining';
+    const liveCreator = this.db.users.find((u) => u.id === creator.id);
     if (isDining) {
-      const liveCreator = this.db.users.find((u) => u.id === creator.id);
       if (!canCreateDiningRoom(liveCreator)) {
         return {
           ok: false,
@@ -2667,6 +3077,12 @@ export class ParkHupuStore {
           status: 403,
         };
       }
+    } else if (liveCreator?.role === 'spectator' || creator.role === 'spectator') {
+      return {
+        ok: false,
+        error: '游客身份不能上场，先在“我的”一键加入球员榜',
+        status: 403,
+      };
     }
 
     const cleanTitle =
@@ -2819,6 +3235,14 @@ export class ParkHupuStore {
       return {
         ok: false,
         error: '约饭局不可直接加入，请向房主提交入局申请或使用本人专属邀请链接',
+        status: 403,
+      };
+    }
+    const liveUser = this.db.users.find((u) => u.id === user.id);
+    if (liveUser?.role === 'spectator' || user.role === 'spectator') {
+      return {
+        ok: false,
+        error: '游客身份不能上场，先在“我的”一键加入球员榜',
         status: 403,
       };
     }
@@ -3237,6 +3661,7 @@ export class ParkHupuStore {
     user: PublicPlayer,
     roomId: string,
     status: RoomStatus,
+    scoreInput?: { scoreRed?: number | null; scoreBlue?: number | null },
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
@@ -3290,10 +3715,33 @@ export class ParkHupuStore {
       if (!isRoomStarted(room)) {
         return { ok: false, error: '房间尚未开打，无法结束（可直接删除）', status: 400 };
       }
+      let nextScoreRed = room.scoreRed;
+      let nextScoreBlue = room.scoreBlue;
+      if (
+        scoreInput &&
+        (scoreInput.scoreRed !== undefined || scoreInput.scoreBlue !== undefined)
+      ) {
+        if (room.mode !== 'full_5v5') {
+          return { ok: false, error: '仅全场 5v5 支持记录比分', status: 400 };
+        }
+        const parsedScore = parseRoomScoreUpdate(scoreInput.scoreRed, scoreInput.scoreBlue);
+        if (!parsedScore.ok) {
+          return { ok: false, error: parsedScore.error, status: 400 };
+        }
+        if (parsedScore.clear) {
+          nextScoreRed = undefined;
+          nextScoreBlue = undefined;
+        } else {
+          nextScoreRed = parsedScore.scoreRed;
+          nextScoreBlue = parsedScore.scoreBlue;
+        }
+      }
       const nowIso = new Date().toISOString();
       const archived: MatchRoom = {
         ...room,
         status: 'ended',
+        scoreRed: nextScoreRed,
+        scoreBlue: nextScoreBlue,
         startedAt: room.startedAt ?? nowIso,
         endedAt: nowIso,
         invites: [],
@@ -3312,6 +3760,47 @@ export class ParkHupuStore {
     room.status = 'playing';
     room.startedAt = new Date().toISOString();
     room.invites = [];
+    this.saveToDisk();
+    return { ok: true, room };
+  }
+
+  public updateRoomScore(
+    user: PublicPlayer,
+    roomId: string,
+    scoreRed: number | null,
+    scoreBlue: number | null,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(user);
+    const activeRoom = this.db.rooms.find((r) => r.id === roomId);
+    const historyRoom = !activeRoom
+      ? (this.db.roomHistory ?? []).find((r) => r.id === roomId)
+      : undefined;
+    const room = activeRoom ?? historyRoom;
+    if (!room) {
+      return { ok: false, error: '房间不存在', status: 404 };
+    }
+    if (room.mode !== 'full_5v5') {
+      return { ok: false, error: '仅全场 5v5 房间支持记录比分', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可记录或修改比分', status: 403 };
+    }
+    if (room.status !== 'playing' && room.status !== 'ended' && !isRoomStarted(room)) {
+      return { ok: false, error: '球局开打后或结束后才可记录比分', status: 400 };
+    }
+
+    const parsed = parseRoomScoreUpdate(scoreRed, scoreBlue);
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error, status: 400 };
+    }
+    if (parsed.clear) {
+      delete room.scoreRed;
+      delete room.scoreBlue;
+    } else {
+      room.scoreRed = parsed.scoreRed;
+      room.scoreBlue = parsed.scoreBlue;
+    }
     this.saveToDisk();
     return { ok: true, room };
   }
@@ -3389,6 +3878,9 @@ export class ParkHupuStore {
     const targetUser = this.db.users.find((u) => u.id === targetPlayerId);
     if (!targetUser || targetUser.hiddenFromRoster) {
       return { ok: false, error: '目标球手不存在', status: 400 };
+    }
+    if (!isDiningRoom(room) && !isRosterUser(targetUser)) {
+      return { ok: false, error: '游客身份暂不可受邀进入篮球局', status: 400 };
     }
 
     if (isDiningRoom(room)) {
@@ -4023,6 +4515,15 @@ export class ParkHupuStore {
       return { ok: true, room: updated };
     }
 
+    const liveResponder = this.db.users.find((u) => u.id === user.id);
+    if (liveResponder?.role === 'spectator' || user.role === 'spectator') {
+      return {
+        ok: false,
+        error: '游客身份不能上场，先在“我的”一键加入球员榜',
+        status: 403,
+      };
+    }
+
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持接受邀请', status: 400 };
     }
@@ -4125,6 +4626,7 @@ export class ParkHupuStore {
       super_admin: 0,
       admin: 1,
       player: 2,
+      spectator: 3,
     };
 
     const users: AdminUserAccount[] = this.db.users
@@ -4324,7 +4826,7 @@ export class ParkHupuStore {
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const target = this.db.users.find((u) => u.id === targetUserId);
-    if (!target || target.hiddenFromRoster) {
+    if (!target || !isRosterUser(target)) {
       return { ok: false, status: 404, error: '球员不存在' };
     }
 
@@ -4343,7 +4845,7 @@ export class ParkHupuStore {
       const ratingDate = getRatingDateKey(r);
       if (r.authorId === targetUserId) {
         const targetPlayer = usersById.get(r.playerId);
-        if (targetPlayer?.hiddenFromRoster) continue;
+        if (!targetPlayer || !isRosterUser(targetPlayer)) continue;
         const info = resolvePlayerInfo(r.playerId);
         givenRatings.push({
           id: r.id,
@@ -4378,7 +4880,7 @@ export class ParkHupuStore {
     const receivedComments: AdminActivityCommentItem[] = [];
     for (const c of this.db.comments) {
       const pagePlayer = usersById.get(c.playerId);
-      if (pagePlayer?.hiddenFromRoster) continue;
+      if (!pagePlayer || !isRosterUser(pagePlayer)) continue;
       const targetInfo = resolvePlayerInfo(c.playerId);
 
       if (c.authorId === targetUserId && !c.anonymous) {
@@ -4503,7 +5005,7 @@ export class ParkHupuStore {
     if (requestedRole === 'super_admin') {
       return { ok: false, status: 403, error: '不支持创建额外的系统超级管理员账号' };
     }
-    if (requestedRole !== 'player' && requestedRole !== 'admin') {
+    if (requestedRole !== 'player' && requestedRole !== 'admin' && requestedRole !== 'spectator') {
       return { ok: false, status: 400, error: '无效的账号角色' };
     }
     if (requestedRole === 'admin' && actor.role !== 'super_admin') {
@@ -4513,7 +5015,13 @@ export class ParkHupuStore {
       return { ok: false, status: 403, error: '仅系统超级管理员可指定约饭创建权限' };
     }
 
-    const check = validateAdminCreateUserInput(input, this.db.users);
+    const check = validateAdminCreateUserInput(
+      {
+        ...input,
+        jerseyNumber: requestedRole === 'spectator' ? undefined : input.jerseyNumber,
+      },
+      this.db.users,
+    );
     if (!check.valid) {
       return { ok: false, status: 400, error: check.error ?? '账号信息有误' };
     }
@@ -4521,11 +5029,12 @@ export class ParkHupuStore {
     const cleanNickname = input.nickname.trim().replace(/\s+/g, ' ');
     const cleanAccount = normalizeAccount(input.account);
     const { salt, hash } = hashPassword(input.password);
-    const rosterCount = this.db.users.filter((u) => !u.hiddenFromRoster).length;
     const jerseyNumber =
-      input.jerseyNumber !== undefined && input.jerseyNumber.trim() !== ''
-        ? formatJerseyNumber(input.jerseyNumber)
-        : formatJerseyNumber((rosterCount + 1) % 100);
+      requestedRole === 'spectator'
+        ? '--'
+        : input.jerseyNumber !== undefined && input.jerseyNumber.trim() !== ''
+          ? formatJerseyNumber(input.jerseyNumber)
+          : this.nextJerseyNumber();
     const avatarBg =
       input.avatarBg && input.avatarBg.trim() !== ''
         ? normalizeAvatarBg(input.avatarBg)
@@ -4593,8 +5102,8 @@ export class ParkHupuStore {
           error: rolePermission.reason ?? '无权变更该账号角色',
         };
       }
-      if (input.role !== 'admin' && input.role !== 'player') {
-        return { ok: false, status: 400, error: '仅支持授予或撤销球手管理员身份' };
+      if (input.role !== 'admin' && input.role !== 'player' && input.role !== 'spectator') {
+        return { ok: false, status: 400, error: '仅支持在球员、游客与管理员之间切换身份' };
       }
     }
 
@@ -4610,8 +5119,17 @@ export class ParkHupuStore {
       }
     }
 
+    const effectiveNextRole: UserRole = changingRole && input.role ? input.role : currentRole;
+    const validationInput = {
+      ...input,
+      jerseyNumber:
+        effectiveNextRole === 'spectator' || input.jerseyNumber === '--'
+          ? undefined
+          : input.jerseyNumber,
+    };
+
     // Atomic validation before mutating any field
-    const check = validateProfileUpdateInput(input, this.db.users, target.id);
+    const check = validateProfileUpdateInput(validationInput, this.db.users, target.id);
     if (!check.valid) {
       return { ok: false, status: 400, error: check.error ?? '资料格式有误' };
     }
@@ -4622,14 +5140,18 @@ export class ParkHupuStore {
     if (input.account !== undefined) {
       target.account = normalizeAccount(input.account);
     }
-    if (input.jerseyNumber !== undefined) {
-      target.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
-    }
     if (input.avatarBg !== undefined) {
       target.avatarBg = input.avatarBg.trim() === '' ? undefined : normalizeAvatarBg(input.avatarBg);
     }
-    if (changingRole && (input.role === 'admin' || input.role === 'player')) {
+    if (changingRole && (input.role === 'admin' || input.role === 'player' || input.role === 'spectator')) {
       target.role = input.role;
+    }
+    if (effectiveNextRole === 'spectator') {
+      target.jerseyNumber = '--';
+    } else if (input.jerseyNumber !== undefined && input.jerseyNumber !== '--') {
+      target.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
+    } else if (formatJerseyNumber(target.jerseyNumber) === '--') {
+      target.jerseyNumber = this.nextJerseyNumber();
     }
     if (changingDiningPermission && actor.role === 'super_admin' && !target.hiddenFromRoster) {
       target.canCreateDining = Boolean(input.canCreateDining);
@@ -4791,4 +5313,4 @@ export class ParkHupuStore {
   }
 }
 
-export const store = new ParkHupuStore();
+export const store = new ParkHupuStore({ asyncPersistence: true });

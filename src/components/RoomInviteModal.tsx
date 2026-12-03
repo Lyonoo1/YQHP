@@ -12,6 +12,7 @@ import {
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
   isDiningRoom,
+  isRosterUser,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -106,8 +107,10 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   const filteredPlayers = useMemo(() => {
     if (!room) return [];
     const q = query.trim().toLowerCase();
+    const diningRoom = isDiningRoom(room);
     return [...players]
       .filter((p) => p.id !== currentUser?.id)
+      .filter((p) => (diningRoom ? true : isRosterUser(p)))
       .filter((p) => {
         if (!q) return true;
         return (

@@ -393,7 +393,8 @@ export class AiStore {
   }
 
   public isConfigured(): boolean {
-    return Boolean(this.state.encryptedApiKey && this.decryptSecret(this.state.encryptedApiKey));
+    // loadFromDisk() validates decryptability and updateConfig() only writes valid encrypted non-empty keys
+    return Boolean(this.state.encryptedApiKey);
   }
 
   public getRuntimeCredentials(): { apiKey: string; baseUrl: string; model: string } | null {

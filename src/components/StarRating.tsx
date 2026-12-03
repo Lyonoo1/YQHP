@@ -198,9 +198,26 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const draftStarsRef = useRef<number | null>(null);
+  const prevDisabledRef = useRef(disabled);
   const [previewStars, setPreviewStars] = React.useState<number | null>(null);
+  const [committedStars, setCommittedStars] = React.useState<number | null>(null);
 
-  const displayStars = previewStars !== null ? previewStars : value;
+  React.useEffect(() => {
+    if (committedStars !== null && value === committedStars) {
+      setCommittedStars(null);
+    }
+  }, [value, committedStars]);
+
+  React.useEffect(() => {
+    // Clear held committedStars if an async submit finished (disabled true -> false)
+    if (prevDisabledRef.current && !disabled && committedStars !== null) {
+      setCommittedStars(null);
+    }
+    prevDisabledRef.current = disabled;
+  }, [disabled, committedStars]);
+
+  const displayStars =
+    previewStars !== null ? previewStars : committedStars !== null ? committedStars : value;
   const displayScore = displayStars !== null ? Math.round(displayStars * 2) : null;
 
   const calcStarsFromX = (clientX: number): number => {
@@ -222,7 +239,8 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
     draggingRef.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
     const next = calcStarsFromX(e.clientX);
-    const resolved = next === 0.5 && value === 0.5 ? 0 : next;
+    const baseStars = committedStars !== null ? committedStars : value;
+    const resolved = next === 0.5 && baseStars === 0.5 ? 0 : next;
     draftStarsRef.current = resolved;
     setPreviewStars(resolved);
   };
@@ -244,9 +262,12 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
     }
     const finalStars = draftStarsRef.current;
     draftStarsRef.current = null;
-    setPreviewStars(null);
     if (commit && finalStars !== null) {
+      setCommittedStars(finalStars);
+      setPreviewStars(null);
       onCommit(finalStars);
+    } else {
+      setPreviewStars(null);
     }
   };
 
@@ -258,7 +279,7 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
       onPointerUp={(e) => finishDrag(e, true)}
       onPointerCancel={(e) => finishDrag(e, false)}
       className={`inline-flex items-center gap-1.5 py-1 px-0.5 touch-none select-none ${
-        disabled ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+        disabled ? 'pointer-events-none' : 'cursor-pointer'
       }`}
     >
       {[1, 2, 3, 4, 5].map((star) => {
@@ -285,6 +306,7 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
                 onRequireAuth();
                 return;
               }
+              setCommittedStars(star);
               onCommit(star);
             }}
             className="w-8 h-8 flex items-center justify-center rounded-md transition-transform active:scale-90 focus-visible:outline-2 focus-visible:outline-[#C60100]"

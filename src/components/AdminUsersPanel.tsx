@@ -5,12 +5,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Pencil,
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserPlus,
   UtensilsCrossed,
@@ -45,7 +47,7 @@ interface AdminUsersPanelProps {
   onClose?: () => void;
 }
 
-type FilterKey = 'all' | 'admins' | 'players';
+type FilterKey = 'all' | 'admins' | 'players' | 'spectators';
 
 function formatShortDate(iso: string): string {
   const ts = Date.parse(iso);
@@ -68,6 +70,12 @@ function getRoleMeta(role: UserRole): { label: string; className: string } {
     return {
       label: '管理员',
       className: 'bg-[#FEF2F2] text-[#C60100] border border-[#FECACA]',
+    };
+  }
+  if (role === 'spectator') {
+    return {
+      label: '游客',
+      className: 'bg-[#EEF2FF] text-[#3730A3] border border-[#C7D2FE]',
     };
   }
   return {
@@ -100,9 +108,12 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('player');
   const [canCreateDining, setCanCreateDining] = useState(false);
+  const [aiDisabledUserIds, setAiDisabledUserIds] = useState<string[]>([]);
+  const [aiEntryEnabled, setAiEntryEnabled] = useState(true);
   const [togglingDiningUserId, setTogglingDiningUserId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<AdminUserAccount | null>(null);
@@ -117,14 +128,20 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await api.adminListUsers();
+      const [res, aiCfg] = await Promise.all([
+        api.adminListUsers(),
+        isSuperAdmin ? api.adminGetAiConfig().catch(() => null) : Promise.resolve(null),
+      ]);
       setUsers(res.users);
+      if (aiCfg) {
+        setAiDisabledUserIds(aiCfg.governance.disabledUserIds ?? []);
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '加载账号列表失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     void loadUsers();
@@ -134,15 +151,16 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     const total = users.length;
     const admins = users.filter((u) => u.role === 'super_admin' || u.role === 'admin').length;
     const players = users.filter((u) => u.role === 'player').length;
-    const online = users.filter((u) => u.isOnline).length;
-    return { total, admins, players, online };
+    const spectators = users.filter((u) => u.role === 'spectator').length;
+    return { total, admins, players, spectators };
   }, [users]);
 
   const filteredUsers = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     return users.filter((u) => {
-      if (filter === 'admins' && u.role === 'player') return false;
+      if (filter === 'admins' && u.role !== 'super_admin' && u.role !== 'admin') return false;
       if (filter === 'players' && u.role !== 'player') return false;
+      if (filter === 'spectators' && u.role !== 'spectator') return false;
       if (!keyword) return true;
       return (
         u.nickname.toLowerCase().includes(keyword) ||
@@ -177,6 +195,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setShowPassword(false);
     setRole(target.role);
     setCanCreateDining(Boolean(target.canCreateDining));
+    setAiEntryEnabled(!aiDisabledUserIds.includes(target.id));
     setFormError(null);
   };
 
@@ -184,6 +203,35 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setFormMode(null);
     setEditingUser(null);
     setFormError(null);
+    setCopiedAccount(false);
+  };
+
+  const handleCopyAccount = async () => {
+    const targetAccount = (account.trim() || editingUser?.account || '').toUpperCase();
+    if (!targetAccount) {
+      onToast('当前没有可复制的账号名称');
+      return;
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(targetAccount);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = targetAccount;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedAccount(true);
+      onToast(`已复制账号：${targetAccount}`);
+      window.setTimeout(() => setCopiedAccount(false), 1800);
+    } catch {
+      onToast('复制失败，请手动选中账号复制');
+    }
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
@@ -201,7 +249,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           nickname: nickname.trim(),
           account: account.trim(),
           password,
-          jerseyNumber: jerseyNumber.trim() || undefined,
+          jerseyNumber: role === 'spectator' ? undefined : jerseyNumber.trim() || undefined,
           avatarBg,
           role: isSuperAdmin ? role : 'player',
           canCreateDining: isSuperAdmin ? canCreateDining : undefined,
@@ -224,18 +272,31 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
         return;
       }
       const canChangeRole = canManageTargetAccount(currentUser, editingUser, 'change_role').allowed;
+      const effectiveRole = canChangeRole ? role : editingUser.role;
       setSubmitting(true);
       try {
         const res = await api.adminUpdateUser(editingUser.id, {
           nickname: nickname.trim(),
           account: account.trim(),
-          jerseyNumber: editingUser.hiddenFromRoster ? undefined : formatJerseyNumber(jerseyNumber),
+          jerseyNumber:
+            editingUser.hiddenFromRoster || effectiveRole === 'spectator'
+              ? undefined
+              : jerseyNumber.trim() && jerseyNumber.trim() !== '--'
+                ? formatJerseyNumber(jerseyNumber)
+                : undefined,
           avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
           password: password.length > 0 ? password : undefined,
           role: canChangeRole ? role : undefined,
           canCreateDining:
             isSuperAdmin && !editingUser.hiddenFromRoster ? canCreateDining : undefined,
         });
+        if (isSuperAdmin && !editingUser.hiddenFromRoster) {
+          const wasEnabled = !aiDisabledUserIds.includes(editingUser.id);
+          if (aiEntryEnabled !== wasEnabled) {
+            const aiRes = await api.adminSetUserAiAccess(editingUser.id, !aiEntryEnabled);
+            setAiDisabledUserIds(aiRes.disabledUserIds);
+          }
+        }
         setUsers(res.users);
         onDataUpdate(res.bootstrap);
         closeFormModal();
@@ -301,9 +362,9 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
   const content = (
     <div className="space-y-3">
-      {/* Overview Stats + Primary Action */}
+      {/* Header + Primary Action */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
-        <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
             <h2 className="text-sm font-bold text-[#141518] truncate">全量账号管理</h2>
@@ -327,27 +388,6 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
             </button>
           </div>
         </div>
-
-        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0F2F5] text-center">
-          <div>
-            <p className="font-score text-2xl font-extrabold text-[#141518] leading-none">
-              {stats.total}
-            </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">全部账号</p>
-          </div>
-          <div>
-            <p className="font-score text-2xl font-extrabold text-[#C60100] leading-none">
-              {stats.admins}
-            </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">管理员数</p>
-          </div>
-          <div>
-            <p className="font-score text-2xl font-extrabold text-[#15803D] leading-none">
-              {stats.online}
-            </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">当前在线</p>
-          </div>
-        </div>
       </section>
 
       {/* Search & Role Filter */}
@@ -367,12 +407,13 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F2F4F7]" role="tablist" aria-label="账号筛选">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F2F4F7]" role="tablist" aria-label="账号筛选">
           {(
             [
               { key: 'all', label: `全部 ${stats.total}` },
               { key: 'admins', label: `管理 ${stats.admins}` },
               { key: 'players', label: `球手 ${stats.players}` },
+              { key: 'spectators', label: `游客 ${stats.spectators}` },
             ] as const
           ).map((item) => (
             <button
@@ -624,12 +665,34 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
               </div>
 
               <div>
-                <label
-                  htmlFor="admin-form-account"
-                  className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                >
-                  登录账号（2-20 位字母、数字或下划线）
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="admin-form-account"
+                    className="block text-xs font-semibold text-[#4B5563]"
+                  >
+                    登录账号（2-20 位字母、数字或下划线）
+                  </label>
+                  {formMode === 'edit' && (account.trim() || editingUser?.account) && (
+                    <button
+                      type="button"
+                      data-testid="admin-copy-account-btn"
+                      onClick={() => void handleCopyAccount()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#DCE0E6] bg-white hover:bg-[#F3F4F6] text-[11px] font-semibold text-[#141518] shrink-0 transition-colors"
+                    >
+                      {copiedAccount ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#15803D]" aria-hidden="true" />
+                          <span className="text-[#15803D]">已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 text-[#6B7280]" aria-hidden="true" />
+                          <span>复制账号</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
                 <input
                   id="admin-form-account"
                   type="text"
@@ -645,25 +708,27 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
               {!editingUser?.hiddenFromRoster && (
                 <>
-                  <div>
-                    <label
-                      htmlFor="admin-form-jersey"
-                      className="block text-xs font-semibold text-[#4B5563] mb-1.5"
-                    >
-                      球衣号码（00-99，新增留空则自动分配）
-                    </label>
-                    <input
-                      id="admin-form-jersey"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={2}
-                      required={formMode === 'edit'}
-                      value={jerseyNumber}
-                      onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
-                      placeholder="如：08、23、99"
-                      className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
-                    />
-                  </div>
+                  {role !== 'spectator' && (
+                    <div>
+                      <label
+                        htmlFor="admin-form-jersey"
+                        className="block text-xs font-semibold text-[#4B5563] mb-1.5"
+                      >
+                        球衣号码（00-99，留空则自动分配最小空闲号）
+                      </label>
+                      <input
+                        id="admin-form-jersey"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={2}
+                        required={formMode === 'edit' && editingUser?.role !== 'spectator'}
+                        value={jerseyNumber === '--' ? '' : jerseyNumber}
+                        onChange={(e) => setJerseyNumber(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                        placeholder="如：08、23、99"
+                        className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                      />
+                    </div>
+                  )}
 
                   <div>
                     <span className="block text-xs font-semibold text-[#4B5563] mb-2">
@@ -730,19 +795,52 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 </div>
               )}
 
+              {/* Personal Top AI Entry Toggle (super_admin only, edit mode, non-hidden users) */}
+              {isSuperAdmin && formMode === 'edit' && editingUser && !editingUser.hiddenFromRoster && (
+                <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2]/60 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#991B1B]">
+                        <Sparkles className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
+                        <span>个人顶部 AI 入口</span>
+                      </span>
+                      <p className="text-[11px] text-[#7F1D1D]/80 mt-1 leading-relaxed">
+                        控制该成员是否在顶部栏展示 AI 入口并允许使用 AI 球探对话。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={aiEntryEnabled}
+                      aria-label="切换个人顶部 AI 入口"
+                      onClick={() => setAiEntryEnabled((v) => !v)}
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                        aiEntryEnabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          aiEntryEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Role selector (super_admin only, non-super_admin targets) */}
               {canChangeRoleInForm && (
                 <div>
                   <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
                     账号权限角色
                   </span>
-                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="账号权限角色">
+                  <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="账号权限角色">
                     <button
                       type="button"
                       role="radio"
                       aria-checked={role === 'player'}
                       onClick={() => setRole('player')}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         role === 'player'
                           ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                           : 'border-[#DCE0E6] bg-white text-[#4B5563]'
@@ -753,9 +851,22 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     <button
                       type="button"
                       role="radio"
+                      aria-checked={role === 'spectator'}
+                      onClick={() => setRole('spectator')}
+                      className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                        role === 'spectator'
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#4B5563]'
+                      }`}
+                    >
+                      游客
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
                       aria-checked={role === 'admin'}
                       onClick={() => setRole('admin')}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         role === 'admin'
                           ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                           : 'border-[#DCE0E6] bg-white text-[#4B5563]'
@@ -765,7 +876,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-[#6B7280] mt-1">
-                    球手管理员保留球手身份参与打分和约球，并可管理普通球手账号。
+                    游客不上球员榜且不可进篮球房；球手管理员可管理普通球手与游客账号。
                   </p>
                 </div>
               )}

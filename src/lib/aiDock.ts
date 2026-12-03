@@ -1,11 +1,14 @@
 export type AiDockSide = 'right' | 'left';
 
+export const AI_PREFS_VERSION = 2;
+
 export interface AiUserPreferences {
   visible: boolean;
   dockSide: AiDockSide;
   collapsed: boolean;
   verticalRatio: number; // 0.14 - 0.86 of shell height
   enableThinking: boolean;
+  prefsVersion?: number;
 }
 
 export interface AiLocalChatMessage {
@@ -21,11 +24,12 @@ export interface AiLocalChatMessage {
 }
 
 export const DEFAULT_AI_PREFERENCES: AiUserPreferences = {
-  visible: true,
+  visible: false,
   dockSide: 'right',
   collapsed: false,
   verticalRatio: 0.78,
   enableThinking: true,
+  prefsVersion: AI_PREFS_VERSION,
 };
 
 export const AI_DRAG_THRESHOLD_PX = 6;
@@ -213,8 +217,13 @@ export function loadAiPreferences(userId: string): AiUserPreferences {
     const raw = window.localStorage.getItem(prefStorageKey(userId));
     if (!raw) return { ...DEFAULT_AI_PREFERENCES };
     const parsed = JSON.parse(raw) as Partial<AiUserPreferences>;
-    return {
-      visible: typeof parsed.visible === 'boolean' ? parsed.visible : DEFAULT_AI_PREFERENCES.visible,
+    const needsVersionMigration = parsed.prefsVersion !== AI_PREFS_VERSION;
+    const loaded: AiUserPreferences = {
+      visible: needsVersionMigration
+        ? false
+        : typeof parsed.visible === 'boolean'
+          ? parsed.visible
+          : DEFAULT_AI_PREFERENCES.visible,
       dockSide: parsed.dockSide === 'left' ? 'left' : 'right',
       collapsed:
         typeof parsed.collapsed === 'boolean' ? parsed.collapsed : DEFAULT_AI_PREFERENCES.collapsed,
@@ -227,7 +236,12 @@ export function loadAiPreferences(userId: string): AiUserPreferences {
         typeof parsed.enableThinking === 'boolean'
           ? parsed.enableThinking
           : DEFAULT_AI_PREFERENCES.enableThinking,
+      prefsVersion: AI_PREFS_VERSION,
     };
+    if (needsVersionMigration) {
+      saveAiPreferences(userId, loaded);
+    }
+    return loaded;
   } catch {
     return { ...DEFAULT_AI_PREFERENCES };
   }
@@ -241,6 +255,7 @@ export function saveAiPreferences(userId: string, prefs: AiUserPreferences): voi
       JSON.stringify({
         ...prefs,
         verticalRatio: clampVerticalRatio(prefs.verticalRatio),
+        prefsVersion: AI_PREFS_VERSION,
       }),
     );
   } catch {

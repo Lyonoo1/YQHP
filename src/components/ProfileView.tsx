@@ -10,7 +10,8 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { isDiningRoom, sortLeaderboard, starsToHupuScore } from '../shared/scoring';
+import { api } from '../lib/api';
+import { isDiningRoom, isRosterUser, sortLeaderboard, starsToHupuScore } from '../shared/scoring';
 import type {
   AiPublicStatus,
   BootstrapResponse,
@@ -20,7 +21,7 @@ import type {
 } from '../shared/types';
 import { AdminAiDashboard } from './AdminAiDashboard';
 import { AdminUsersPanel } from './AdminUsersPanel';
-import { BasketballAiMark } from './AiFloatingBall';
+import { BottomSheetModal } from './BottomSheetModal';
 import { EditProfileModal } from './EditProfileModal';
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 
@@ -29,7 +30,6 @@ interface ProfileViewProps {
   players: PlayerSummary[];
   rooms: MatchRoom[];
   aiStatus: AiPublicStatus;
-  aiFloatingVisible: boolean;
   countdownText: string;
   unreadNotificationCount: number;
   latestNotificationText?: string;
@@ -39,8 +39,6 @@ interface ProfileViewProps {
   onSelectPlayer: (playerId: string) => void;
   onSelectRoom: (roomId: string) => void;
   onViewActivity: (playerId: string) => void;
-  onToggleAiFloatingVisible: (next: boolean) => void;
-  onOpenAiChat: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
 }
@@ -50,7 +48,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   players,
   rooms,
   aiStatus,
-  aiFloatingVisible,
   countdownText,
   unreadNotificationCount,
   latestNotificationText,
@@ -60,33 +57,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSelectPlayer,
   onSelectRoom,
   onViewActivity,
-  onToggleAiFloatingVisible,
-  onOpenAiChat,
   onDataUpdate,
   onToast,
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
   const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
+  const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
+  const [switchingToPlayer, setSwitchingToPlayer] = useState(false);
 
   const isHiddenSuperAdmin = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.hiddenFromRoster),
   );
+  const isSpectator = Boolean(currentUser && currentUser.role === 'spectator');
   const isPlayerAdmin = Boolean(
     currentUser && currentUser.role === 'admin' && !currentUser.hiddenFromRoster,
   );
 
-  const safePlayers = Array.isArray(players) ? players : [];
+  const safePlayers = Array.isArray(players) ? players.filter(isRosterUser) : [];
   const safeRooms = Array.isArray(rooms) ? rooms : [];
 
   const myProfile =
-    currentUser && !isHiddenSuperAdmin
+    currentUser && !isHiddenSuperAdmin && !isSpectator
       ? safePlayers.find((p) => p.id === currentUser.id) ?? null
       : null;
 
   const heatOrder = sortLeaderboard(safePlayers, 'heat');
   const myRank =
-    currentUser && !isHiddenSuperAdmin
+    currentUser && !isHiddenSuperAdmin && !isSpectator
       ? heatOrder.findIndex((p) => p.id === currentUser.id) + 1
       : null;
 
@@ -101,6 +99,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             (r.diningMembers ?? []).some((m) => m.userId === currentUser.id),
         )
       : [];
+
+  const handleConfirmSwitchToPlayer = async () => {
+    if (switchingToPlayer) return;
+    setSwitchingToPlayer(true);
+    try {
+      const next = await api.switchToPlayer();
+      onDataUpdate(next);
+      setSwitchConfirmOpen(false);
+      onToast('已加入球员榜，并自动分配球衣号码');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '转换失败，请稍后重试');
+    } finally {
+      setSwitchingToPlayer(false);
+    }
+  };
 
   return (
     <div className="px-3 pt-3 pb-6 space-y-3">
@@ -266,8 +279,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         管理员
                       </span>
                     )}
+                    {isSpectator && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#EEF2FF] border border-[#C7D2FE] text-[#3730A3] text-[10px] font-semibold leading-none shrink-0">
+                        游客
+                      </span>
+                    )}
                     <span className="text-xs text-[#6B7280] tabular-nums truncate">
-                      账号 {currentUser.account} · #{currentUser.jerseyNumber}
+                      {isSpectator
+                        ? `账号 ${currentUser.account} · 仅打分评论与饭局`
+                        : `账号 ${currentUser.account} · #${currentUser.jerseyNumber}`}
                     </span>
                   </div>
                 </div>
@@ -316,6 +336,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </p>
                   <p className="text-[11px] text-[#6B7280] mt-1">本周热度值</p>
                 </div>
+              </div>
+            )}
+
+            {isSpectator && (
+              <div className="mt-4 pt-3.5 border-t border-[#F0F2F5] flex items-center justify-between gap-3">
+                <p className="text-xs text-[#6B7280] leading-relaxed">
+                  想上场打球并进入园区球员榜？
+                </p>
+                <button
+                  type="button"
+                  data-testid="switch-to-player-btn"
+                  onClick={() => setSwitchConfirmOpen(true)}
+                  className="h-9 px-3.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  加入球员榜
+                </button>
               </div>
             )}
           </section>
@@ -367,49 +403,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
               <ChevronRight className="w-5 h-5 text-[#9CA3AF] shrink-0" aria-hidden="true" />
             </button>
-          )}
-
-          {/* AI Floating Bubble Preference Card (Hidden when global switch is off or user is paused by Super Admin) */}
-          {aiStatus.bubbleEnabled && !aiStatus.userDisabled && (
-            <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-full overflow-hidden shadow-[0_3px_10px_rgba(198,1,0,0.24)] ring-1 ring-[#E6E8EC] shrink-0">
-                  <BasketballAiMark />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#141518]">AI 球探悬浮球</p>
-                  <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-                    在页面边缘显示可左右滑动收起的 AI 对话气泡
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onOpenAiChat}
-                  className="h-8 px-2.5 rounded-lg border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#141518] whitespace-nowrap"
-                >
-                  对话
-                </button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={aiFloatingVisible}
-                  aria-label="显示 AI 悬浮球"
-                  onClick={() => onToggleAiFloatingVisible(!aiFloatingVisible)}
-                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
-                    aiFloatingVisible ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                      aiFloatingVisible ? 'translate-x-[22px]' : 'translate-x-[2px]'
-                    }`}
-                  />
-                </button>
-              </div>
-            </section>
           )}
 
           {/* My Today's Ratings */}
@@ -535,6 +528,43 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           }}
           onClose={() => setAdminSheetOpen(false)}
         />
+      )}
+
+      {switchConfirmOpen && isSpectator && (
+        <BottomSheetModal
+          ariaLabel="确认加入球员榜"
+          dismissDisabled={switchingToPlayer}
+          onClose={() => {
+            if (!switchingToPlayer) setSwitchConfirmOpen(false);
+          }}
+          panelClassName="w-full max-w-[420px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl space-y-4"
+        >
+          <div>
+            <h3 className="text-base font-bold text-[#141518]">确认转为园区球员？</h3>
+            <p className="text-xs text-[#6B7280] mt-1.5 leading-relaxed">
+              加入后系统将为你自动分配一个空闲球衣号码，你的卡片会出现在球员评分列表与每周热度榜中，并可自由报名篮球约球房。
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={switchingToPlayer}
+              onClick={() => setSwitchConfirmOpen(false)}
+              className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white text-sm font-semibold text-[#4B5563]"
+            >
+              先看看
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-switch-to-player-btn"
+              disabled={switchingToPlayer}
+              onClick={handleConfirmSwitchToPlayer}
+              className="min-h-[44px] rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60"
+            >
+              {switchingToPlayer ? '加入中...' : '确认加入'}
+            </button>
+          </div>
+        </BottomSheetModal>
       )}
     </div>
   );

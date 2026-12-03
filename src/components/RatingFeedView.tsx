@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { starsToHupuScore } from '../shared/scoring';
+import { isRosterUser, starsToHupuScore } from '../shared/scoring';
 import type { PlayerSummary } from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { StarDisplay } from './StarRating';
@@ -9,6 +9,7 @@ const COURT_BANNER_URL = `${import.meta.env.BASE_URL}src/assets/images/nba_final
 
 interface RatingFeedViewProps {
   players: PlayerSummary[];
+  currentUserId?: string | null;
   currentDate: string;
   countdownText: string;
   query: string;
@@ -19,6 +20,7 @@ interface RatingFeedViewProps {
 
 export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   players,
+  currentUserId,
   currentDate,
   countdownText,
   query,
@@ -28,13 +30,15 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
 }) => {
   const [bannerFailed, setBannerFailed] = useState(false);
 
+  const rosterPlayers = useMemo(() => players.filter(isRosterUser), [players]);
+
   const totalRatingsToday = useMemo(
-    () => players.reduce((acc, p) => acc + p.ratingCount, 0),
-    [players],
+    () => rosterPlayers.reduce((acc, p) => acc + p.ratingCount, 0),
+    [rosterPlayers],
   );
   const totalCommentsToday = useMemo(
-    () => players.reduce((acc, p) => acc + p.commentCount, 0),
-    [players],
+    () => rosterPlayers.reduce((acc, p) => acc + p.commentCount, 0),
+    [rosterPlayers],
   );
 
   const trimmedQuery = query.trim();
@@ -42,20 +46,20 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   const filteredPlayers = useMemo(() => {
     const q = trimmedQuery.toLowerCase();
     const list = q
-      ? players.filter(
+      ? rosterPlayers.filter(
           (p) =>
             p.nickname.toLowerCase().includes(q) ||
             p.account.toLowerCase().includes(q) ||
             p.jerseyNumber.includes(q),
         )
-      : players;
+      : rosterPlayers;
 
     // Sort rated / hotter players near top while preserving roster feel
     return [...list].sort((a, b) => {
       if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
       return a.account.localeCompare(b.account);
     });
-  }, [players, trimmedQuery]);
+  }, [rosterPlayers, trimmedQuery]);
 
   return (
     <div className="pb-4">
@@ -86,7 +90,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 今日球手赛后打分
               </h1>
               <p className="text-[11px] text-white/85 tabular-nums whitespace-nowrap shrink-0">
-                {players.length}人 · {totalRatingsToday}评 · {totalCommentsToday}互动
+                {rosterPlayers.length}人 · {totalRatingsToday}评 · {totalCommentsToday}互动
               </p>
             </div>
           </div>
@@ -179,9 +183,11 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         <StarDisplay score={player.averageScore} size="xs" />
                       </div>
                       <p className="text-[11px] mt-0.5 font-medium text-[#C60100]">
-                        {player.myStars !== null
-                          ? `今日我打${starsToHupuScore(player.myStars)}分`
-                          : '今日去打分'}
+                        {currentUserId && player.id === currentUserId
+                          ? '我的主页'
+                          : player.myStars !== null
+                            ? `今日我打${starsToHupuScore(player.myStars)}分`
+                            : '今日去打分'}
                       </p>
                     </div>
                     <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />

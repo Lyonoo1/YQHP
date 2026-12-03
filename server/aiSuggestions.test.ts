@@ -38,6 +38,7 @@ const playerB: PublicPlayer = {
 
 const sampleBootstrap: BootstrapResponse = {
   currentDate: '2026-12-02',
+  resetAt: '2026-12-07T00:00:00+08:00',
   msUntilReset: 3600_000,
   onlineCount: 6,
   currentUser: playerA,

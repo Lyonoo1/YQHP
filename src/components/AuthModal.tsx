@@ -29,6 +29,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
+  const [registerAs, setRegisterAs] = useState<'player' | 'spectator'>('player');
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -42,6 +43,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setPassword('');
       setConfirmPassword('');
       setShowRegisterPassword(false);
+      setRegisterAs('player');
       setError(null);
     }
   }, [open, initialMode, defaultAccount]);
@@ -85,9 +87,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await api.register(nickname, account, password);
+      const res = await api.register(nickname, account, password, registerAs);
       setAuthToken(res.token);
-      onSuccess(res.user, `注册成功，${res.user.nickname} 已加入球员大名单`);
+      onSuccess(
+        res.user,
+        registerAs === 'spectator'
+          ? `注册成功，${res.user.nickname} 已作为游客加入`
+          : `注册成功，${res.user.nickname} 已加入球员大名单`,
+      );
       setNickname('');
       setAccount('');
       setPassword('');
@@ -111,7 +118,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
         >
           <h2 className="text-lg font-bold text-[#141518]">
-            {mode === 'login' ? '球手登录' : '新球手注册'}
+            {mode === 'login' ? '球手登录' : '新用户注册'}
           </h2>
         </div>
 
@@ -136,7 +143,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 : 'text-[#6B7280]'
             }`}
           >
-            注册成球员
+            注册账号
           </button>
         </div>
 
@@ -219,15 +226,57 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         ) : (
           <form onSubmit={handleRegister} className="space-y-3.5 overflow-y-auto pr-0.5">
             <div>
+              <span className="block text-xs font-medium text-[#4B5563] mb-1.5">
+                注册身份
+              </span>
+              <div
+                className="grid grid-cols-2 gap-2"
+                role="radiogroup"
+                aria-label="选择注册身份"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={registerAs === 'player'}
+                  data-testid="register-role-player"
+                  onClick={() => setRegisterAs('player')}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                    registerAs === 'player'
+                      ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                      : 'border-[#DCE0E6] bg-[#FAFBFD] text-[#4B5563]'
+                  }`}
+                >
+                  <p className="text-xs font-bold leading-tight">球员</p>
+                  <p className="text-[10px] opacity-80 mt-0.5">上榜被打分 · 可约球</p>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={registerAs === 'spectator'}
+                  data-testid="register-role-spectator"
+                  onClick={() => setRegisterAs('spectator')}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                    registerAs === 'spectator'
+                      ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                      : 'border-[#DCE0E6] bg-[#FAFBFD] text-[#4B5563]'
+                  }`}
+                >
+                  <p className="text-xs font-bold leading-tight">游客</p>
+                  <p className="text-[10px] opacity-80 mt-0.5">只打分吃瓜 · 可进饭局</p>
+                </button>
+              </div>
+            </div>
+
+            <div>
               <label htmlFor="auth-nickname" className="block text-xs font-medium text-[#4B5563] mb-1.5">
-                球场昵称（不可重复）
+                {registerAs === 'spectator' ? '昵称（不可重复）' : '球场昵称（不可重复）'}
               </label>
               <input
                 id="auth-nickname"
                 type="text"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
-                placeholder="例如：园区库里"
+                placeholder={registerAs === 'spectator' ? '例如：场边吃瓜群众' : '例如：园区库里'}
                 maxLength={16}
                 required
                 className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
@@ -304,11 +353,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               disabled={submitting}
               className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.99] text-white font-semibold text-sm transition-all disabled:opacity-60"
             >
-              {submitting ? '提交中...' : '注册并加入园区球员'}
+              {submitting
+                ? '提交中...'
+                : registerAs === 'spectator'
+                  ? '注册游客账号'
+                  : '注册并加入园区球员'}
             </button>
 
             <p className="text-[11px] text-[#6B7280] pt-1 leading-relaxed text-center">
-              注册成功后将自动录入球员评分名单，以后请使用本人账号密码登录
+              {registerAs === 'spectator'
+                ? '游客不上球员榜、不参与约球占位，后续可随时在「我的」一键加入球员榜'
+                : '注册成功后将自动录入球员评分名单，以后请使用本人账号密码登录'}
             </p>
           </form>
         )}

@@ -24,9 +24,11 @@ test('Notifications fire on rating, comment, and reply without notifying self', 
     assert.equal(u1.ok && u2.ok && u3.ok, true);
     if (!u1.ok || !u2.ok || !u3.ok) return;
 
-    // Self rating & self comment should not create notifications for self
+    // Self rating is disallowed; self comment is allowed and should not create notifications for self
     const selfRate = store.ratePlayer(u1.user, u1.user.id, 5, '自己夸自己');
-    assert.equal(selfRate.ok, true);
+    assert.equal(selfRate.ok, false);
+    const selfComment = store.addComment(u1.user, u1.user.id, '今天手感不错继续加油', false);
+    assert.equal(selfComment.ok, true);
     let u1Boot = store.getBootstrap(u1.user);
     assert.equal(u1Boot.unreadNotificationCount, 0);
     assert.equal(u1Boot.notifications?.length ?? 0, 0);
