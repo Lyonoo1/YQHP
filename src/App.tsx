@@ -33,6 +33,7 @@ import { ProfileView } from './components/ProfileView';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
+import parkBasketballEmblem from './assets/images/park_basketball_emblem_1796272346304.jpg';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
@@ -49,7 +50,7 @@ const DEFAULT_AI_STATUS: AiPublicStatus = {
   model: 'qwen3.7-flash',
 };
 
-const EMBLEM_URL = `${import.meta.env.BASE_URL}src/assets/images/hupu_basketball_emblem_1795745583644.jpg`;
+const EMBLEM_URL = parkBasketballEmblem;
 
 function formatCountdown(ms: number): string {
   const clamped = Math.max(0, Math.floor(ms / 1000));

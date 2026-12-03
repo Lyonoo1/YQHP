@@ -119,10 +119,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className="px-3 pt-3 pb-6 space-y-3">
       {!currentUser ? (
         <section className="bg-white rounded-2xl border border-[#E6E8EC] p-5 text-center">
-          <div className="w-14 h-14 rounded-2xl bg-[#141518] text-white font-score text-2xl font-extrabold flex items-center justify-center mx-auto">
-            YY
-          </div>
-          <h1 className="text-lg font-bold text-[#141518] mt-3">登录园区虎扑</h1>
+          <h1 className="text-lg font-bold text-[#141518]">登录园区虎扑</h1>
           <p className="text-xs text-[#6B7280] mt-1.5 leading-relaxed">
             未登录仅可浏览评分、热评与约球房；登录后可参与球员打分、点赞、互相回复及自定义约球报名。
           </p>
