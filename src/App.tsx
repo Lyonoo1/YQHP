@@ -33,7 +33,7 @@ import { ProfileView } from './components/ProfileView';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
-import parkBasketballEmblem from './assets/images/park_basketball_emblem_1796272346304.jpg';
+import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
@@ -50,7 +50,7 @@ const DEFAULT_AI_STATUS: AiPublicStatus = {
   model: 'qwen3.7-flash',
 };
 
-const EMBLEM_URL = parkBasketballEmblem;
+const EMBLEM_URL = ybaLeagueEmblem;
 
 function formatCountdown(ms: number): string {
   const clamped = Math.max(0, Math.floor(ms / 1000));
@@ -411,16 +411,22 @@ export default function App() {
             className="flex items-center gap-2 min-h-[44px] whitespace-nowrap shrink-0"
           >
             {!emblemFailed ? (
-              <img
-                src={EMBLEM_URL}
-                alt=""
-                referrerPolicy="no-referrer"
-                onError={() => setEmblemFailed(true)}
-                className="w-7 h-7 rounded-lg object-cover border border-white/25"
-              />
+              <span className="w-[24px] h-[36px] rounded-[6px] bg-white p-[1.5px] inline-flex shrink-0 shadow-xs">
+                <span className="w-full h-full rounded-[4.5px] overflow-hidden block">
+                  <img
+                    src={EMBLEM_URL}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setEmblemFailed(true)}
+                    className="w-full h-full object-cover block"
+                  />
+                </span>
+              </span>
             ) : (
-              <span className="w-7 h-7 rounded-lg bg-[#141518] font-score text-sm font-extrabold flex items-center justify-center">
-                HP
+              <span className="w-[24px] h-[36px] rounded-[6px] bg-white p-[1.5px] inline-flex shrink-0">
+                <span className="w-full h-full rounded-[4.5px] bg-[#1C3F7F] font-score text-[10px] font-extrabold flex items-center justify-center">
+                  YBA
+                </span>
               </span>
             )}
             {(activeTab === 'rooms' || activeTab === 'profile') && (
