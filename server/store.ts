@@ -3148,13 +3148,6 @@ export class ParkHupuStore {
           status: 400,
         };
       }
-      if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
-        return {
-          ok: false,
-          error: isDining ? '最多仅支持预约未来 7 天内的约饭局' : '最多仅支持预约未来 7 天内的约球房间',
-          status: 400,
-        };
-      }
       scheduledIso = new Date(parsedMs).toISOString();
     }
 
@@ -3580,9 +3573,6 @@ export class ParkHupuStore {
         if (parsedMs < Date.now() - 90 * 60_000) {
           return { ok: false, error: '开饭时间不能早于当前太多，请重新选择', status: 400 };
         }
-        if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
-          return { ok: false, error: '最多仅支持预约未来 7 天内的约饭局', status: 400 };
-        }
         nextScheduledAt = new Date(parsedMs).toISOString();
         if (parsedMs <= Date.now()) {
           nextStatus = 'playing';
@@ -3678,9 +3668,6 @@ export class ParkHupuStore {
       }
       if (parsedMs < Date.now() - 90 * 60_000) {
         return { ok: false, error: '开打时间不能早于当前太多，请重新选择', status: 400 };
-      }
-      if (parsedMs > Date.now() + 7 * 24 * 60 * 60_000) {
-        return { ok: false, error: '最多仅支持预约未来 7 天内的约球房间', status: 400 };
       }
       nextScheduledAt = new Date(parsedMs).toISOString();
       if (parsedMs <= Date.now()) {
