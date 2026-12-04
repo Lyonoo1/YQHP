@@ -3,6 +3,7 @@ import { Download, Share2, Shuffle } from 'lucide-react';
 import { uploadTempPoster } from '../lib/api';
 import { renderHupuPosterDataUrl } from '../lib/hupuPosterRenderer';
 import {
+  buildPosterShareText,
   canNativeShareFile,
   detectPosterEnvironment,
   downloadPosterImage,
@@ -16,6 +17,7 @@ import { pickRandomPosterTheme, type PosterBackdropTheme } from '../shared/poste
 import { selectBrightComments } from '../shared/scoring';
 import type { CommentRecord, PlayerSummary } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { PosterShareSheet } from './PosterShareSheet';
 
 interface PlayerPosterModalProps {
   open: boolean;
@@ -39,6 +41,7 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
   const [posterAsset, setPosterAsset] = useState<PreparedPosterAsset | null>(null);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [highlightPoster, setHighlightPoster] = useState(false);
   const highlightTimerRef = useRef<number | null>(null);
   const lastThemeIdRef = useRef<string | undefined>(undefined);
@@ -63,6 +66,12 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setShareSheetOpen(false);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -138,11 +147,14 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
     }
 
     // Call sharePosterImage synchronously inside the click handler (before state updates)
-    // so iOS Safari / standalone PWA preserves transient user activation for navigator.share({ files }).
+    // so iOS Safari / Android Chrome / macOS Safari preserve transient user activation for navigator.share({ files }).
     const sharePromise = sharePosterImage(posterAsset, env, { uploadPoster: uploadTempPoster });
     setSaving(true);
     void sharePromise
       .then((result) => {
+        if (result.shouldOpenShareSheet) {
+          setShareSheetOpen(true);
+        }
         if (result.shouldHighlightPoster) {
           triggerPosterHighlight();
         }
@@ -156,83 +168,106 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
   };
 
   const renderActionIcon = (action: PosterActionType) =>
-    action === 'share' ? <Share2 className="w-4 h-4" /> : <Download className="w-4 h-4" />;
+    action === 'share' ? (
+      <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+    ) : (
+      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+    );
 
   const posterUrl = posterAsset?.dataUrl ?? null;
+  const shareText = buildPosterShareText({
+    kind: 'player',
+    playerNickname: player.nickname,
+    jerseyNumber: player.jerseyNumber,
+    averageScore: player.averageScore,
+    shareUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+  });
 
   return (
-    <BottomSheetModal
-      ariaLabel={`${player.nickname} 园区评分海报`}
-      onClose={onClose}
-      zIndexClass="z-[60]"
-      panelClassName="w-full max-w-[440px] max-h-[92dvh] bg-[#F5F5F7] rounded-t-[20px] sm:rounded-[20px] px-3.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl flex flex-col overflow-hidden"
-    >
-      <div
-        data-sheet-drag-zone="true"
-        className="flex items-center justify-between mb-1.5 shrink-0"
+    <>
+      <BottomSheetModal
+        ariaLabel={`${player.nickname} 园区评分海报`}
+        onClose={onClose}
+        zIndexClass="z-[60]"
+        panelClassName="w-full max-w-[440px] max-h-[92dvh] bg-[#F5F5F7] rounded-t-[20px] sm:rounded-[20px] px-3.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl flex flex-col overflow-hidden"
       >
-        <h2 className="text-[15px] font-bold text-[#141518]">球星评分海报</h2>
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            data-testid="poster-shuffle-bg"
-            onClick={handleShuffleTheme}
-            aria-label={`随机切换海报背景，当前：${activeTheme.label}`}
-            className="h-8 px-2.5 rounded-full bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-95 inline-flex items-center gap-1.5 text-xs font-medium transition-all shadow-xs"
-          >
-            <Shuffle className="w-3.5 h-3.5 text-[#86868B]" aria-hidden="true" />
-            <span>换背景</span>
-          </button>
-        </div>
-      </div>
-
-      <div
-        data-sheet-no-drag="true"
-        className="flex-1 overflow-y-auto app-scroll flex items-center justify-center px-2 py-1.5"
-      >
-        {generating && !posterUrl ? (
-          <div
-            style={{ backgroundColor: activeTheme.placeholderBg }}
-            className="w-full aspect-[750/980] max-h-[66dvh] rounded-xl flex flex-col items-center justify-center gap-2 text-xs text-white/80 shadow-xs"
-          >
-            <div className="w-6 h-6 rounded-full border-2 border-white border-t-transparent animate-spin" />
-            <span>正在生成高清海报...</span>
-          </div>
-        ) : posterUrl ? (
-          <img
-            src={posterUrl}
-            alt={`${player.nickname}园区评分海报（${activeTheme.label}）`}
-            className={`w-auto max-w-full max-h-[68dvh] rounded-xl shadow-[0_8px_28px_rgba(15,23,42,0.16)] object-contain poster-longpress transition-shadow duration-300 ${
-              highlightPoster ? 'ring-2 ring-[#C60100]/80 ring-offset-2 ring-offset-[#F5F5F7]' : ''
-            }`}
-          />
-        ) : null}
-      </div>
-
-      <div className="mt-1.5 shrink-0">
-        <div className={uiCopy.secondaryAction ? 'flex items-center gap-2' : ''}>
-          {uiCopy.secondaryAction && uiCopy.secondaryLabel ? (
+        <div
+          data-sheet-drag-zone="true"
+          className="flex items-center justify-between mb-1.5 shrink-0"
+        >
+          <h2 className="text-[15px] font-bold text-[#141518]">球星评分海报</h2>
+          <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => handlePosterAction(uiCopy.secondaryAction!)}
-              disabled={!posterAsset || saving}
-              className="flex-none px-3.5 h-9 rounded-[10px] bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-[0.99] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shadow-xs border border-black/[0.06] disabled:opacity-50 transition-all"
+              data-testid="poster-shuffle-bg"
+              onClick={handleShuffleTheme}
+              aria-label={`随机切换海报背景，当前：${activeTheme.label}`}
+              className="h-8 px-2.5 rounded-full bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-95 inline-flex items-center gap-1.5 text-xs font-medium transition-all shadow-xs"
             >
-              {renderActionIcon(uiCopy.secondaryAction)}
-              {uiCopy.secondaryLabel}
+              <Shuffle className="w-3.5 h-3.5 text-[#86868B]" aria-hidden="true" />
+              <span>换背景</span>
             </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => handlePosterAction(uiCopy.primaryAction)}
-            disabled={!posterAsset || saving}
-            className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-9 rounded-[10px] bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
-          >
-            <Download className="w-3.5 h-3.5" />
-            {saving ? '正在处理...' : uiCopy.primaryLabel}
-          </button>
+          </div>
         </div>
-      </div>
-    </BottomSheetModal>
+
+        <div
+          data-sheet-no-drag="true"
+          className="flex-1 overflow-y-auto app-scroll flex items-center justify-center px-2 py-1.5"
+        >
+          {generating && !posterUrl ? (
+            <div
+              style={{ backgroundColor: activeTheme.placeholderBg }}
+              className="w-full aspect-[750/980] max-h-[66dvh] rounded-xl flex flex-col items-center justify-center gap-2 text-xs text-white/80 shadow-xs"
+            >
+              <div className="w-6 h-6 rounded-full border-2 border-white border-t-transparent animate-spin" />
+              <span>正在生成高清海报...</span>
+            </div>
+          ) : posterUrl ? (
+            <img
+              src={posterUrl}
+              alt={`${player.nickname}园区评分海报（${activeTheme.label}）`}
+              className={`w-auto max-w-full max-h-[68dvh] rounded-xl shadow-[0_8px_28px_rgba(15,23,42,0.16)] object-contain poster-longpress transition-shadow duration-300 ${
+                highlightPoster ? 'ring-2 ring-[#C60100]/80 ring-offset-2 ring-offset-[#F5F5F7]' : ''
+              }`}
+            />
+          ) : null}
+        </div>
+
+        <div className="mt-1.5 shrink-0">
+          <div className={uiCopy.secondaryAction ? 'flex items-center gap-2' : ''}>
+            {uiCopy.secondaryAction && uiCopy.secondaryLabel ? (
+              <button
+                type="button"
+                onClick={() => handlePosterAction(uiCopy.secondaryAction!)}
+                disabled={!posterAsset || saving}
+                className="flex-none px-3.5 h-9 rounded-[10px] bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-[0.99] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shadow-xs border border-black/[0.06] disabled:opacity-50 transition-all"
+              >
+                {renderActionIcon(uiCopy.secondaryAction)}
+                {uiCopy.secondaryLabel}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-testid="poster-share-save-btn"
+              onClick={() => handlePosterAction(uiCopy.primaryAction)}
+              disabled={!posterAsset || saving}
+              className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-9 rounded-[10px] bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
+            >
+              {renderActionIcon(uiCopy.primaryAction)}
+              {saving ? '正在调起分享...' : uiCopy.primaryLabel}
+            </button>
+          </div>
+        </div>
+      </BottomSheetModal>
+
+      <PosterShareSheet
+        open={shareSheetOpen}
+        asset={posterAsset}
+        env={env}
+        shareText={shareText}
+        onClose={() => setShareSheetOpen(false)}
+        onToast={onToast}
+      />
+    </>
   );
 };
