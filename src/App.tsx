@@ -743,6 +743,8 @@ export default function App() {
                 <RatingFeedView
                   players={data.players}
                   commentsByPlayer={data.commentsByPlayer}
+                  rooms={data.rooms}
+                  roomHistory={data.roomHistory ?? []}
                   currentUserId={currentUserId}
                   currentDate={data.currentDate}
                   countdownText={countdownText}

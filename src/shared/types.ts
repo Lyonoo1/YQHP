@@ -164,6 +164,7 @@ export interface StarBreakdown {
 export interface PlayerSummary extends PublicPlayer {
   averageScore: number | null; // 0.0 - 10.0, null if unrated this week
   ratingCount: number;
+  todayRatingCount?: number; // Ratings received today (Asia/Shanghai)
   commentCount: number;
   totalLikes: number;
   heatScore: number;

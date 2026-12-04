@@ -138,11 +138,17 @@ export function preparePosterAsset(
   return { dataUrl, fileName, blob, file };
 }
 
+export function hasNativeShareApi(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function'
+  );
+}
+
 export function canNativeShareFile(file: File | null): boolean {
-  if (!file || typeof navigator === 'undefined') return false;
-  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
-    return false;
-  }
+  if (!hasNativeShareApi()) return false;
+  if (!file) return true;
   try {
     return navigator.canShare({ files: [file] });
   } catch {

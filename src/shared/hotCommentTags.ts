@@ -1,10 +1,24 @@
-import type { CommentRecord, PlayerSummary } from './types';
+import {
+  getRoomAllStarterMembers,
+  getRoomDisplayState,
+  getShanghaiDateKey,
+  getShanghaiWeekKeyFromDateKey,
+  isDiningRoom,
+} from './scoring';
+import type { CommentRecord, MatchRoom, PlayerSummary } from './types';
 
 export type TagMood = 'praise' | 'roast' | 'neutral';
 
 export interface PlayerStyleTitle {
   label: string;
   tone: 'elite' | 'roast' | 'hype';
+}
+
+export type PlayerCardMetaTone = 'live' | 'upcoming' | 'recent' | 'default';
+
+export interface PlayerCardMetaItem {
+  text: string;
+  tone?: PlayerCardMetaTone;
 }
 
 // ============================================================================
@@ -576,14 +590,126 @@ export function derivePlayerStyleTitle(
   return null;
 }
 
+const RECENT_ENDED_WINDOW_MS = 4 * 60 * 60 * 1000;
+const FALLBACK_MATCH_DURATION_MS = 2 * 60 * 60 * 1000;
+
 /**
- * 为评分列表卡片生成副标题元信息项：
- * 优先提炼星级分布口碑信号（口碑两极 / XX%五星 / XX%一星），搭配热评数与亮了数；
- * 无信号且无评论时优雅回退为「本周待评」或「暂无热评」。
+ * 一次性聚合所有球手的本周篮球局实时状态（仅统计篮球局，排除约饭房）：
+ * 优先级：热战中 > 今日有局 > 刚打完(4小时内) > 本周X场
+ */
+export function derivePlayerRoomStatusMap(
+  rooms: MatchRoom[] = [],
+  roomHistory: MatchRoom[] = [],
+  currentDate: string = getShanghaiDateKey(),
+  nowMs: number = Date.now(),
+): Record<string, PlayerCardMetaItem> {
+  const uniqueRooms = new Map<string, MatchRoom>();
+  for (const room of rooms) uniqueRooms.set(room.id, room);
+  for (const room of roomHistory) {
+    if (!uniqueRooms.has(room.id)) uniqueRooms.set(room.id, room);
+  }
+
+  const currentWeekKey = getShanghaiWeekKeyFromDateKey(currentDate);
+  const statsByPlayer = new Map<
+    string,
+    {
+      isPlaying: boolean;
+      hasTodayUpcoming: boolean;
+      hasJustEnded: boolean;
+      weeklyEndedCount: number;
+    }
+  >();
+
+  const ensureStat = (userId: string) => {
+    let entry = statsByPlayer.get(userId);
+    if (!entry) {
+      entry = {
+        isPlaying: false,
+        hasTodayUpcoming: false,
+        hasJustEnded: false,
+        weeklyEndedCount: 0,
+      };
+      statsByPlayer.set(userId, entry);
+    }
+    return entry;
+  };
+
+  const nowDate = new Date(nowMs);
+  for (const room of uniqueRooms.values()) {
+    if (isDiningRoom(room)) continue;
+
+    const memberIds = new Set<string>();
+    for (const m of getRoomAllStarterMembers(room)) memberIds.add(m.userId);
+    for (const m of room.bench) memberIds.add(m.userId);
+    if (memberIds.size === 0) continue;
+
+    const displayState = getRoomDisplayState(room, nowDate);
+    if (displayState === 'playing') {
+      for (const id of memberIds) ensureStat(id).isPlaying = true;
+      continue;
+    }
+
+    if (displayState === 'waiting' || displayState === 'full') {
+      const refIso = room.scheduledAt || room.createdAt;
+      const refDate = new Date(refIso);
+      if (Number.isFinite(refDate.getTime()) && getShanghaiDateKey(refDate) === currentDate) {
+        for (const id of memberIds) ensureStat(id).hasTodayUpcoming = true;
+      }
+      continue;
+    }
+
+    if (displayState === 'ended') {
+      const endMs = (() => {
+        if (room.endedAt) {
+          const parsed = Date.parse(room.endedAt);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        const startIso = room.startedAt || room.scheduledAt || room.createdAt;
+        const parsedStart = Date.parse(startIso);
+        return Number.isFinite(parsedStart)
+          ? parsedStart + FALLBACK_MATCH_DURATION_MS
+          : nowMs;
+      })();
+
+      const isJustEnded =
+        nowMs - endMs >= -5 * 60 * 1000 && nowMs - endMs <= RECENT_ENDED_WINDOW_MS;
+      const endDateKey = getShanghaiDateKey(new Date(endMs));
+      const isThisWeek = getShanghaiWeekKeyFromDateKey(endDateKey) === currentWeekKey;
+
+      for (const id of memberIds) {
+        const stat = ensureStat(id);
+        if (isJustEnded) stat.hasJustEnded = true;
+        if (isThisWeek) stat.weeklyEndedCount += 1;
+      }
+    }
+  }
+
+  const result: Record<string, PlayerCardMetaItem> = {};
+  for (const [userId, stat] of statsByPlayer.entries()) {
+    if (stat.isPlaying) {
+      result[userId] = { text: '热战中', tone: 'live' };
+    } else if (stat.hasTodayUpcoming) {
+      result[userId] = { text: '今日有局', tone: 'upcoming' };
+    } else if (stat.hasJustEnded) {
+      result[userId] = { text: '刚打完', tone: 'recent' };
+    } else if (stat.weeklyEndedCount > 0) {
+      result[userId] = { text: `本周${stat.weeklyEndedCount}场`, tone: 'default' };
+    }
+  }
+  return result;
+}
+
+/**
+ * 为评分列表卡片生成动态副标题候选列表（至少 3 项，热度始终放最后兜底）：
+ * 优先级：球局状态 > 今日+N评 > 口碑信号(口碑两极/XX%五星/XX%一星) > N热评 > N亮 > 热度N
  */
 export function derivePlayerCardMeta(
-  player: Pick<PlayerSummary, 'ratingCount' | 'commentCount' | 'totalLikes' | 'starDistribution'>,
-): string[] {
+  player: Pick<
+    PlayerSummary,
+    'ratingCount' | 'todayRatingCount' | 'commentCount' | 'totalLikes' | 'heatScore' | 'starDistribution'
+  >,
+  roomStatus?: PlayerCardMetaItem | null,
+): PlayerCardMetaItem[] {
   let sentimentTag: string | null = null;
 
   if (player.ratingCount >= 2 && player.starDistribution.length > 0) {
@@ -610,13 +736,26 @@ export function derivePlayerCardMeta(
     }
   }
 
-  const items: string[] = [];
-  if (sentimentTag) items.push(sentimentTag);
-  if (player.commentCount > 0) items.push(`${player.commentCount}热评`);
-  if (player.totalLikes > 0) items.push(`${player.totalLikes}亮`);
-
-  if (items.length === 0) {
-    return [player.ratingCount === 0 ? '本周待评' : '暂无热评'];
+  const items: PlayerCardMetaItem[] = [];
+  if (roomStatus) items.push(roomStatus);
+  if ((player.todayRatingCount ?? 0) > 0) {
+    items.push({ text: `今日+${player.todayRatingCount}评` });
   }
+  if (sentimentTag) items.push({ text: sentimentTag });
+  if (player.commentCount > 0) items.push({ text: `${player.commentCount}热评` });
+  if (player.totalLikes > 0) items.push({ text: `${player.totalLikes}亮` });
+
+  // 保证加上最后的「热度N」后至少有 3 项候选
+  if (items.length < 2 && player.ratingCount === 0) {
+    items.push({ text: '本周待评' });
+  }
+  if (items.length < 2 && player.commentCount === 0) {
+    items.push({ text: '0热评' });
+  }
+  if (items.length < 2 && player.totalLikes === 0) {
+    items.push({ text: '0亮' });
+  }
+
+  items.push({ text: `热度${player.heatScore}` });
   return items;
 }

@@ -132,8 +132,9 @@ html[data-ios-standalone="true"] #ios-top-edge {
 
 .poster-longpress {
   -webkit-touch-callout: default;
-  -webkit-user-select: none;
-  user-select: none;
+  -webkit-user-select: auto;
+  user-select: auto;
+  pointer-events: auto;
 }
 
 @keyframes upcomingBreathRed {

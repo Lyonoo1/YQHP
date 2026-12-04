@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   derivePlayerCardMeta,
+  derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
   getHotCommentTagBank,
   getUnratedCardPrompt,
@@ -115,12 +116,14 @@ test('derivePlayerStyleTitle mirrors Hupu selective badge logic (not every playe
   assert.equal(roast.tone, 'roast');
 });
 
-test('derivePlayerCardMeta surfaces sentiment signals with hot comments and likes', () => {
-  assert.deepEqual(
-    derivePlayerCardMeta({
+test('derivePlayerCardMeta prioritizes room status, today ratings, sentiment, comments, likes, with heat last and >=3 items', () => {
+  const rich = derivePlayerCardMeta(
+    {
       ratingCount: 8,
+      todayRatingCount: 3,
       commentCount: 4,
       totalLikes: 6,
+      heatScore: 268,
       starDistribution: [
         { stars: 5, count: 6, percent: 75 },
         { stars: 4, count: 2, percent: 25 },
@@ -128,65 +131,182 @@ test('derivePlayerCardMeta surfaces sentiment signals with hot comments and like
         { stars: 2, count: 0, percent: 0 },
         { stars: 1, count: 0, percent: 0 },
       ],
-    }),
-    ['75%五星', '4热评', '6亮'],
+    },
+    { text: '热战中', tone: 'live' },
+  );
+  assert.deepEqual(
+    rich.map((i) => i.text),
+    ['热战中', '今日+3评', '75%五星', '4热评', '6亮', '热度268'],
+  );
+  assert.equal(rich[0].tone, 'live');
+
+  const polarized = derivePlayerCardMeta({
+    ratingCount: 6,
+    todayRatingCount: 0,
+    commentCount: 5,
+    totalLikes: 3,
+    heatScore: 180,
+    starDistribution: [
+      { stars: 5, count: 2, percent: 33.3 },
+      { stars: 4, count: 1, percent: 16.7 },
+      { stars: 3, count: 0, percent: 0 },
+      { stars: 2, count: 1, percent: 16.7 },
+      { stars: 1, count: 2, percent: 33.3 },
+    ],
+  });
+  assert.deepEqual(
+    polarized.map((i) => i.text),
+    ['口碑两极', '5热评', '3亮', '热度180'],
   );
 
+  // Sparse player with 1 rating still gets at least 3 items with heat last
+  const sparse = derivePlayerCardMeta({
+    ratingCount: 1,
+    todayRatingCount: 0,
+    commentCount: 0,
+    totalLikes: 0,
+    heatScore: 135,
+    starDistribution: [
+      { stars: 5, count: 1, percent: 100 },
+      { stars: 4, count: 0, percent: 0 },
+      { stars: 3, count: 0, percent: 0 },
+      { stars: 2, count: 0, percent: 0 },
+      { stars: 1, count: 0, percent: 0 },
+    ],
+  });
   assert.deepEqual(
-    derivePlayerCardMeta({
-      ratingCount: 6,
-      commentCount: 5,
-      totalLikes: 3,
-      starDistribution: [
-        { stars: 5, count: 2, percent: 33.3 },
-        { stars: 4, count: 1, percent: 16.7 },
-        { stars: 3, count: 0, percent: 0 },
-        { stars: 2, count: 1, percent: 16.7 },
-        { stars: 1, count: 2, percent: 33.3 },
-      ],
-    }),
-    ['口碑两极', '5热评', '3亮'],
+    sparse.map((i) => i.text),
+    ['0热评', '0亮', '热度135'],
   );
 
+  // Brand new player with 0 data still gets at least 3 items with heat last
+  const fresh = derivePlayerCardMeta({
+    ratingCount: 0,
+    todayRatingCount: 0,
+    commentCount: 0,
+    totalLikes: 0,
+    heatScore: 0,
+    starDistribution: [],
+  });
   assert.deepEqual(
-    derivePlayerCardMeta({
-      ratingCount: 4,
-      commentCount: 2,
-      totalLikes: 0,
-      starDistribution: [
-        { stars: 5, count: 0, percent: 0 },
-        { stars: 4, count: 0, percent: 0 },
-        { stars: 3, count: 1, percent: 25 },
-        { stars: 2, count: 1, percent: 25 },
-        { stars: 1, count: 2, percent: 50 },
-      ],
-    }),
-    ['50%一星', '2热评'],
+    fresh.map((i) => i.text),
+    ['本周待评', '0热评', '热度0'],
+  );
+});
+
+test('derivePlayerRoomStatusMap aggregates basketball rooms only and respects priority', () => {
+  const nowMs = Date.parse('2026-12-04T13:00:00+08:00');
+  const currentDate = '2026-12-04';
+  const makeMember = (userId: string) => ({
+    userId,
+    nickname: userId,
+    jerseyNumber: '01',
+    joinedAt: '2026-12-04T10:00:00+08:00',
+  });
+
+  const statusMap = derivePlayerRoomStatusMap(
+    [
+      {
+        id: 'r-playing',
+        roomKind: 'basketball',
+        title: '午场',
+        courtNote: '1号场',
+        courtType: 'half',
+        mode: 'half_3v3',
+        teamSize: 3,
+        benchLimit: 4,
+        status: 'playing',
+        creatorId: 'p1',
+        creatorNickname: 'p1',
+        redTeam: [makeMember('p1'), null, null],
+        blueTeam: [null, null, null],
+        bench: [],
+        startedAt: '2026-12-04T12:30:00+08:00',
+        createdAt: '2026-12-04T11:00:00+08:00',
+      },
+      {
+        id: 'r-upcoming',
+        roomKind: 'basketball',
+        title: '晚场',
+        courtNote: '2号场',
+        courtType: 'full',
+        mode: 'full_5v5',
+        teamSize: 5,
+        benchLimit: 4,
+        status: 'recruiting',
+        creatorId: 'p2',
+        creatorNickname: 'p2',
+        redTeam: [makeMember('p2'), null, null, null, null],
+        blueTeam: [null, null, null, null, null],
+        bench: [makeMember('p1')],
+        scheduledAt: '2026-12-04T19:30:00+08:00',
+        createdAt: '2026-12-04T10:00:00+08:00',
+      },
+      {
+        id: 'r-dining',
+        roomKind: 'dining',
+        title: '约饭',
+        courtNote: '海底捞',
+        courtType: 'dining',
+        mode: 'dining',
+        teamSize: 0,
+        benchLimit: 0,
+        status: 'recruiting',
+        creatorId: 'p5',
+        creatorNickname: 'p5',
+        redTeam: [],
+        blueTeam: [],
+        bench: [],
+        diningMembers: [makeMember('p5')],
+        scheduledAt: '2026-12-04T20:00:00+08:00',
+        createdAt: '2026-12-04T10:00:00+08:00',
+      },
+    ],
+    [
+      {
+        id: 'r-recent-ended',
+        roomKind: 'basketball',
+        title: '早场',
+        courtNote: '1号场',
+        courtType: 'half',
+        mode: 'half_3v3',
+        teamSize: 3,
+        benchLimit: 4,
+        status: 'ended',
+        creatorId: 'p3',
+        creatorNickname: 'p3',
+        redTeam: [makeMember('p3'), null, null],
+        blueTeam: [null, null, null],
+        bench: [],
+        endedAt: '2026-12-04T11:30:00+08:00',
+        createdAt: '2026-12-04T09:00:00+08:00',
+      },
+      {
+        id: 'r-earlier-week',
+        roomKind: 'basketball',
+        title: '周二场',
+        courtNote: '1号场',
+        courtType: 'half',
+        mode: 'half_3v3',
+        teamSize: 3,
+        benchLimit: 4,
+        status: 'ended',
+        creatorId: 'p4',
+        creatorNickname: 'p4',
+        redTeam: [makeMember('p4'), null, null],
+        blueTeam: [null, null, null],
+        bench: [],
+        endedAt: '2026-12-01T21:00:00+08:00',
+        createdAt: '2026-12-01T18:00:00+08:00',
+      },
+    ],
+    currentDate,
+    nowMs,
   );
 
-  assert.deepEqual(
-    derivePlayerCardMeta({
-      ratingCount: 1,
-      commentCount: 0,
-      totalLikes: 0,
-      starDistribution: [
-        { stars: 5, count: 1, percent: 100 },
-        { stars: 4, count: 0, percent: 0 },
-        { stars: 3, count: 0, percent: 0 },
-        { stars: 2, count: 0, percent: 0 },
-        { stars: 1, count: 0, percent: 0 },
-      ],
-    }),
-    ['暂无热评'],
-  );
-
-  assert.deepEqual(
-    derivePlayerCardMeta({
-      ratingCount: 0,
-      commentCount: 0,
-      totalLikes: 0,
-      starDistribution: [],
-    }),
-    ['本周待评'],
-  );
+  assert.deepEqual(statusMap.p1, { text: '热战中', tone: 'live' });
+  assert.deepEqual(statusMap.p2, { text: '今日有局', tone: 'upcoming' });
+  assert.deepEqual(statusMap.p3, { text: '刚打完', tone: 'recent' });
+  assert.deepEqual(statusMap.p4, { text: '本周1场', tone: 'default' });
+  assert.equal(statusMap.p5, undefined);
 });

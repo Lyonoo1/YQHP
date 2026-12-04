@@ -1,12 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import {
   derivePlayerCardMeta,
+  derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
   getUnratedCardPrompt,
+  type PlayerCardMetaItem,
+  type PlayerCardMetaTone,
 } from '../shared/hotCommentTags';
 import { isRosterUser } from '../shared/scoring';
-import type { CommentRecord, PlayerSummary } from '../shared/types';
+import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
 
@@ -15,6 +18,8 @@ const COURT_BANNER_URL = `${import.meta.env.BASE_URL}src/assets/images/nba_final
 interface RatingFeedViewProps {
   players: PlayerSummary[];
   commentsByPlayer?: Record<string, CommentRecord[]>;
+  rooms?: MatchRoom[];
+  roomHistory?: MatchRoom[];
   currentUserId?: string | null;
   currentDate: string;
   countdownText: string;
@@ -36,9 +41,98 @@ const STYLE_TITLE_TONE_CLASSES: Record<'elite' | 'hype' | 'roast', string> = {
   roast: 'bg-[#F3F4F6] text-[#5B6270]',
 };
 
+const META_TONE_CLASSES: Record<PlayerCardMetaTone, string> = {
+  live: 'text-[#C60100] font-medium',
+  upcoming: 'text-[#D97706] font-medium',
+  recent: 'text-[#0F766E] font-medium',
+  default: 'text-[#86868B]',
+};
+
+/**
+ * 单行动态元信息行：按容器可用宽度完整展示能放下的前 N 项，
+ * 放不下的项整项隐藏，绝不出现半截文字或悬空分隔点。
+ */
+const SingleLineMetaRow: React.FC<{ items: PlayerCardMetaItem[] }> = ({ items }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const [visibleCount, setVisibleCount] = useState(items.length);
+
+  const itemsSignature = items.map((item) => `${item.tone ?? 'default'}:${item.text}`).join('|');
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const measure = measureRef.current;
+    if (!container || !measure) return;
+
+    const recalc = () => {
+      const maxWidth = container.clientWidth;
+      if (maxWidth <= 0) return;
+
+      const children = measure.children;
+      let fitCount = 0;
+      for (let i = 0; i < children.length; i += 1) {
+        const el = children[i] as HTMLElement;
+        if (el.offsetLeft + el.offsetWidth <= maxWidth + 0.5) {
+          fitCount = i + 1;
+        } else {
+          break;
+        }
+      }
+      const nextCount = Math.max(1, fitCount);
+      setVisibleCount((prev) => (prev === nextCount ? prev : nextCount));
+    };
+
+    recalc();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(recalc);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [itemsSignature]);
+
+  const displayedItems = items.slice(0, visibleCount);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative mt-[5px] w-full min-w-0 overflow-hidden text-[11.5px] font-normal text-[#86868B] leading-[1.35] tabular-nums"
+    >
+      {/* 隐形全量测量层：精确测量每一项（含前置分隔符）的真实渲染宽度 */}
+      <div
+        ref={measureRef}
+        aria-hidden="true"
+        className="invisible pointer-events-none select-none absolute left-0 top-0 inline-flex items-center whitespace-nowrap"
+      >
+        {items.map((item, idx) => (
+          <span key={`m-${idx}-${item.text}`} className="inline-flex items-center whitespace-nowrap">
+            {idx > 0 && <span className="mx-1">·</span>}
+            <span className={META_TONE_CLASSES[item.tone ?? 'default']}>{item.text}</span>
+          </span>
+        ))}
+      </div>
+
+      {/* 实际可见单行 */}
+      <p className="flex items-center whitespace-nowrap min-w-0">
+        {displayedItems.map((item, idx) => (
+          <span key={`${idx}-${item.text}`} className="inline-flex items-center whitespace-nowrap">
+            {idx > 0 && (
+              <span aria-hidden="true" className="mx-1 text-[#86868B]">
+                ·
+              </span>
+            )}
+            <span className={META_TONE_CLASSES[item.tone ?? 'default']}>{item.text}</span>
+          </span>
+        ))}
+      </p>
+    </div>
+  );
+};
+
 export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   players,
   commentsByPlayer,
+  rooms,
+  roomHistory,
   currentUserId,
   currentDate,
   countdownText,
@@ -56,6 +150,11 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   const [bannerFailed, setBannerFailed] = useState(false);
 
   const rosterPlayers = useMemo(() => players.filter(isRosterUser), [players]);
+
+  const roomStatusByPlayer = useMemo(
+    () => derivePlayerRoomStatusMap(rooms, roomHistory, currentDate),
+    [rooms, roomHistory, currentDate],
+  );
 
   const totalRatingsToday = useMemo(
     () => rosterPlayers.reduce((acc, p) => acc + p.ratingCount, 0),
@@ -157,7 +256,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             const unratedPrompt = hasNoComments
               ? getUnratedCardPrompt(player.id, currentDate)
               : null;
-            const metaItems = derivePlayerCardMeta(player);
+            const metaItems = derivePlayerCardMeta(player, roomStatusByPlayer[player.id]);
 
             return (
               <article
@@ -166,100 +265,98 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 onClick={() => onSelectPlayer(player.id)}
                 className="rating-card-root w-full bg-white rounded-[8px] border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] px-[14px] pt-[14px] pb-[13px] cursor-pointer transition-all hover:shadow-[0_3px_10px_rgba(0,0,0,0.045)] active:bg-[#FAFAFC]"
               >
-                {/* Top Row: Left 60x64 Portrait + Name/Meta/Title | Right Flush 5 Stars + Normal-Weight Score + Count */}
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onViewActivity(player.id);
-                      }}
-                      aria-label={`查看 ${player.nickname} 的个人活动记录`}
-                      className="shrink-0 rounded-[6px] hover:ring-2 hover:ring-[#C60100]/30 active:scale-95 transition-all focus-visible:outline-2 focus-visible:outline-[#C60100]"
-                    >
-                      <PlayerAvatar
-                        nickname={player.nickname}
-                        jerseyNumber={player.jerseyNumber}
-                        avatarBg={player.avatarBg}
-                        avatarPreset={player.avatarPreset}
-                        role={player.role}
-                        shape="card"
-                      />
-                    </button>
+                {/* Top Block: Left 60x64 Portrait | Right 2-Row Grid so Row 2 Meta extends into the space under the 5 stars */}
+                <div className="flex items-start gap-3">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onViewActivity(player.id);
+                    }}
+                    aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                    className="shrink-0 rounded-[6px] hover:ring-2 hover:ring-[#C60100]/30 active:scale-95 transition-all focus-visible:outline-2 focus-visible:outline-[#C60100]"
+                  >
+                    <PlayerAvatar
+                      nickname={player.nickname}
+                      jerseyNumber={player.jerseyNumber}
+                      avatarBg={player.avatarBg}
+                      avatarPreset={player.avatarPreset}
+                      role={player.role}
+                      shape="card"
+                    />
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectPlayer(player.id);
-                      }}
-                      aria-label={`查看并评价 ${player.nickname}，当前评分 ${
-                        player.averageScore !== null
-                          ? `${player.averageScore.toFixed(1)}分`
-                          : '暂无评分'
-                      }`}
-                      className="min-w-0 flex-1 pt-[2px] text-left flex flex-col items-start focus-visible:outline-2 focus-visible:outline-[#C60100] rounded-sm"
-                    >
-                      <div className="flex items-baseline gap-1.5 min-w-0 max-w-full">
+                  <div className="min-w-0 flex-1">
+                    {/* Row 1: Nickname + Jersey | Flush 5 Plump Stars */}
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectPlayer(player.id);
+                        }}
+                        aria-label={`查看并评价 ${player.nickname}，当前评分 ${
+                          player.averageScore !== null
+                            ? `${player.averageScore.toFixed(1)}分`
+                            : '暂无评分'
+                        }`}
+                        className="flex items-baseline gap-1.5 min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-[#C60100] rounded-sm"
+                      >
                         <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate leading-[1.35]">
                           {player.nickname}
                         </span>
                         <span className="text-[11px] font-normal text-[#AEAEB2] tabular-nums shrink-0">
                           #{player.jerseyNumber}
                         </span>
+                      </button>
+
+                      <div className="shrink-0">
+                        {!isSelfCard ? (
+                          <HupuInlineStarRater
+                            value={displayMyStars}
+                            onCommit={(stars) => onQuickRate(player, stars)}
+                            disabled={ratingPlayerId === player.id}
+                            onRequireAuth={!currentUserId ? onRequireAuth : undefined}
+                            size="sm"
+                            tone="red"
+                            stopPropagation
+                          />
+                        ) : (
+                          <div className="h-[23px] flex items-center">
+                            <StarDisplay score={player.averageScore} size="xs" tone="red" blurUnlit />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Row 2: Single-Line Dynamic Meta + Style Title | Normal-Weight Score + Count */}
+                    <div className="mt-[2px] flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 flex flex-col items-start">
+                        <SingleLineMetaRow items={metaItems} />
+
+                        {styleTitle && (
+                          <span
+                            className={`mt-[5px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none shrink-0 ${
+                              STYLE_TITLE_TONE_CLASSES[styleTitle.tone]
+                            }`}
+                          >
+                            {styleTitle.label}
+                          </span>
+                        )}
                       </div>
 
-                      <p className="mt-[5px] flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11.5px] font-normal text-[#86868B] leading-[1.35] tabular-nums max-w-full">
-                        {metaItems.map((item, idx) => (
-                          <React.Fragment key={item}>
-                            {idx > 0 && <span aria-hidden="true">·</span>}
-                            <span className="whitespace-nowrap">{item}</span>
-                          </React.Fragment>
-                        ))}
-                      </p>
-
-                      {styleTitle && (
+                      <div className="mt-[2px] flex flex-col items-end shrink-0 pointer-events-none select-none">
                         <span
-                          className={`mt-[5px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none shrink-0 ${
-                            STYLE_TITLE_TONE_CLASSES[styleTitle.tone]
+                          className={`text-[22px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums ${
+                            player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
                           }`}
                         >
-                          {styleTitle.label}
+                          {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                         </span>
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Right Block: Flush 5 Plump Stars + Normal-Weight Score + Count */}
-                  <div className="flex flex-col items-end shrink-0">
-                    {!isSelfCard ? (
-                      <HupuInlineStarRater
-                        value={displayMyStars}
-                        onCommit={(stars) => onQuickRate(player, stars)}
-                        disabled={ratingPlayerId === player.id}
-                        onRequireAuth={!currentUserId ? onRequireAuth : undefined}
-                        size="sm"
-                        tone="red"
-                        stopPropagation
-                      />
-                    ) : (
-                      <div className="h-[23px] flex items-center">
-                        <StarDisplay score={player.averageScore} size="xs" tone="red" blurUnlit />
+                        <span className="mt-[3px] text-[10.5px] font-normal text-[#86868B] leading-none tabular-nums whitespace-nowrap">
+                          {player.ratingCount}次评分
+                        </span>
                       </div>
-                    )}
-
-                    <div className="mt-[4px] flex flex-col items-end pointer-events-none select-none">
-                      <span
-                        className={`text-[22px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums ${
-                          player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
-                        }`}
-                      >
-                        {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                      </span>
-                      <span className="mt-[3px] text-[10.5px] font-normal text-[#86868B] leading-none tabular-nums whitespace-nowrap">
-                        {player.ratingCount}次评分
-                      </span>
                     </div>
                   </div>
                 </div>

@@ -893,6 +893,7 @@ export function computePlayerSummary(
 
   const countsByStar: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
   let totalScoreSum = 0;
+  let todayRatingCount = 0;
   let myStars: number | null = null;
   let myWeeklyRatingCount = 0;
 
@@ -900,9 +901,13 @@ export function computePlayerSummary(
     const s = normalizeStars(r.stars);
     countsByStar[getStarDistributionBucket(s)] += 1;
     totalScoreSum += starsToHupuScore(s);
+    const isTodayRating = getRatingDateKey(r) === todayDateKey;
+    if (isTodayRating) {
+      todayRatingCount += 1;
+    }
     if (currentUserId && r.authorId === currentUserId) {
       myWeeklyRatingCount += 1;
-      if (getRatingDateKey(r) === todayDateKey) {
+      if (isTodayRating) {
         myStars = s;
       }
     }
@@ -946,6 +951,7 @@ export function computePlayerSummary(
     ...player,
     averageScore,
     ratingCount,
+    todayRatingCount,
     commentCount,
     totalLikes,
     heatScore,
