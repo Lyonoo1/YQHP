@@ -341,7 +341,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                     </div>
 
                     {/* Row 2: Single-Line Dynamic Meta + Style Title | Normal-Weight Score + Count */}
-                    <div className="mt-0 flex items-start justify-between gap-2">
+                    <div className="mt-[1px] flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 flex flex-col items-start">
                         <SingleLineMetaRow items={metaItems} />
 
