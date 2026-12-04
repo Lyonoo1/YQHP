@@ -137,10 +137,11 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
       return;
     }
 
+    // Call sharePosterImage synchronously inside the click handler (before state updates)
+    // so iOS Safari / standalone PWA preserves transient user activation for navigator.share({ files }).
+    const sharePromise = sharePosterImage(posterAsset, env, { uploadPoster: uploadTempPoster });
     setSaving(true);
-    // Call sharePosterImage synchronously inside the click handler so iOS Safari
-    // preserves transient user activation for navigator.share({ files }).
-    void sharePosterImage(posterAsset, env, { uploadPoster: uploadTempPoster })
+    void sharePromise
       .then((result) => {
         if (result.shouldHighlightPoster) {
           triggerPosterHighlight();
@@ -231,11 +232,6 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
             {saving ? '正在处理...' : uiCopy.primaryLabel}
           </button>
         </div>
-        {uiCopy.hint ? (
-          <p className="mt-1.5 text-center text-[11px] leading-4 text-[#86868B]">
-            {uiCopy.hint}
-          </p>
-        ) : null}
       </div>
     </BottomSheetModal>
   );

@@ -151,7 +151,7 @@ test('dataUrlToBlob and preparePosterAsset synchronously decode base64 PNG data 
   }
 });
 
-test('getPosterSaveUiCopy uses unified button label and hint while keeping platform actions', () => {
+test('getPosterSaveUiCopy uses unified button label with no bottom hint while keeping platform actions', () => {
   const iosHttps = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
     isSecureContext: true,
@@ -160,7 +160,7 @@ test('getPosterSaveUiCopy uses unified button label and hint while keeping platf
   assert.equal(iosHttpsCopy.primaryAction, 'share');
   assert.equal(iosHttpsCopy.primaryLabel, '保存图片');
   assert.equal(iosHttpsCopy.secondaryAction, null);
-  assert.equal(iosHttpsCopy.hint, '长按保存图片即可');
+  assert.equal(iosHttpsCopy.hint, null);
 
   const iosHttp = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
@@ -169,7 +169,7 @@ test('getPosterSaveUiCopy uses unified button label and hint while keeping platf
   const iosFallbackCopy = getPosterSaveUiCopy({ env: iosHttp, canShareFile: false });
   assert.equal(iosFallbackCopy.primaryAction, 'share');
   assert.equal(iosFallbackCopy.primaryLabel, '保存图片');
-  assert.equal(iosFallbackCopy.hint, '长按保存图片即可');
+  assert.equal(iosFallbackCopy.hint, null);
   assert.ok(getLongPressGuidanceMessage(iosHttp).includes('共享'));
 
   const wechatEnv = detectPosterEnvironment({
@@ -179,7 +179,7 @@ test('getPosterSaveUiCopy uses unified button label and hint while keeping platf
   const wechatCopy = getPosterSaveUiCopy({ env: wechatEnv, canShareFile: false });
   assert.equal(wechatCopy.primaryAction, 'share');
   assert.equal(wechatCopy.primaryLabel, '保存图片');
-  assert.equal(wechatCopy.hint, '长按保存图片即可');
+  assert.equal(wechatCopy.hint, null);
 
   const androidHttps = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/128.0.0.0 Mobile Safari/537.36',
@@ -189,7 +189,7 @@ test('getPosterSaveUiCopy uses unified button label and hint while keeping platf
   assert.equal(androidCopy.primaryAction, 'share');
   assert.equal(androidCopy.primaryLabel, '保存图片');
   assert.equal(androidCopy.secondaryAction, null);
-  assert.equal(androidCopy.hint, '长按保存图片即可');
+  assert.equal(androidCopy.hint, null);
 
   const desktopEnv = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/128.0.0.0 Safari/537.36',
@@ -200,7 +200,7 @@ test('getPosterSaveUiCopy uses unified button label and hint while keeping platf
   assert.equal(desktopCopy.primaryAction, 'download');
   assert.equal(desktopCopy.primaryLabel, '保存图片');
   assert.equal(desktopCopy.secondaryAction, null);
-  assert.equal(desktopCopy.hint, '长按保存图片即可');
+  assert.equal(desktopCopy.hint, null);
 });
 
 test('sharePosterImage invokes WeixinJSBridge imagePreview in WeChat and caches uploaded URL', async () => {
@@ -305,4 +305,37 @@ test('sharePosterImage invokes navigator.share({ files }) on both iOS and Androi
     }
   }
 });
+
+test('sharePosterImage still attempts navigator.share({ files }) on iOS when canShare returns false', async () => {
+  const asset = preparePosterAsset(SAMPLE_PNG_DATA_URL, '园区亮回复-科比-2026-12-04');
+  let shareCalls = 0;
+
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      canShare: () => false,
+      share: async (data: { files?: File[] }) => {
+        shareCalls += 1;
+        assert.equal(data.files?.length, 1);
+      },
+    },
+  });
+
+  try {
+    const iosEnv = detectPosterEnvironment({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) Safari/604.1',
+      isSecureContext: true,
+    });
+    const res = await sharePosterImage(asset, iosEnv);
+    assert.equal(res.method, 'native-share');
+    assert.equal(res.shouldHighlightPoster, false);
+    assert.equal(shareCalls, 1);
+  } finally {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  }
+});
+
 

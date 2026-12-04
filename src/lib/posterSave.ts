@@ -180,7 +180,7 @@ export function hasNativeShareApi(): boolean {
 
 export function canNativeShareFile(file: File | null): boolean {
   if (!hasNativeShareApi()) return false;
-  if (typeof navigator.canShare !== 'function') return false;
+  if (typeof navigator.canShare !== 'function') return Boolean(file);
   if (!file) return true;
   try {
     return navigator.canShare({ files: [file] });
@@ -219,7 +219,7 @@ export function getPosterSaveUiCopy(params: {
     primaryLabel: '保存图片',
     secondaryAction: null,
     secondaryLabel: null,
-    hint: '长按保存图片即可',
+    hint: null,
   };
 }
 
@@ -313,8 +313,9 @@ export async function sharePosterImage(
   options: PosterShareOptions = {},
 ): Promise<PosterSaveResult> {
   const canShare = canNativeShareFile(asset.file);
+  const shouldTryNativeShare = Boolean(asset.file) && hasNativeShareApi() && (canShare || env.isIOS);
 
-  if (canShare && asset.file) {
+  if (shouldTryNativeShare && asset.file) {
     try {
       // Pass ONLY `files` (no `title` or `text`) so iOS Share Sheet keeps both
       // direct image forwarding (WeChat/QQ/AirDrop) and "存储图像" (Apple Photos).
