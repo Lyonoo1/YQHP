@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="ge-bg" cx="50%" cy="38%" r="70%">
+      <stop offset="0%" stop-color="#312E81"/>
+      <stop offset="55%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#0F1021"/>
+    </radialGradient>
+    <radialGradient id="ge-glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#EF4444" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0F1021" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ge-white" x1="150" y1="130" x2="365" y2="395" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#FFF7ED"/>
+      <stop offset="100%" stop-color="#FED7AA"/>
+    </linearGradient>
+    <radialGradient id="ge-yolk" cx="38%" cy="34%" r="65%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="45%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </radialGradient>
+    <linearGradient id="ge-band" x1="165" y1="210" x2="347" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="50%" stop-color="#EF4444"/>
+      <stop offset="100%" stop-color="#991B1B"/>
+    </linearGradient>
+    <linearGradient id="ge-board" x1="146" y1="54" x2="366" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F2937"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <filter id="ge-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#05060D" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <!-- Arena Scoreboard Night Backdrop -->
+  <rect width="512" height="512" fill="url(#ge-bg)"/>
+  <rect width="512" height="512" fill="url(#ge-glow)"/>
+
+  <!-- Subtle court arc lines -->
+  <circle cx="256" cy="276" r="196" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="4"/>
+  <path d="M52 380C120 326 392 326 460 380" stroke="#F59E0B" stroke-opacity="0.12" stroke-width="3" stroke-dasharray="10 10"/>
+
+  <!-- Top LED Scoreboard showing "0 PTS" -->
+  <g filter="url(#ge-shadow)">
+    <rect x="136" y="42" width="240" height="76" rx="18" fill="url(#ge-board)" stroke="#EF4444" stroke-width="4"/>
+    <rect x="148" y="54" width="216" height="52" rx="10" fill="#111827"/>
+    <!-- LED Red "0" -->
+    <rect x="176" y="64" width="26" height="32" rx="7" stroke="#FF3B30" stroke-width="5.5"/>
+    <circle cx="189" cy="80" r="2.2" fill="#FF3B30" opacity="0.6"/>
+    <!-- Divider & "0/12" vibe bars -->
+    <rect x="220" y="67" width="44" height="7" rx="3.5" fill="#F59E0B"/>
+    <rect x="220" y="81" width="66" height="7" rx="3.5" fill="#EF4444" opacity="0.85"/>
+    <circle cx="326" cy="80" r="12" fill="#EF4444" opacity="0.22"/>
+    <circle cx="326" cy="80" r="6" fill="#FF3B30"/>
+  </g>
+
+  <!-- Giant Stylized Fried Egg ("Goose Egg" 0-point meme mascot) -->
+  <g filter="url(#ge-shadow)">
+    <path d="M256 146C312 142 368 170 386 218C404 266 416 324 384 368C352 412 296 422 252 414C208 406 144 410 116 362C88 314 114 252 132 210C150 168 200 150 256 146Z" fill="url(#ge-white)" stroke="#FDBA74" stroke-width="6"/>
+  </g>
+
+  <!-- Golden Yolk Face -->
+  <circle cx="256" cy="286" r="94" fill="url(#ge-yolk)" stroke="#C2410C" stroke-width="5"/>
+  <!-- Specular yolk shine -->
+  <ellipse cx="218" cy="242" rx="22" ry="11" transform="rotate(-28 218 242)" fill="#FFFFFF" fill-opacity="0.52"/>
+
+  <!-- Hupu Crimson Headband wrapped across the yolk -->
+  <path d="M162 258C206 240 306 240 350 258L346 286C302 270 210 270 166 286L162 258Z" fill="url(#ge-band)" stroke="#7F1D1D" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Headband fluttering tails on right -->
+  <path d="M348 264L394 246L384 268L347 274Z" fill="#DC2626"/>
+  <path d="M346 276L388 286L376 300L344 285Z" fill="#B91C1C"/>
+  <!-- White "0" emblem on headband -->
+  <circle cx="256" cy="264" r="14" fill="#FFFFFF"/>
+  <ellipse cx="256" cy="264" rx="5.5" ry="8" stroke="#C60100" stroke-width="3.5"/>
+
+  <!-- Hilarious deadpan / sweating basketball meme eyes -->
+  <circle cx="222" cy="306" r="13" fill="#FFFFFF" stroke="#1E1B4B" stroke-width="4"/>
+  <circle cx="224" cy="308" r="5" fill="#1E1B4B"/>
+  <circle cx="290" cy="306" r="13" fill="#FFFFFF" stroke="#1E1B4B" stroke-width="4"/>
+  <circle cx="288" cy="308" r="5" fill="#1E1B4B"/>
+  <!-- Wavy awkward mouth -->
+  <path d="M234 338C242 331 249 345 256 338C263 331 270 345 278 338" stroke="#7C2D12" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- Big anime nervous sweat drop -->
+  <path d="M332 292C332 292 350 318 350 331C350 341 342 349 332 349C322 349 314 341 314 331C314 318 332 292 332 292Z" fill="#38BDF8" stroke="#0284C7" stroke-width="3.5"/>
+  <ellipse cx="326" cy="328" rx="4" ry="8" transform="rotate(-14 326 328)" fill="#E0F2FE"/>
+
+  <!-- Mini smoking/cold basketball tucked on bottom-left -->
+  <g transform="translate(114 388)">
+    <circle cx="0" cy="0" r="46" fill="#EA580C" stroke="#1E1B4B" stroke-width="5"/>
+    <path d="M-44 0H44M0 -44V44M-31 -31C-11 -11 -11 11 -31 31M31 -31C11 -11 11 11 31 31" stroke="#7C2D12" stroke-width="3.8" stroke-linecap="round"/>
+  </g>
+
+  <!-- Sparkle stars -->
+  <path d="M98 158L105 174L121 181L105 188L98 204L91 188L75 181L91 174L98 158Z" fill="#FDE047"/>
+  <path d="M416 140L421 151L432 156L421 161L416 172L411 161L400 156L411 151L416 140Z" fill="#38BDF8"/>
+</svg>

@@ -8,7 +8,13 @@ export type PosterBackdropVariant =
   | 'champagne_rim'
   | 'diagonal_sheen'
   | 'horizon_mist'
-  | 'studio_halo';
+  | 'studio_halo'
+  | 'court_lines'
+  | 'hardwood_parquet'
+  | 'net_mesh'
+  | 'jersey_pinstripe'
+  | 'micro_dot_matrix'
+  | 'hoop_rings';
 
 export interface PosterBackdropTheme {
   id: string;
@@ -21,15 +27,91 @@ export interface PosterBackdropTheme {
   accentGlowColor: string;
   /** Third soft ambient tint for mesh/beam depth (rgba) */
   meshGlowColor: string;
-  /** Whisper-quiet hairline border tint (rgba, kept in outer margin so it never competes with text) */
+  /** Whisper-quiet hairline / pattern ink tint (rgba, kept subtle so it never competes with text) */
   subtleLineColor: string;
-  /** Clean editorial backdrop variant — intentionally restrained behind typography */
+  /** Clean editorial or restrained basketball-patterned backdrop variant */
   variant: PosterBackdropVariant;
+  /** Whether this backdrop renders a subtle geometric/basketball texture pattern */
+  patterned?: boolean;
   /** Fallback loading placeholder background hex */
   placeholderBg: string;
 }
 
 export const POSTER_BACKDROP_THEMES: readonly PosterBackdropTheme[] = [
+  // --- 6 Restrained Patterned Basketball & Editorial Styles (subtle texture, never overpowering) ---
+  {
+    id: 'court_blueprint',
+    label: '球场战术线',
+    gradient: ['#1D3458', '#13233E', '#0B1526'],
+    spotlightColor: 'rgba(96, 165, 250, 0.16)',
+    accentGlowColor: 'rgba(37, 99, 235, 0.11)',
+    meshGlowColor: 'rgba(147, 197, 253, 0.07)',
+    subtleLineColor: 'rgba(191, 219, 254, 0.125)',
+    variant: 'court_lines',
+    patterned: true,
+    placeholderBg: '#13233E',
+  },
+  {
+    id: 'celtic_parquet',
+    label: '凯尔特拼花',
+    gradient: ['#1D3E33', '#132B24', '#0B1A15'],
+    spotlightColor: 'rgba(250, 204, 21, 0.12)',
+    accentGlowColor: 'rgba(16, 185, 129, 0.10)',
+    meshGlowColor: 'rgba(167, 243, 208, 0.06)',
+    subtleLineColor: 'rgba(236, 253, 245, 0.115)',
+    variant: 'hardwood_parquet',
+    patterned: true,
+    placeholderBg: '#132B24',
+  },
+  {
+    id: 'swish_mesh',
+    label: '篮网菱格',
+    gradient: ['#4E1F2A', '#34141D', '#1E0B11'],
+    spotlightColor: 'rgba(248, 113, 113, 0.16)',
+    accentGlowColor: 'rgba(159, 18, 57, 0.12)',
+    meshGlowColor: 'rgba(254, 202, 202, 0.06)',
+    subtleLineColor: 'rgba(255, 241, 242, 0.115)',
+    variant: 'net_mesh',
+    patterned: true,
+    placeholderBg: '#34141D',
+  },
+  {
+    id: 'classic_pinstripe',
+    label: '复古条纹',
+    gradient: ['#232735', '#171A25', '#0E1018'],
+    spotlightColor: 'rgba(226, 232, 240, 0.13)',
+    accentGlowColor: 'rgba(198, 1, 0, 0.11)',
+    meshGlowColor: 'rgba(241, 245, 249, 0.055)',
+    subtleLineColor: 'rgba(255, 255, 255, 0.10)',
+    variant: 'jersey_pinstripe',
+    patterned: true,
+    placeholderBg: '#171A25',
+  },
+  {
+    id: 'arena_dotgrid',
+    label: '赛场点阵',
+    gradient: ['#262E3D', '#191F2B', '#10141C'],
+    spotlightColor: 'rgba(125, 211, 252, 0.15)',
+    accentGlowColor: 'rgba(99, 102, 241, 0.10)',
+    meshGlowColor: 'rgba(224, 242, 254, 0.06)',
+    subtleLineColor: 'rgba(226, 232, 240, 0.155)',
+    variant: 'micro_dot_matrix',
+    patterned: true,
+    placeholderBg: '#191F2B',
+  },
+  {
+    id: 'championship_rings',
+    label: '冠军同心纹',
+    gradient: ['#47285C', '#2F1A3F', '#1B0F26'],
+    spotlightColor: 'rgba(250, 204, 21, 0.17)',
+    accentGlowColor: 'rgba(147, 51, 234, 0.14)',
+    meshGlowColor: 'rgba(254, 240, 138, 0.065)',
+    subtleLineColor: 'rgba(253, 224, 71, 0.13)',
+    variant: 'hoop_rings',
+    patterned: true,
+    placeholderBg: '#2F1A3F',
+  },
+
   // --- 6 Curated Studio & Atmospheric Styles (zero distracting patterns, clean typographic contrast) ---
   {
     id: 'deep_sapphire',

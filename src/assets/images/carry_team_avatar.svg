@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="ct-bg" cx="50%" cy="40%" r="72%">
+      <stop offset="0%" stop-color="#991B1B"/>
+      <stop offset="52%" stop-color="#450A0A"/>
+      <stop offset="100%" stop-color="#18080B"/>
+    </radialGradient>
+    <radialGradient id="ct-burst" cx="50%" cy="48%" r="52%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.45"/>
+      <stop offset="60%" stop-color="#EA580C" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#18080B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ct-pack" x1="120" y1="160" x2="392" y2="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <radialGradient id="ct-ball" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="40%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </radialGradient>
+    <filter id="ct-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#090406" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <!-- Fiery Arena Background -->
+  <rect width="512" height="512" fill="url(#ct-bg)"/>
+  <rect width="512" height="512" fill="url(#ct-burst)"/>
+
+  <!-- Dynamic hero speed rays -->
+  <g opacity="0.14" stroke="#FEF08A" stroke-width="5" stroke-linecap="round">
+    <line x1="256" y1="256" x2="54" y2="74"/>
+    <line x1="256" y1="256" x2="256" y2="26"/>
+    <line x1="256" y1="256" x2="458" y2="74"/>
+    <line x1="256" y1="256" x2="482" y2="240"/>
+    <line x1="256" y1="256" x2="30" y2="240"/>
+  </g>
+
+  <!-- 4 Tiny Goofy Teammates peeking out of the giant carry backpack! -->
+  <g filter="url(#ct-shadow)">
+    <!-- Teammate 1 (far left) -->
+    <circle cx="152" cy="174" r="36" fill="#60A5FA" stroke="#0F172A" stroke-width="5"/>
+    <circle cx="141" cy="168" r="5" fill="#0F172A"/>
+    <circle cx="163" cy="168" r="5" fill="#0F172A"/>
+    <circle cx="152" cy="184" r="6" fill="#1D4ED8"/>
+
+    <!-- Teammate 2 (mid left) -->
+    <circle cx="218" cy="148" r="38" fill="#34D399" stroke="#0F172A" stroke-width="5"/>
+    <path d="M204 144L214 150L204 156M232 144L222 150L232 156" stroke="#0F172A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M209 165H227" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
+
+    <!-- Teammate 3 (mid right) -->
+    <circle cx="294" cy="148" r="38" fill="#FBBF24" stroke="#0F172A" stroke-width="5"/>
+    <circle cx="283" cy="144" r="5" fill="#0F172A"/>
+    <circle cx="305" cy="144" r="5" fill="#0F172A"/>
+    <path d="M284 162C289 156 299 156 304 162" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
+
+    <!-- Teammate 4 (far right, snoozing Zzz) -->
+    <circle cx="360" cy="174" r="36" fill="#C084FC" stroke="#0F172A" stroke-width="5"/>
+    <path d="M345 170H356M364 170H375" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="360" cy="185" r="5" fill="#581C87"/>
+  </g>
+
+  <!-- Giant Tactical Heavy-Duty Carry Backpack ("1v9 Carry") -->
+  <g filter="url(#ct-shadow)">
+    <!-- Backpack main body -->
+    <rect x="96" y="182" width="320" height="232" rx="54" fill="url(#ct-pack)" stroke="#F59E0B" stroke-width="6"/>
+    <!-- Top rim flap -->
+    <path d="M104 208H408" stroke="#64748B" stroke-width="5"/>
+    <!-- Heavy gold shoulder straps -->
+    <path d="M126 196V406M386 196V406" stroke="#F59E0B" stroke-width="18" stroke-linecap="round"/>
+    <path d="M126 196V406M386 196V406" stroke="#FEF08A" stroke-width="4" stroke-dasharray="12 12" stroke-linecap="round"/>
+    <!-- Front pocket -->
+    <rect x="156" y="250" width="200" height="128" rx="28" fill="#0F172A" stroke="#475569" stroke-width="4"/>
+  </g>
+
+  <!-- Blazing Heroic Basketball Core Emblem ("1 带 4") -->
+  <g filter="url(#ct-shadow)">
+    <circle cx="256" cy="314" r="56" fill="url(#ct-ball)" stroke="#FEF08A" stroke-width="5"/>
+    <path d="M202 314H310M256 260V368M218 276C240 298 240 330 218 352M294 276C272 298 272 330 294 352" stroke="#7C2D12" stroke-width="4" stroke-linecap="round"/>
+    <!-- Crown above basketball -->
+    <path d="M222 252L214 222L239 235L256 212L273 235L298 222L290 252H222Z" fill="#FACC15" stroke="#92400E" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Heroic sweat & lightning sparks -->
+  <path d="M72 288L92 252L82 282L104 276L76 318L86 290L72 288Z" fill="#FDE047"/>
+  <path d="M440 288L420 252L430 282L408 276L436 318L426 290L440 288Z" fill="#FDE047"/>
+
+  <!-- Bottom ribbon badge "CARRY" accent bar -->
+  <rect x="170" y="426" width="172" height="44" rx="22" fill="#C60100" stroke="#FEF08A" stroke-width="4"/>
+  <text x="256" y="457" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-weight="900" font-size="24" letter-spacing="2">1 带 4</text>
+</svg>

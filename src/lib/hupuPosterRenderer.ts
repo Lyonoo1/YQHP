@@ -502,6 +502,163 @@ function drawPosterBackdrop(
       ctx.fillRect(0, 0, W, H);
       break;
     }
+    case 'court_lines': {
+      // Whisper-quiet half-court tactical linework anchored in top-right & bottom margins
+      ctx.save();
+      ctx.strokeStyle = theme.subtleLineColor;
+      ctx.lineWidth = 1.6;
+      // Outer baseline & sideline inset frame
+      drawRoundedRect(ctx, 20, 20, W - 40, H - 40, 12);
+      ctx.stroke();
+
+      // Large subtle 3-point arc curving softly from top-right
+      ctx.beginPath();
+      ctx.arc(W * 0.86, headerTopY + 28, 280, Math.PI * 0.55, Math.PI * 1.18);
+      ctx.stroke();
+
+      // Free-throw circle & key lane hint on upper right
+      ctx.beginPath();
+      ctx.arc(W * 0.86, headerTopY + 28, 108, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Complementary center-court circle arc at bottom-left footer zone
+      ctx.beginPath();
+      ctx.arc(W * 0.14, H - 48, 164, -Math.PI * 0.55, Math.PI * 0.18);
+      ctx.stroke();
+
+      ctx.setLineDash([7, 8]);
+      ctx.beginPath();
+      ctx.arc(W * 0.14, H - 48, 122, -Math.PI * 0.5, Math.PI * 0.12);
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
+    case 'hardwood_parquet': {
+      // Subtle Boston-Garden-inspired alternating parquet tile pattern
+      ctx.save();
+      const tile = 68;
+      const cols = Math.ceil(W / tile) + 1;
+      const rows = Math.ceil(H / tile) + 1;
+      ctx.strokeStyle = theme.subtleLineColor;
+      ctx.lineWidth = 1;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const tx = c * tile;
+          const ty = r * tile;
+          const horizontal = (r + c) % 2 === 0;
+          // Faint tile outline
+          ctx.globalAlpha = 0.55;
+          ctx.strokeRect(tx, ty, tile, tile);
+
+          // 4 subtle inner parquet slat lines
+          ctx.globalAlpha = 0.35;
+          ctx.beginPath();
+          for (let s = 1; s < 4; s++) {
+            const offset = (tile / 4) * s;
+            if (horizontal) {
+              ctx.moveTo(tx, ty + offset);
+              ctx.lineTo(tx + tile, ty + offset);
+            } else {
+              ctx.moveTo(tx + offset, ty);
+              ctx.lineTo(tx + offset, ty + tile);
+            }
+          }
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      break;
+    }
+    case 'net_mesh': {
+      // Delicate diamond basketball-net lattice concentrated gently toward top/bottom edges
+      ctx.save();
+      const step = 38;
+      const netGrad = ctx.createLinearGradient(0, 0, 0, H);
+      netGrad.addColorStop(0, theme.subtleLineColor);
+      netGrad.addColorStop(0.28, 'rgba(255, 255, 255, 0.018)');
+      netGrad.addColorStop(0.76, 'rgba(255, 255, 255, 0.018)');
+      netGrad.addColorStop(1, theme.subtleLineColor);
+
+      ctx.strokeStyle = netGrad;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (let x = -H; x < W + H; x += step) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x + H * 0.62, H);
+        ctx.moveTo(x + H * 0.62, 0);
+        ctx.lineTo(x, H);
+      }
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
+    case 'jersey_pinstripe': {
+      // Classic 90s jersey pinstripes with soft vertical fade so text stays ultra-crisp
+      ctx.save();
+      const spacing = 26;
+      const stripeGrad = ctx.createLinearGradient(0, 0, 0, H);
+      stripeGrad.addColorStop(0, theme.subtleLineColor);
+      stripeGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.032)');
+      stripeGrad.addColorStop(1, theme.subtleLineColor);
+
+      ctx.strokeStyle = stripeGrad;
+      for (let x = 18; x < W; x += spacing) {
+        const isPrimary = Math.round(x / spacing) % 2 === 0;
+        ctx.lineWidth = isPrimary ? 1.35 : 0.85;
+        ctx.globalAlpha = isPrimary ? 0.9 : 0.45;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      ctx.restore();
+      break;
+    }
+    case 'micro_dot_matrix': {
+      // Precision LED scoreboard micro-dot matrix gently clustered in upper-right & lower-left corners
+      ctx.save();
+      const gap = 22;
+      ctx.fillStyle = theme.subtleLineColor;
+      for (let y = 16; y < H; y += gap) {
+        for (let x = 16; x < W; x += gap) {
+          const distTopRight = Math.hypot((x - W * 0.92) / 340, (y - 60) / 310);
+          const distBottomLeft = Math.hypot((x - W * 0.08) / 320, (y - (H - 50)) / 280);
+          const intensity = Math.max(0, 1 - distTopRight, (1 - distBottomLeft) * 0.85);
+          if (intensity <= 0.08) continue;
+          ctx.globalAlpha = Math.min(1, intensity * 0.92);
+          ctx.beginPath();
+          ctx.arc(x, y, 1.35 + intensity * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+      break;
+    }
+    case 'hoop_rings': {
+      // Refined concentric golden arcs radiating from top-right + subtle seam arc at bottom-left
+      ctx.save();
+      ctx.strokeStyle = theme.subtleLineColor;
+      const radii = [92, 146, 206, 272, 344, 420];
+      radii.forEach((r, idx) => {
+        ctx.lineWidth = idx % 2 === 0 ? 1.35 : 0.9;
+        ctx.globalAlpha = Math.max(0.28, 0.95 - idx * 0.12);
+        ctx.beginPath();
+        ctx.arc(W * 0.92, headerTopY + 10, r, Math.PI * 0.48, Math.PI * 1.15);
+        ctx.stroke();
+      });
+
+      const bottomRadii = [100, 168, 240];
+      bottomRadii.forEach((r, idx) => {
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = Math.max(0.22, 0.7 - idx * 0.16);
+        ctx.beginPath();
+        ctx.arc(W * 0.06, H - 30, r, -Math.PI * 0.55, Math.PI * 0.12);
+        ctx.stroke();
+      });
+      ctx.restore();
+      break;
+    }
   }
 
   // 5. Subtle edge vignette to anchor contrast for white header & footer text

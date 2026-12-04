@@ -94,7 +94,17 @@ export type CustomAvatarPresetId =
   | 'three_splash'
   | 'slam_dunk'
   | 'hupu_flame'
-  | 'street_shiba';
+  | 'street_shiba'
+  | 'night_night'
+  | 'gone_fishing'
+  | 'brick_smith'
+  | 'taco_king'
+  | 'alien_block'
+  | 'ice_veins'
+  | 'goose_egg'
+  | 'carry_team'
+  | 'buzzer_beater'
+  | 'joker_horse';
 
 export interface CustomAvatarPresetOption {
   id: CustomAvatarPresetId;
@@ -109,6 +119,16 @@ export const CUSTOM_AVATAR_PRESETS: CustomAvatarPresetOption[] = [
   { id: 'slam_dunk', label: '灌篮燃魂', subtitle: '红发十号热血' },
   { id: 'hupu_flame', label: '虎扑圣火', subtitle: '红黑王者徽章' },
   { id: 'street_shiba', label: '野球柴神', subtitle: '街球潮酷汪' },
+  { id: 'night_night', label: '晚安安', subtitle: '绝杀晚安名场面' },
+  { id: 'gone_fishing', label: '回家钓鱼', subtitle: '季后赛放假神梗' },
+  { id: 'brick_smith', label: '打铁匠', subtitle: '寒冰铁匠锻造局' },
+  { id: 'taco_king', label: '皇冠Taco', subtitle: '霸王步星期二梗' },
+  { id: 'alien_block', label: '外星盖帽', subtitle: '遮天蔽日外星人' },
+  { id: 'ice_veins', label: '血脉冰封', subtitle: '大心脏冷血绝杀' },
+  { id: 'goose_egg', label: '零分战神', subtitle: '呼吸权警告名场面' },
+  { id: 'carry_team', label: '一神带四坑', subtitle: '孤胆扛队负重前行' },
+  { id: 'buzzer_beater', label: '0.1秒绝杀', subtitle: '压哨红灯穿心球' },
+  { id: 'joker_horse', label: '下班骑马', subtitle: 'MVP打卡赛马梗' },
 ];
 
 export type AnyAvatarPresetId = SpectatorAvatarPresetId | CustomAvatarPresetId;

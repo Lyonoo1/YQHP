@@ -50,6 +50,7 @@ interface AuthedRequest extends Request {
 const SKIP_SLIDING_REFRESH_PATHS = new Set([
   '/auth/logout',
   '/auth/login',
+  '/auth/dev-quick-login',
   '/auth/register',
   '/presence/leave',
 ]);
@@ -392,19 +393,21 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
-    const isLocalDevIp = (rawIp?: string): boolean => {
-      if (!rawIp) return true;
-      const ip = rawIp.replace(/^::ffff:/, '').trim();
-      if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
-      if (/^10\.\d+\.\d+\.\d+$/.test(ip)) return true;
-      if (/^192\.168\.\d+\.\d+$/.test(ip)) return true;
-      if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(ip)) return true;
-      return false;
-    };
-
     router.post('/api/auth/dev-quick-login', (req: AuthedRequest, res: Response) => {
-      if (!isLocalDevIp(req.ip)) {
-        res.status(403).json({ error: '仅允许本机或局域网开发环境快速登录' });
+      const validOrigin = isSameOriginOrCustomHeader({
+        xRequestedWith:
+          typeof req.headers['x-requested-with'] === 'string'
+            ? req.headers['x-requested-with']
+            : undefined,
+        origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+        host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+        forwardedHost:
+          typeof req.headers['x-forwarded-host'] === 'string'
+            ? req.headers['x-forwarded-host']
+            : undefined,
+      });
+      if (!validOrigin) {
+        res.status(403).json({ error: '请求来源校验失败，请在开发预览页内使用一键登录' });
         return;
       }
       const rawRole = req.body?.role;

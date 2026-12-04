@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="bb-bg" cx="50%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="52%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#050814"/>
+    </radialGradient>
+    <radialGradient id="bb-redglow" cx="50%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.52"/>
+      <stop offset="58%" stop-color="#DC2626" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#050814" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bb-trail" x1="70" y1="360" x2="340" y2="215" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#F97316" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FEF08A" stop-opacity="0.96"/>
+    </linearGradient>
+    <radialGradient id="bb-ball" cx="36%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="35%" stop-color="#FB923C"/>
+      <stop offset="78%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#9A3412"/>
+    </radialGradient>
+    <filter id="bb-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Midnight Arena Backdrop -->
+  <rect width="512" height="512" fill="url(#bb-bg)"/>
+  <rect width="512" height="512" fill="url(#bb-redglow)"/>
+
+  <!-- Glowing Red Backboard Perimeter (Buzzer-Beater Red Light!) -->
+  <rect x="64" y="42" width="384" height="236" rx="22" fill="#0B1224" fill-opacity="0.72" stroke="#FF2D20" stroke-width="10" filter="url(#bb-glow)"/>
+  <rect x="80" y="58" width="352" height="204" rx="12" stroke="#FCA5A5" stroke-opacity="0.35" stroke-width="2.5"/>
+
+  <!-- Shot Clock LED Display: "0.1" -->
+  <rect x="150" y="76" width="212" height="106" rx="16" fill="#05070E" stroke="#334155" stroke-width="4"/>
+  <text x="256" y="154" text-anchor="middle" fill="#FF3B30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-weight="900" font-size="82" letter-spacing="4" filter="url(#bb-glow)">0.1</text>
+
+  <!-- Crisp White Basketball Net below Rim -->
+  <g stroke="#F8FAFC" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.92">
+    <path d="M188 308L210 436"/>
+    <path d="M222 308L230 442"/>
+    <path d="M256 308V446"/>
+    <path d="M290 308L282 442"/>
+    <path d="M324 308L302 436"/>
+    <path d="M196 344L316 344"/>
+    <path d="M202 384L310 384"/>
+    <path d="M208 420L304 420"/>
+    <!-- Diamond cross lattice -->
+    <path d="M192 312L256 384L320 312" opacity="0.75"/>
+    <path d="M200 356L256 426L312 356" opacity="0.75"/>
+  </g>
+
+  <!-- Fiery Swish Arc Trail -->
+  <path d="M62 386C116 276 196 220 278 242C302 248 318 264 328 286" stroke="url(#bb-trail)" stroke-width="44" stroke-linecap="round"/>
+
+  <!-- Blazing Clutch Basketball Dropping Through the Rim -->
+  <g transform="translate(268 258)">
+    <circle cx="0" cy="0" r="64" fill="url(#bb-ball)" stroke="#FEF08A" stroke-width="4"/>
+    <path d="M-62 0H62M0 -62V62M-44 -44C-16 -16 -16 16 -44 44M44 -44C16 -16 16 16 44 44" stroke="#7C2D12" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Orange Steel Rim Foreground -->
+  <rect x="170" y="294" width="172" height="18" rx="9" fill="#FF4500" stroke="#7C2D12" stroke-width="3.5"/>
+  <rect x="182" y="298" width="148" height="4" rx="2" fill="#FDBA74" opacity="0.8"/>
+
+  <!-- Golden Fireworks & Sparkles -->
+  <path d="M98 312L106 329L123 337L106 345L98 362L90 345L73 337L90 329L98 312Z" fill="#FEF08A"/>
+  <path d="M408 326L415 341L430 348L415 355L408 370L401 355L386 348L401 341L408 326Z" fill="#FDE047"/>
+  <circle cx="384" cy="240" r="6" fill="#FEF08A"/>
+  <circle cx="130" cy="248" r="5" fill="#FB923C"/>
+  <circle cx="424" cy="402" r="4.5" fill="#F87171"/>
+</svg>

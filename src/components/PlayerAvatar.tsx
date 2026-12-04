@@ -15,6 +15,16 @@ import threeSplashAvatar from '../assets/images/three_point_splash_1796353579413
 import slamDunkAvatar from '../assets/images/slam_dunk_spirit_1796353581685.jpg';
 import hupuFlameAvatar from '../assets/images/hupu_crimson_flame_1796353580735.jpg';
 import streetShibaAvatar from '../assets/images/streetball_cool_cat_1796353582443.jpg';
+import nightNightAvatar from '../assets/images/night_night_avatar_1796375063163.jpg';
+import goneFishingAvatar from '../assets/images/gone_fishing_avatar_1796375061471.jpg';
+import brickSmithAvatar from '../assets/images/brick_smith_avatar_1796375060665.jpg';
+import tacoKingAvatar from '../assets/images/taco_king_avatar_1796375058833.jpg';
+import alienBlockAvatar from '../assets/images/alien_block_avatar_1796375060095.jpg';
+import iceVeinsAvatar from '../assets/images/ice_veins_avatar_1796375061141.jpg';
+import gooseEggAvatar from '../assets/images/goose_egg_avatar.svg';
+import carryTeamAvatar from '../assets/images/carry_team_avatar.svg';
+import buzzerBeaterAvatar from '../assets/images/buzzer_beater_avatar.svg';
+import jokerHorseAvatar from '../assets/images/joker_horse_avatar.svg';
 
 export const CROW_PLANE_AVATAR_SRC = crowPlaneAvatar;
 
@@ -25,6 +35,16 @@ export const CUSTOM_AVATAR_IMAGE_MAP: Record<CustomAvatarPresetId, string> = {
   slam_dunk: slamDunkAvatar,
   hupu_flame: hupuFlameAvatar,
   street_shiba: streetShibaAvatar,
+  night_night: nightNightAvatar,
+  gone_fishing: goneFishingAvatar,
+  brick_smith: brickSmithAvatar,
+  taco_king: tacoKingAvatar,
+  alien_block: alienBlockAvatar,
+  ice_veins: iceVeinsAvatar,
+  goose_egg: gooseEggAvatar,
+  carry_team: carryTeamAvatar,
+  buzzer_beater: buzzerBeaterAvatar,
+  joker_horse: jokerHorseAvatar,
 };
 
 const AVATAR_BASE_PATH = (import.meta.env?.BASE_URL ?? '/').replace(/\/$/, '');

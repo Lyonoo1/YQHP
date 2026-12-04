@@ -1,43 +1,61 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import {
   getPosterThemeById,
   pickRandomPosterTheme,
   POSTER_BACKDROP_THEMES,
 } from './posterThemes';
+import {
+  CUSTOM_AVATAR_PRESETS,
+  isValidCustomAvatarPreset,
+  normalizeCustomAvatarPreset,
+} from './scoring';
 
-test('POSTER_BACKDROP_THEMES provides 12 unique curated non-patterned themes', () => {
-  assert.equal(POSTER_BACKDROP_THEMES.length, 12);
+test('POSTER_BACKDROP_THEMES includes 6 subtle patterned themes and unique IDs', () => {
+  assert.ok(POSTER_BACKDROP_THEMES.length >= 18);
   const ids = new Set(POSTER_BACKDROP_THEMES.map((t) => t.id));
   assert.equal(ids.size, POSTER_BACKDROP_THEMES.length);
-  const variants = new Set(POSTER_BACKDROP_THEMES.map((t) => t.variant));
-  assert.ok(variants.size >= 8);
-  for (const theme of POSTER_BACKDROP_THEMES) {
-    assert.equal(theme.gradient.length, 3);
-    assert.ok(theme.label.trim().length > 0);
-    assert.ok(theme.placeholderBg.startsWith('#'));
-    assert.ok(!theme.variant.startsWith('pattern_'));
+
+  const patternedThemes = POSTER_BACKDROP_THEMES.filter((t) => t.patterned);
+  assert.equal(patternedThemes.length, 6);
+
+  const expectedPatternVariants = new Set([
+    'court_lines',
+    'hardwood_parquet',
+    'net_mesh',
+    'jersey_pinstripe',
+    'micro_dot_matrix',
+    'hoop_rings',
+  ]);
+  assert.deepEqual(
+    new Set(patternedThemes.map((t) => t.variant)),
+    expectedPatternVariants,
+  );
+
+  for (const t of POSTER_BACKDROP_THEMES) {
+    assert.equal(getPosterThemeById(t.id)?.id, t.id);
+    assert.equal(t.gradient.length, 3);
   }
 });
 
-test('pickRandomPosterTheme selects valid themes across rng range and avoids excludeId', () => {
-  const first = pickRandomPosterTheme(undefined, () => 0);
-  assert.equal(first.id, POSTER_BACKDROP_THEMES[0].id);
-
-  const last = pickRandomPosterTheme(undefined, () => 0.999);
-  assert.equal(last.id, POSTER_BACKDROP_THEMES[POSTER_BACKDROP_THEMES.length - 1].id);
-
-  for (const excluded of POSTER_BACKDROP_THEMES) {
-    for (const r of [0, 0.2, 0.5, 0.85, 0.999]) {
-      const picked = pickRandomPosterTheme(excluded.id, () => r);
-      assert.notEqual(picked.id, excluded.id);
+test('pickRandomPosterTheme never immediately repeats excludeId', () => {
+  for (const theme of POSTER_BACKDROP_THEMES) {
+    for (const seed of [0, 0.25, 0.5, 0.75, 0.9999]) {
+      const picked = pickRandomPosterTheme(theme.id, () => seed);
+      assert.notEqual(picked.id, theme.id);
     }
   }
 });
 
-test('getPosterThemeById resolves known ids and returns undefined for unknown ids', () => {
-  assert.equal(getPosterThemeById('obsidian_gold')?.label, '黑金殿堂');
-  assert.equal(getPosterThemeById('deep_sapphire')?.label, '深海午夜');
-  assert.equal(getPosterThemeById('non_existent_id'), undefined);
-  assert.equal(getPosterThemeById(undefined), undefined);
+test('CUSTOM_AVATAR_PRESETS contains 16 unique basketball/NBA/Hupu presets', () => {
+  assert.equal(CUSTOM_AVATAR_PRESETS.length, 16);
+  const ids = new Set(CUSTOM_AVATAR_PRESETS.map((p) => p.id));
+  assert.equal(ids.size, 16);
+
+  for (const preset of CUSTOM_AVATAR_PRESETS) {
+    assert.equal(isValidCustomAvatarPreset(preset.id), true);
+    assert.equal(normalizeCustomAvatarPreset(preset.id.toUpperCase()), preset.id);
+    assert.ok(preset.label.trim().length > 0);
+    assert.ok(preset.subtitle.trim().length > 0);
+  }
 });

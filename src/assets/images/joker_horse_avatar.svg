@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="jh-bg" cx="50%" cy="36%" r="74%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="56%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </radialGradient>
+    <radialGradient id="jh-gold" cx="50%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#FACC15" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#D97706" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="jh-horse" x1="170" y1="130" x2="360" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="62%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="jh-mane" x1="150" y1="120" x2="240" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="55%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <linearGradient id="jh-jersey" x1="120" y1="350" x2="392" y2="495" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <filter id="jh-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#04060D" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <!-- Mile-High Denver Night Sky Backdrop -->
+  <rect width="512" height="512" fill="url(#jh-bg)"/>
+  <rect width="512" height="512" fill="url(#jh-gold)"/>
+
+  <!-- Subtle Mountain Peak Silhouette -->
+  <path d="M0 370L116 254L214 342L322 224L436 336L512 276V512H0V370Z" fill="#1E293B" fill-opacity="0.48"/>
+  <circle cx="256" cy="242" r="186" stroke="#FACC15" stroke-opacity="0.16" stroke-width="3.5"/>
+
+  <!-- Nuggets-inspired Navy & Gold Jersey Shoulders -->
+  <path d="M88 512C102 414 156 364 256 364C356 364 410 414 424 512H88Z" fill="url(#jh-jersey)" stroke="#FACC15" stroke-width="6"/>
+  <!-- V-Neck Gold/Crimson Collar -->
+  <path d="M190 368L256 436L322 368" stroke="#FACC15" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M204 368L256 420L308 368" stroke="#EF4444" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Jersey "15" subtle nod -->
+  <text x="256" y="486" text-anchor="middle" fill="#FDE047" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="900" font-size="38" letter-spacing="4">MVP</text>
+
+  <!-- Cool Racehorse Mascot ("Clocked out to race horses" Jokic meme) -->
+  <g filter="url(#jh-shadow)">
+    <!-- Flowing golden champion mane -->
+    <path d="M180 144C140 166 122 220 132 282C142 332 162 364 188 378L228 342L218 164L180 144Z" fill="url(#jh-mane)" stroke="#78350F" stroke-width="5" stroke-linejoin="round"/>
+    <!-- Left & Right Horse Ears -->
+    <path d="M190 156L164 92L218 128Z" fill="#F8FAFC" stroke="#0F172A" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M188 144L174 108L206 131Z" fill="#FDA4AF"/>
+    <path d="M306 146L336 88L276 126Z" fill="#F8FAFC" stroke="#0F172A" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M304 136L322 104L288 128Z" fill="#FDA4AF"/>
+
+    <!-- Horse Neck & Head -->
+    <path d="M182 374L194 236C196 174 228 134 274 134C320 134 348 168 352 224L368 294C374 328 350 356 312 356H284L296 382C264 394 218 394 182 374Z" fill="url(#jh-horse)" stroke="#0F172A" stroke-width="5.5" stroke-linejoin="round"/>
+
+    <!-- Snout / Muzzle -->
+    <ellipse cx="322" cy="312" rx="50" ry="38" fill="#FFE4E6" stroke="#0F172A" stroke-width="5"/>
+    <ellipse cx="308" cy="300" rx="6" ry="9" transform="rotate(-18 308 300)" fill="#334155"/>
+    <ellipse cx="342" cy="300" rx="6" ry="9" transform="rotate(18 342 300)" fill="#334155"/>
+    <!-- Chill smug smile -->
+    <path d="M300 326C314 338 338 338 350 324" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Golden MVP Crown tilted stylishly -->
+  <g transform="translate(248 106) rotate(-8)" filter="url(#jh-shadow)">
+    <path d="M-54 24L-62 -24L-24 -2L0 -36L24 -2L62 -24L54 24H-54Z" fill="#FACC15" stroke="#92400E" stroke-width="5" stroke-linejoin="round"/>
+    <circle cx="0" cy="-38" r="7" fill="#FEF08A"/>
+    <circle cx="-62" cy="-26" r="5.5" fill="#FEF08A"/>
+    <circle cx="62" cy="-26" r="5.5" fill="#FEF08A"/>
+    <circle cx="0" cy="6" r="7" fill="#EF4444"/>
+  </g>
+
+  <!-- Boss Sunglasses ("Clocked out, see ya!") -->
+  <g filter="url(#jh-shadow)">
+    <path d="M196 226H362" stroke="#FACC15" stroke-width="8" stroke-linecap="round"/>
+    <rect x="206" y="218" width="68" height="44" rx="12" fill="#090D16" stroke="#FACC15" stroke-width="5"/>
+    <rect x="288" y="218" width="68" height="44" rx="12" fill="#090D16" stroke="#FACC15" stroke-width="5"/>
+    <!-- Lens glint -->
+    <path d="M220 232L244 252M234 228L252 244" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>
+    <path d="M302 232L326 252M316 228L334 244" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <!-- Signature Red Cola Cup with Straw on bottom-right (3L Cola Joke!) -->
+  <g transform="translate(404 374) rotate(8)" filter="url(#jh-shadow)">
+    <path d="M0 -34L12 -64L34 -68" stroke="#FEF08A" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M-32 -22H32L24 58H-24L-32 -22Z" fill="#DC2626" stroke="#0F172A" stroke-width="4.5" stroke-linejoin="round"/>
+    <rect x="-36" y="-32" width="72" height="14" rx="7" fill="#F8FAFC" stroke="#0F172A" stroke-width="4"/>
+    <path d="M-24 14C-10 4 10 24 24 14" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Sparkle Stars -->
+  <path d="M92 160L99 175L114 182L99 189L92 204L85 189L70 182L85 175L92 160Z" fill="#FEF08A"/>
+  <path d="M424 146L429 158L441 163L429 168L424 180L419 168L407 163L419 158L424 146Z" fill="#38BDF8"/>
+</svg>

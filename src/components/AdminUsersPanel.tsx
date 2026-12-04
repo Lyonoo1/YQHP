@@ -818,7 +818,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                       </p>
                     )}
                     <div
-                      className="grid grid-cols-3 gap-2.5 p-0.5"
+                      className="grid grid-cols-4 gap-2 p-0.5"
                       role="radiogroup"
                       aria-label="选择精选头像"
                     >
@@ -846,7 +846,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                               />
                             </span>
                             <span
-                              className={`py-1.5 px-1 text-[11px] font-semibold leading-none truncate w-full ${
+                              className={`py-1.5 px-0.5 text-[10.5px] font-semibold leading-none truncate w-full ${
                                 selected ? 'text-[#C60100]' : 'text-[#141518]'
                               }`}
                             >
