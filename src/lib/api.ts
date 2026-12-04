@@ -847,3 +847,35 @@ export async function streamAiChat(params: {
   }
 }
 
+export async function uploadTempPoster(blob: Blob): Promise<string> {
+  const endpoint = `${BASE_PATH}/api/posters/temp`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'image/png',
+    'X-Client-Id': CLIENT_ID,
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (inMemoryToken) {
+    headers.Authorization = `Bearer ${inMemoryToken}`;
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    body: blob,
+  });
+
+  if (!res.ok) {
+    throw new Error(`海报上传失败（HTTP ${res.status}）`);
+  }
+
+  const data = (await res.json()) as { path?: string };
+  if (!data?.path) {
+    throw new Error('海报上传响应缺少地址');
+  }
+
+  const relativePath = `${BASE_PATH}${data.path}`;
+  return new URL(relativePath, window.location.href).href;
+}
+
+

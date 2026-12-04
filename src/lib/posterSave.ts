@@ -2,6 +2,7 @@ export interface PosterEnvironmentInput {
   userAgent: string;
   platform?: string;
   maxTouchPoints?: number;
+  isSecureContext?: boolean;
 }
 
 export interface PosterEnvironment {
@@ -10,9 +11,12 @@ export interface PosterEnvironment {
   isWeChat: boolean;
   isInAppWebView: boolean;
   isMobile: boolean;
+  isSecureContext: boolean;
 }
 
-export type PosterSaveStrategy = 'ios-share' | 'download' | 'long-press';
+export type PosterSaveStrategy = 'native-share' | 'wechat-preview' | 'download' | 'long-press';
+
+export type PosterActionType = 'share' | 'download';
 
 export interface PreparedPosterAsset {
   dataUrl: string;
@@ -28,11 +32,33 @@ export interface PosterSaveResult {
 }
 
 export interface PosterSaveUiCopy {
-  buttonLabel: string;
+  primaryAction: PosterActionType;
+  primaryLabel: string;
+  secondaryAction: PosterActionType | null;
+  secondaryLabel: string | null;
   hint: string | null;
 }
 
+export interface PosterShareOptions {
+  uploadPoster?: (blob: Blob) => Promise<string>;
+}
+
+interface WeixinJSBridgeLike {
+  invoke?: (
+    api: string,
+    params: Record<string, unknown>,
+    callback?: (res: { err_msg?: string }) => void,
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    WeixinJSBridge?: WeixinJSBridgeLike;
+  }
+}
+
 const ILLEGAL_FILENAME_CHARS = /[\\/:*?"<>|\r\n\t]+/g;
+const uploadedPosterUrlCache = new WeakMap<PreparedPosterAsset, string>();
 
 export function sanitizePosterFileName(rawName: string): string {
   const cleaned = rawName
@@ -54,6 +80,9 @@ export function detectPosterEnvironment(
   const maxTouchPoints =
     input?.maxTouchPoints ??
     (typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0);
+  const isSecureContext =
+    input?.isSecureContext ??
+    (typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true);
 
   const isIOS =
     /iphone|ipad|ipod/i.test(ua) || (platform === 'MacIntel' && maxTouchPoints > 1);
@@ -70,6 +99,7 @@ export function detectPosterEnvironment(
     isWeChat,
     isInAppWebView,
     isMobile,
+    isSecureContext,
   };
 }
 
@@ -79,22 +109,28 @@ export function resolvePosterSaveStrategy(params: {
 }): PosterSaveStrategy {
   const { env, canShareFile } = params;
 
-  // iOS / iPadOS: <a download> saves into the Files app instead of Photos.
-  // Calling Web Share API with { files: [file] } synchronously opens the iOS
-  // Share Sheet with "存储图像" (Save Image -> Apple Photos) at the top.
+  // iOS / iPadOS: prefer native Share Sheet (supports forwarding to WeChat/AirDrop
+  // AND "存储图像" -> Apple Photos). Inside WeChat WebView, fall back to WeChat's
+  // native imagePreview bridge so users can forward/save directly.
   if (env.isIOS) {
-    return canShareFile ? 'ios-share' : 'long-press';
-  }
-
-  // In-app WebViews (WeChat, QQ, DingTalk, Douyin, etc.) block or ignore <a download>
-  // for data:/blob: URLs; long-pressing the rendered <img> saves directly to Photos.
-  if (env.isInAppWebView) {
+    if (canShareFile) return 'native-share';
+    if (env.isWeChat) return 'wechat-preview';
     return 'long-press';
   }
 
-  // Android system browsers (Chrome, Edge, Samsung, Mi, Huawei, etc.) and Desktop:
-  // Blob URL <a download> saves in one tap—on Android it lands in /Download and
-  // MediaStore indexes it straight into the system Gallery / Photos app.
+  // WeChat on Android / other platforms: invoke native WeChat image viewer for
+  // direct forwarding to chats/Moments and saving to phone.
+  if (env.isWeChat) {
+    return 'wechat-preview';
+  }
+
+  // Other in-app WebViews (QQ, DingTalk, Douyin, Xiaohongshu, etc.) block <a download>.
+  if (env.isInAppWebView) {
+    return canShareFile ? 'native-share' : 'long-press';
+  }
+
+  // Android system browsers and Desktop: <a download> works reliably;
+  // mobile browsers with Web Share also surface a dedicated "转发海报" action.
   return 'download';
 }
 
@@ -139,15 +175,12 @@ export function preparePosterAsset(
 }
 
 export function hasNativeShareApi(): boolean {
-  return (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof navigator.canShare === 'function'
-  );
+  return typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 }
 
 export function canNativeShareFile(file: File | null): boolean {
   if (!hasNativeShareApi()) return false;
+  if (typeof navigator.canShare !== 'function') return false;
   if (!file) return true;
   try {
     return navigator.canShare({ files: [file] });
@@ -158,12 +191,12 @@ export function canNativeShareFile(file: File | null): boolean {
 
 export function getLongPressGuidanceMessage(env: PosterEnvironment): string {
   if (env.isWeChat) {
-    return '请长按上方海报，选择「保存到手机」';
+    return '请长按上方海报，选择「发送给朋友」或「保存到手机」';
   }
   if (env.isIOS) {
-    return '请长按上方海报，选择「存储到“照片”」';
+    return '请长按上方海报，选择「共享」转发或「存储到“照片”」';
   }
-  return '请长按上方海报保存到相册';
+  return '请长按上方海报转发或保存到相册';
 }
 
 export function getPosterSaveUiCopy(params: {
@@ -173,33 +206,74 @@ export function getPosterSaveUiCopy(params: {
   const { env, canShareFile } = params;
   const strategy = resolvePosterSaveStrategy({ env, canShareFile });
 
-  if (strategy === 'ios-share') {
+  if (strategy === 'native-share') {
     return {
-      buttonLabel: '保存到照片',
-      hint: '点击后选择「存储图像」即可存入照片，也可直接长按海报保存',
+      primaryAction: 'share',
+      primaryLabel: '转发 / 保存海报',
+      secondaryAction: null,
+      secondaryLabel: null,
+      hint: env.isIOS
+        ? '点击调起系统转发给微信好友，也可点「存储图像」存照片'
+        : '点击调起系统转发或保存海报',
+    };
+  }
+
+  if (strategy === 'wechat-preview') {
+    return {
+      primaryAction: 'share',
+      primaryLabel: '转发 / 保存海报',
+      secondaryAction: null,
+      secondaryLabel: null,
+      hint: '点击调起微信大图，可直接转发给好友或保存到手机',
     };
   }
 
   if (strategy === 'long-press') {
     return {
-      buttonLabel: env.isWeChat ? '长按海报保存到相册' : '保存到照片',
-      hint: env.isWeChat
-        ? '微信内请直接长按上方海报 → 选择「保存到手机」'
-        : env.isIOS
-          ? '请直接长按上方海报 → 选择「存储到“照片”」'
-          : '当前浏览器限制自动保存，请长按上方海报保存到相册',
+      primaryAction: 'share',
+      primaryLabel: '转发 / 保存海报',
+      secondaryAction: null,
+      secondaryLabel: null,
+      hint: env.isIOS
+        ? '请长按上方海报 → 选择「共享」转发或「存储到“照片”」'
+        : '请长按上方海报转发或保存到相册',
     };
   }
 
   if (env.isAndroid) {
+    if (canShareFile) {
+      return {
+        primaryAction: 'share',
+        primaryLabel: '转发海报',
+        secondaryAction: 'download',
+        secondaryLabel: '保存相册',
+        hint: '点击「转发海报」调起系统分享给好友，或一键保存到相册',
+      };
+    }
     return {
-      buttonLabel: '保存到相册',
+      primaryAction: 'download',
+      primaryLabel: '保存到相册',
+      secondaryAction: null,
+      secondaryLabel: null,
       hint: '点击一键保存到手机相册，也可长按海报保存',
     };
   }
 
+  if (canShareFile) {
+    return {
+      primaryAction: 'download',
+      primaryLabel: '保存图片',
+      secondaryAction: 'share',
+      secondaryLabel: '转发',
+      hint: null,
+    };
+  }
+
   return {
-    buttonLabel: '保存图片',
+    primaryAction: 'download',
+    primaryLabel: '保存图片',
+    secondaryAction: null,
+    secondaryLabel: null,
     hint: null,
   };
 }
@@ -230,26 +304,79 @@ function triggerBlobDownload(blob: Blob, fileName: string, fallbackDataUrl: stri
   }
 }
 
+function waitForWeixinJSBridge(timeoutMs = 1500): Promise<WeixinJSBridgeLike | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.WeixinJSBridge && typeof window.WeixinJSBridge.invoke === 'function') {
+    return Promise.resolve(window.WeixinJSBridge);
+  }
+  if (typeof document === 'undefined') return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (bridge: WeixinJSBridgeLike | null) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('WeixinJSBridgeReady', onReady);
+      window.clearTimeout(timer);
+      resolve(bridge);
+    };
+    const onReady = () => {
+      const bridge = window.WeixinJSBridge;
+      finish(bridge && typeof bridge.invoke === 'function' ? bridge : null);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    document.addEventListener('WeixinJSBridgeReady', onReady, false);
+  });
+}
+
+async function openWeChatImagePreview(
+  asset: PreparedPosterAsset,
+  uploadPoster?: (blob: Blob) => Promise<string>,
+): Promise<boolean> {
+  if (!uploadPoster) return false;
+
+  const bridge = await waitForWeixinJSBridge();
+  if (!bridge || typeof bridge.invoke !== 'function') {
+    return false;
+  }
+
+  let imageUrl = uploadedPosterUrlCache.get(asset);
+  if (!imageUrl) {
+    imageUrl = await uploadPoster(asset.blob);
+    uploadedPosterUrlCache.set(asset, imageUrl);
+  }
+
+  bridge.invoke('imagePreview', {
+    current: imageUrl,
+    urls: [imageUrl],
+  });
+  return true;
+}
+
 /**
- * Executes the optimal cross-device poster save flow.
+ * Invokes native sharing/forwarding for the poster image:
+ * - Web Share API (`navigator.share({ files })`) on iOS/Android/macOS Safari (HTTPS)
+ * - WeChat native `WeixinJSBridge.invoke('imagePreview')` inside WeChat (HTTP & HTTPS)
+ * - Graceful long-press fallback otherwise
+ *
  * IMPORTANT: Must be invoked directly inside a user click handler without any
  * preceding `await`, so iOS Safari preserves transient user activation for `navigator.share`.
  */
-export async function savePosterImage(
+export async function sharePosterImage(
   asset: PreparedPosterAsset,
   env: PosterEnvironment = detectPosterEnvironment(),
+  options: PosterShareOptions = {},
 ): Promise<PosterSaveResult> {
   const canShare = canNativeShareFile(asset.file);
-  const strategy = resolvePosterSaveStrategy({ env, canShareFile: canShare });
 
-  if (strategy === 'ios-share' && asset.file) {
+  if (canShare && asset.file) {
     try {
-      // Pass ONLY `files` (no `title` or `text`) so iOS Share Sheet keeps
-      // "存储图像" (Save Image -> Apple Photos) at the top of the action list.
+      // Pass ONLY `files` (no `title` or `text`) so iOS Share Sheet keeps both
+      // direct image forwarding (WeChat/QQ/AirDrop) and "存储图像" (Apple Photos).
       await navigator.share({ files: [asset.file] });
       return {
-        method: 'ios-share',
-        message: '已保存到照片',
+        method: 'native-share',
+        message: null,
         shouldHighlightPoster: false,
       };
     } catch (err) {
@@ -260,29 +387,74 @@ export async function savePosterImage(
           shouldHighlightPoster: false,
         };
       }
-      return {
-        method: 'long-press',
-        message: getLongPressGuidanceMessage(env),
-        shouldHighlightPoster: true,
-      };
+      // Fall through to WeChat preview or long-press guidance
     }
   }
 
-  if (strategy === 'download') {
+  if (env.isWeChat) {
     try {
-      triggerBlobDownload(asset.blob, asset.fileName, asset.dataUrl);
-      return {
-        method: 'download',
-        message: env.isAndroid ? '已保存到相册，请在系统相册查看' : '海报已保存',
-        shouldHighlightPoster: false,
-      };
+      const opened = await openWeChatImagePreview(asset, options.uploadPoster);
+      if (opened) {
+        return {
+          method: 'wechat-preview',
+          message: null,
+          shouldHighlightPoster: false,
+        };
+      }
     } catch {
-      return {
-        method: 'long-press',
-        message: getLongPressGuidanceMessage(env),
-        shouldHighlightPoster: true,
-      };
+      // Fall through to long-press guidance
     }
+  }
+
+  return {
+    method: 'long-press',
+    message: getLongPressGuidanceMessage(env),
+    shouldHighlightPoster: true,
+  };
+}
+
+/**
+ * Triggers a direct Blob download (`<a download>`), falling back to long-press guidance on error.
+ */
+export function downloadPosterImage(
+  asset: PreparedPosterAsset,
+  env: PosterEnvironment = detectPosterEnvironment(),
+): PosterSaveResult {
+  try {
+    triggerBlobDownload(asset.blob, asset.fileName, asset.dataUrl);
+    return {
+      method: 'download',
+      message: env.isAndroid ? '已保存到相册，请在系统相册查看' : '海报已保存',
+      shouldHighlightPoster: false,
+    };
+  } catch {
+    return {
+      method: 'long-press',
+      message: getLongPressGuidanceMessage(env),
+      shouldHighlightPoster: true,
+    };
+  }
+}
+
+/**
+ * Executes the default primary action for the current device/browser.
+ * IMPORTANT: Call synchronously inside a click handler so iOS Safari preserves
+ * transient user activation for `navigator.share`.
+ */
+export async function savePosterImage(
+  asset: PreparedPosterAsset,
+  env: PosterEnvironment = detectPosterEnvironment(),
+  options: PosterShareOptions = {},
+): Promise<PosterSaveResult> {
+  const canShare = canNativeShareFile(asset.file);
+  const strategy = resolvePosterSaveStrategy({ env, canShareFile: canShare });
+
+  if (strategy === 'native-share' || strategy === 'wechat-preview') {
+    return sharePosterImage(asset, env, options);
+  }
+
+  if (strategy === 'download') {
+    return downloadPosterImage(asset, env);
   }
 
   return {

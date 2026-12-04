@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Shuffle } from 'lucide-react';
+import { Download, Share2, Shuffle } from 'lucide-react';
+import { uploadTempPoster } from '../lib/api';
 import { renderHupuPosterDataUrl } from '../lib/hupuPosterRenderer';
 import {
   canNativeShareFile,
   detectPosterEnvironment,
+  downloadPosterImage,
   getPosterSaveUiCopy,
   preparePosterAsset,
-  savePosterImage,
+  sharePosterImage,
+  type PosterActionType,
   type PreparedPosterAsset,
 } from '../lib/posterSave';
 import { pickRandomPosterTheme, type PosterBackdropTheme } from '../shared/posterThemes';
@@ -121,12 +124,23 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
     }, 1800);
   };
 
-  const handleSavePoster = () => {
+  const handlePosterAction = (action: PosterActionType) => {
     if (!posterAsset || saving) return;
+    if (action === 'download') {
+      const result = downloadPosterImage(posterAsset, env);
+      if (result.shouldHighlightPoster) {
+        triggerPosterHighlight();
+      }
+      if (result.message) {
+        onToast(result.message);
+      }
+      return;
+    }
+
     setSaving(true);
-    // Call savePosterImage synchronously inside the click handler so iOS Safari
+    // Call sharePosterImage synchronously inside the click handler so iOS Safari
     // preserves transient user activation for navigator.share({ files }).
-    void savePosterImage(posterAsset, env)
+    void sharePosterImage(posterAsset, env, { uploadPoster: uploadTempPoster })
       .then((result) => {
         if (result.shouldHighlightPoster) {
           triggerPosterHighlight();
@@ -139,6 +153,9 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
         setSaving(false);
       });
   };
+
+  const renderActionIcon = (action: PosterActionType) =>
+    action === 'share' ? <Share2 className="w-4 h-4" /> : <Download className="w-4 h-4" />;
 
   const posterUrl = posterAsset?.dataUrl ?? null;
 
@@ -192,15 +209,28 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
       </div>
 
       <div className="mt-3.5 shrink-0">
-        <button
-          type="button"
-          onClick={handleSavePoster}
-          disabled={!posterAsset || saving}
-          className="w-full h-11 rounded-xl bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all"
-        >
-          <Download className="w-4 h-4" />
-          {uiCopy.buttonLabel}
-        </button>
+        <div className={uiCopy.secondaryAction ? 'flex items-center gap-2.5' : ''}>
+          {uiCopy.secondaryAction && uiCopy.secondaryLabel ? (
+            <button
+              type="button"
+              onClick={() => handlePosterAction(uiCopy.secondaryAction!)}
+              disabled={!posterAsset || saving}
+              className="flex-none px-4 h-11 rounded-xl bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-[0.99] text-sm font-medium inline-flex items-center justify-center gap-1.5 shadow-xs border border-black/[0.06] disabled:opacity-50 transition-all"
+            >
+              {renderActionIcon(uiCopy.secondaryAction)}
+              {uiCopy.secondaryLabel}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => handlePosterAction(uiCopy.primaryAction)}
+            disabled={!posterAsset || saving}
+            className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-11 rounded-xl bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
+          >
+            {renderActionIcon(uiCopy.primaryAction)}
+            {saving && uiCopy.primaryAction === 'share' ? '正在调起转发...' : uiCopy.primaryLabel}
+          </button>
+        </div>
         {uiCopy.hint ? (
           <p className="mt-1.5 text-center text-[11px] leading-4 text-[#86868B]">
             {uiCopy.hint}

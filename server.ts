@@ -17,6 +17,7 @@ import { buildParkScoutSystemPrompt } from './server/aiContext';
 import { aiStore } from './server/aiStore';
 import { AiSuggestionService } from './server/aiSuggestions';
 import { store } from './server/store';
+import { TempPosterStore } from './server/tempPosterStore';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import type {
@@ -199,6 +200,60 @@ async function startServer() {
   app.use(express.json({ limit: '100kb' }));
 
   const router = express.Router();
+  const tempPosterStore = new TempPosterStore();
+
+  // Temporary in-memory PNG poster hosting for WeChat native imagePreview forwarding.
+  // Registered before attachUser so WeChat's image fetcher does not inflate online presence.
+  router.post(
+    '/api/posters/temp',
+    express.raw({ type: 'image/png', limit: '4mb' }),
+    (req: Request, res: Response) => {
+      const validOrigin = isSameOriginOrCustomHeader({
+        xRequestedWith:
+          typeof req.headers['x-requested-with'] === 'string'
+            ? req.headers['x-requested-with']
+            : undefined,
+        origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+        host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+        forwardedHost:
+          typeof req.headers['x-forwarded-host'] === 'string'
+            ? req.headers['x-forwarded-host']
+            : undefined,
+      });
+      if (!validOrigin) {
+        res.status(403).json({ error: '请求来源校验失败' });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: '请上传有效的 PNG 海报' });
+        return;
+      }
+      try {
+        const stored = tempPosterStore.save(req.body);
+        res.status(201).json({
+          id: stored.id,
+          path: `/api/posters/temp/${stored.id}.png`,
+          expiresInMs: stored.ttlMs,
+        });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message || '海报上传失败' });
+      }
+    },
+  );
+
+  router.get('/api/posters/temp/:id.png', (req: Request, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    const pngBuffer = tempPosterStore.get(id);
+    if (!pngBuffer) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(pngBuffer);
+  });
+
   // Lightweight gzip compression for JSON API responses >= 1KB (preserves Express ETag / 304)
   router.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
