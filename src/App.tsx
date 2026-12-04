@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Flame, History, Plus, Search, Sparkles, Star, Swords, User, X } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
+import type { ToastOptions } from './lib/toast';
 import {
   DEFAULT_AI_PREFERENCES,
   loadAiPreferences,
@@ -104,7 +105,11 @@ export default function App() {
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
   const [msLeft, setMsLeft] = useState<number>(0);
   const [emblemFailed, setEmblemFailed] = useState(false);
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
@@ -145,14 +150,27 @@ export default function App() {
     }
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((message: string, options?: ToastOptions) => {
+    setToast({
+      message,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    });
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
+    const duration = options?.durationMs ?? (options?.actionLabel ? 4200 : 2600);
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 2600);
+    }, duration);
   }, []);
 
   const fetchBootstrap = useCallback(async (silent = false) => {
@@ -344,13 +362,46 @@ export default function App() {
     [data?.commentsByPlayer],
   );
 
+  const handleUndoDirectCardRate = useCallback(
+    async (player: PlayerSummary, prevStars: number | null) => {
+      setDirectRatingPlayerId(player.id);
+      if (prevStars !== null) {
+        setOptimisticStarsByPlayer((prev) => ({ ...prev, [player.id]: prevStars }));
+      }
+      try {
+        const patch =
+          prevStars !== null
+            ? await api.ratePlayerCompact(player.id, prevStars, undefined, false)
+            : await api.deletePlayerRatingCompact(player.id);
+        handlePlayerPatch(patch);
+        showToast(
+          prevStars !== null
+            ? `已撤销，恢复对 ${player.nickname} 的 ${starsToHupuScore(prevStars)} 分`
+            : `已撤销对 ${player.nickname} 的今日打分`,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '撤销失败，请稍后重试');
+      } finally {
+        setOptimisticStarsByPlayer((prev) => {
+          if (!(player.id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[player.id];
+          return copy;
+        });
+        setDirectRatingPlayerId((curr) => (curr === player.id ? null : curr));
+      }
+    },
+    [handlePlayerPatch, showToast],
+  );
+
   const handleDirectCardRate = useCallback(
     async (player: PlayerSummary, stars: number) => {
       if (!data?.currentUser) {
         openAuth('login');
         return;
       }
-      const wasRatedToday = player.myStars !== null;
+      const prevStars = player.myStars;
+      const wasRatedToday = prevStars !== null;
       setOptimisticStarsByPlayer((prev) => ({ ...prev, [player.id]: stars }));
       setDirectRatingPlayerId(player.id);
       try {
@@ -361,6 +412,12 @@ export default function App() {
           wasRatedToday
             ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
             : `已给 ${player.nickname} 打出今日 ${score} 分`,
+          {
+            actionLabel: '撤销',
+            onAction: () => {
+              void handleUndoDirectCardRate(player, prevStars);
+            },
+          },
         );
       } catch (err) {
         showToast(err instanceof Error ? err.message : '打分失败，请稍后重试');
@@ -374,7 +431,7 @@ export default function App() {
         setDirectRatingPlayerId((curr) => (curr === player.id ? null : curr));
       }
     },
-    [data?.currentUser, handlePlayerPatch, openAuth, showToast],
+    [data?.currentUser, handlePlayerPatch, handleUndoDirectCardRate, openAuth, showToast],
   );
 
   const handleNotificationsMarkedRead = useCallback(
@@ -1046,9 +1103,22 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-[340px] px-4 py-2.5 rounded-xl bg-[#141518]/92 text-white text-xs font-medium shadow-lg text-center"
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-[360px] px-4 py-2.5 rounded-xl bg-[#141518]/92 text-white text-xs font-medium shadow-lg flex items-center gap-3"
           >
-            {toast}
+            <span className="text-left leading-snug">{toast.message}</span>
+            {toast.actionLabel && toast.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const action = toast.onAction;
+                  dismissToast();
+                  action?.();
+                }}
+                className="shrink-0 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 active:bg-white/30 text-[#FF8A8A] font-semibold transition-colors cursor-pointer"
+              >
+                {toast.actionLabel}
+              </button>
+            )}
           </div>
         )}
       </div>

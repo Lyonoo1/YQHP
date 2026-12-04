@@ -1,4 +1,15 @@
 import React, { useRef } from 'react';
+import {
+  canCommitStarTap,
+  captureScrollSnapshot,
+  classifyStarGestureMove,
+  ensureGlobalScrollTracker,
+  getLastGlobalScrollAt,
+  hasScrollMoved,
+  isWithinScrollCooldown,
+  type ScrollSnapshot,
+  type StarGesturePhase,
+} from '../lib/starGesture';
 
 export type StarTone = 'red' | 'gold';
 
@@ -254,6 +265,17 @@ interface HupuInlineStarRaterProps {
   stopPropagation?: boolean;
 }
 
+interface ActiveStarGesture {
+  pointerId: number;
+  pointerType: string;
+  startX: number;
+  startY: number;
+  downAt: number;
+  inScrollCooldown: boolean;
+  scrollSnapshot: ScrollSnapshot;
+  phase: StarGesturePhase;
+}
+
 export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
   value,
   onCommit,
@@ -264,11 +286,15 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
   stopPropagation = false,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
+  const gestureRef = useRef<ActiveStarGesture | null>(null);
   const draftStarsRef = useRef<number | null>(null);
   const prevDisabledRef = useRef(disabled);
   const [previewStars, setPreviewStars] = React.useState<number | null>(null);
   const [committedStars, setCommittedStars] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    ensureGlobalScrollTracker();
+  }, []);
 
   React.useEffect(() => {
     if (committedStars !== null && value === committedStars) {
@@ -301,45 +327,139 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (stopPropagation) e.stopPropagation();
     if (disabled) return;
-    if (onRequireAuth) {
-      onRequireAuth();
-      return;
-    }
-    draggingRef.current = true;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const next = calcStarsFromX(e.clientX);
-    const baseStars = committedStars !== null ? committedStars : value;
-    const resolved = next === 0.5 && baseStars === 0.5 ? 0 : next;
-    draftStarsRef.current = resolved;
-    setPreviewStars(resolved);
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const now = Date.now();
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      startX: e.clientX,
+      startY: e.clientY,
+      downAt: now,
+      inScrollCooldown: isWithinScrollCooldown(now, getLastGlobalScrollAt()),
+      scrollSnapshot: captureScrollSnapshot(trackRef.current),
+      phase: 'pending',
+    };
+    draftStarsRef.current = null;
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (stopPropagation) e.stopPropagation();
-    if (disabled || !draggingRef.current) return;
-    const next = calcStarsFromX(e.clientX);
-    if (next !== draftStarsRef.current) {
-      draftStarsRef.current = next;
-      setPreviewStars(next);
+    const gesture = gestureRef.current;
+    if (disabled || !gesture || gesture.pointerId !== e.pointerId || gesture.phase === 'scroll') {
+      return;
+    }
+
+    if (hasScrollMoved(gesture.scrollSnapshot)) {
+      gesture.phase = 'scroll';
+      draftStarsRef.current = null;
+      setPreviewStars(null);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
+
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+
+    if (gesture.phase === 'pending') {
+      const nextPhase =
+        gesture.pointerType === 'mouse'
+          ? Math.abs(dx) >= 4
+            ? 'horizontal'
+            : 'pending'
+          : classifyStarGestureMove(dx, dy);
+
+      if (nextPhase === 'scroll') {
+        gesture.phase = 'scroll';
+        return;
+      }
+      if (nextPhase === 'horizontal') {
+        if (onRequireAuth) {
+          gestureRef.current = null;
+          onRequireAuth();
+          return;
+        }
+        gesture.phase = 'horizontal';
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const next = calcStarsFromX(e.clientX);
+        draftStarsRef.current = next;
+        setPreviewStars(next);
+      }
+      return;
+    }
+
+    if (gesture.phase === 'horizontal') {
+      const next = calcStarsFromX(e.clientX);
+      if (next !== draftStarsRef.current) {
+        draftStarsRef.current = next;
+        setPreviewStars(next);
+      }
     }
   };
 
-  const finishDrag = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+  const finishGesture = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
     if (stopPropagation) e.stopPropagation();
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
+
+    gestureRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    const finalStars = draftStarsRef.current;
+
+    const draft = draftStarsRef.current;
     draftStarsRef.current = null;
-    if (commit && finalStars !== null) {
-      setCommittedStars(finalStars);
+
+    if (!commit || gesture.phase === 'scroll') {
       setPreviewStars(null);
-      onCommit(finalStars);
-    } else {
-      setPreviewStars(null);
+      return;
     }
+
+    const scrollMoved = hasScrollMoved(gesture.scrollSnapshot);
+    if (scrollMoved) {
+      setPreviewStars(null);
+      return;
+    }
+
+    if (gesture.phase === 'horizontal') {
+      if (draft !== null) {
+        setCommittedStars(draft);
+        setPreviewStars(null);
+        onCommit(draft);
+      } else {
+        setPreviewStars(null);
+      }
+      return;
+    }
+
+    // phase === 'pending': validate as intentional tap
+    const isValidTap = canCommitStarTap({
+      dx: e.clientX - gesture.startX,
+      dy: e.clientY - gesture.startY,
+      durationMs: Date.now() - gesture.downAt,
+      inScrollCooldown: gesture.inScrollCooldown,
+      scrollMoved,
+      pointerType: gesture.pointerType,
+    });
+    if (!isValidTap) {
+      setPreviewStars(null);
+      return;
+    }
+
+    if (onRequireAuth) {
+      setPreviewStars(null);
+      onRequireAuth();
+      return;
+    }
+
+    const next = calcStarsFromX(e.clientX);
+    const baseStars = committedStars !== null ? committedStars : value;
+    const resolved = next === 0.5 && baseStars === 0.5 ? 0 : next;
+    setCommittedStars(resolved);
+    setPreviewStars(null);
+    onCommit(resolved);
   };
 
   const gapClass = size === 'sm' ? 'gap-[2.5px] py-0' : 'gap-1.5 py-0.5 px-0.5';
@@ -352,9 +472,9 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
       onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={(e) => finishDrag(e, true)}
-      onPointerCancel={(e) => finishDrag(e, false)}
-      className={`inline-flex items-center ${gapClass} touch-none select-none ${
+      onPointerUp={(e) => finishGesture(e, true)}
+      onPointerCancel={(e) => finishGesture(e, false)}
+      className={`inline-flex items-center ${gapClass} touch-pan-y select-none ${
         disabled ? 'pointer-events-none opacity-75' : 'cursor-pointer'
       }`}
     >
@@ -384,7 +504,7 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
               setCommittedStars(star);
               onCommit(star);
             }}
-            className={`${btnDimClass} flex items-center justify-center rounded-md transition-transform duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#C60100]`}
+            className={`${btnDimClass} flex items-center justify-center rounded-md transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-[#C60100]`}
           >
             <HalfStarIcon
               state={state}

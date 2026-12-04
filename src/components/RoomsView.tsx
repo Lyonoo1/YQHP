@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
+import type { ShowToastFn } from '../lib/toast';
 import {
   BENCH_DEFAULT_PER_TEAM,
   BENCH_MAX_PER_TEAM,
@@ -103,7 +104,7 @@ interface RoomsViewProps {
   openCreateSeq?: number;
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
-  onToast: (msg: string) => void;
+  onToast: ShowToastFn;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
   hasDetailOverlay?: boolean;

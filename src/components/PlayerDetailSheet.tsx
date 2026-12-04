@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import type { ShowToastFn } from '../lib/toast';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
 import { sampleHotCommentTags } from '../shared/hotCommentTags';
@@ -52,7 +53,7 @@ interface PlayerDetailSheetProps {
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onPlayerPatch?: (patch: PlayerPatchResponse) => void;
-  onToast: (msg: string) => void;
+  onToast: ShowToastFn;
   onViewActivity: (playerId: string) => void;
 }
 
@@ -345,12 +346,39 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     }
   };
 
+  const handleUndoInstantRate = async (prevStars: number | null) => {
+    setOptimisticMyStars(prevStars);
+    setSubmittingRate(true);
+    try {
+      const nextData =
+        prevStars !== null
+          ? onPlayerPatch
+            ? await api.ratePlayerCompact(player.id, prevStars, undefined, false)
+            : await api.ratePlayer(player.id, prevStars, undefined, false)
+          : onPlayerPatch
+            ? await api.deletePlayerRatingCompact(player.id)
+            : await api.deletePlayerRating(player.id);
+      applyServerResult(nextData);
+      onToast(
+        prevStars !== null
+          ? `已撤销，恢复对 ${player.nickname} 的 ${starsToHupuScore(prevStars)} 分`
+          : `已撤销对 ${player.nickname} 的今日打分`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '撤销失败');
+    } finally {
+      setOptimisticMyStars(null);
+      setSubmittingRate(false);
+    }
+  };
+
   const handleInstantRate = async (stars: number) => {
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    const wasRatedToday = player.myStars !== null;
+    const prevStars = player.myStars;
+    const wasRatedToday = prevStars !== null;
     setOptimisticMyStars(stars);
     setSubmittingRate(true);
     try {
@@ -363,6 +391,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         wasRatedToday
           ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
           : `已给 ${player.nickname} 打出今日 ${score} 分`,
+        {
+          actionLabel: '撤销',
+          onAction: () => {
+            void handleUndoInstantRate(prevStars);
+          },
+        },
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打分失败');

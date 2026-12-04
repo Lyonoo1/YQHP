@@ -303,4 +303,77 @@ test('self-rating is rejected; spectators can rate roster players but cannot be 
   }
 });
 
+test('deletePlayerRating removes only today rating, clears today comment stars and unread rating notification', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const raterReg = store.register({
+      nickname: '撤回评委',
+      account: 'UNDO01',
+      password: 'password123',
+    });
+    const targetReg = store.register({
+      nickname: '被评球手',
+      account: 'TARG01',
+      password: 'password123',
+    });
+    assert.equal(raterReg.ok && targetReg.ok, true);
+    if (!raterReg.ok || !targetReg.ok) return;
 
+    const rater = raterReg.user;
+    const target = targetReg.user;
+    const day1 = new Date('2026-12-01T14:00:00+08:00');
+    const day2 = new Date('2026-12-02T14:00:00+08:00');
+
+    store.ensureDailyFreshness(day1);
+    assert.equal(store.ratePlayer(rater, target.id, 4, '第一天评论', false, day1).ok, true);
+
+    // Day 2: rate + comment
+    assert.equal(store.ratePlayer(rater, target.id, 2.5, '第二天误打分', false, day2).ok, true);
+    let boot = store.getBootstrap(rater, day2);
+    let summary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(summary.ratingCount, 2);
+    assert.equal(summary.myStars, 2.5);
+
+    const targetBootBefore = store.getBootstrap(target, day2);
+    assert.equal(
+      (targetBootBefore.notifications ?? []).some(
+        (n) => n.kind === 'rating' && n.actorId === rater.id && n.stars === 2.5,
+      ),
+      true,
+    );
+
+    // Undo Day 2 rating
+    const delRes = store.deletePlayerRating(rater, target.id, day2);
+    assert.equal(delRes.ok, true);
+    if (delRes.ok) assert.equal(delRes.deleted, true);
+
+    boot = store.getBootstrap(rater, day2);
+    summary = boot.players.find((p) => p.id === target.id)!;
+    assert.equal(summary.ratingCount, 1);
+    assert.equal(summary.averageScore, 8);
+    assert.equal(summary.myStars, null);
+
+    // Day 2 comment authorStars cleared, Day 1 comment authorStars preserved
+    const comments = boot.commentsByPlayer[target.id];
+    const day2Comment = comments.find((c) => c.content === '第二天误打分');
+    const day1Comment = comments.find((c) => c.content === '第一天评论');
+    assert.equal(day2Comment?.authorStars, null);
+    assert.equal(day1Comment?.authorStars, 4);
+
+    // Day 2 unread rating notification removed
+    const targetBootAfter = store.getBootstrap(target, day2);
+    assert.equal(
+      (targetBootAfter.notifications ?? []).some(
+        (n) => n.kind === 'rating' && n.actorId === rater.id && n.stars === 2.5,
+      ),
+      false,
+    );
+
+    // Calling delete again is idempotent
+    const secondDel = store.deletePlayerRating(rater, target.id, day2);
+    assert.equal(secondDel.ok, true);
+    if (secondDel.ok) assert.equal(secondDel.deleted, false);
+  } finally {
+    cleanup();
+  }
+});

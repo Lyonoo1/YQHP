@@ -607,6 +607,16 @@ async function startServer() {
     respondWithPlayerMutation(req, res, targetPlayerId);
   });
 
+  router.delete('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
+    const targetPlayerId = String(req.params.playerId);
+    const result = store.deletePlayerRating(req.user!, targetPlayerId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    respondWithPlayerMutation(req, res, targetPlayerId);
+  });
+
   router.post('/api/players/:playerId/comments', requireAuth, (req: AuthedRequest, res: Response) => {
     const { content, anonymous } = req.body ?? {};
     const targetPlayerId = String(req.params.playerId);

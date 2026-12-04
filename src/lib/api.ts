@@ -218,6 +218,18 @@ export const api = {
     });
   },
 
+  deletePlayerRating(playerId: string): Promise<BootstrapResponse> {
+    return request(`/api/players/${encodeURIComponent(playerId)}/rate`, {
+      method: 'DELETE',
+    });
+  },
+
+  deletePlayerRatingCompact(playerId: string): Promise<PlayerPatchResponse> {
+    return request(`/api/players/${encodeURIComponent(playerId)}/rate?compact=1`, {
+      method: 'DELETE',
+    });
+  },
+
   addComment(
     playerId: string,
     content: string,

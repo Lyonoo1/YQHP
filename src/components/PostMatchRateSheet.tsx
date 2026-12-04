@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
+import type { ShowToastFn } from '../lib/toast';
 import { getRoomTeams, isRosterUser, starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -19,7 +20,7 @@ interface PostMatchRateSheetProps {
   onClose: () => void;
   onSelectPlayer: (playerId: string) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
-  onToast: (msg: string) => void;
+  onToast: ShowToastFn;
   dismissDisabled?: boolean;
 }
 
@@ -82,15 +83,55 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 
   const ratedCount = members.filter((m) => m.player.myStars !== null).length;
 
+  const handleUndoRate = async (target: PlayerSummary, prevStars: number | null) => {
+    setSubmittingPlayerId(target.id);
+    if (prevStars !== null) {
+      setOptimisticStarsByPlayer((prev) => ({ ...prev, [target.id]: prevStars }));
+    }
+    try {
+      const next =
+        prevStars !== null
+          ? await api.ratePlayer(target.id, prevStars, undefined, false)
+          : await api.deletePlayerRating(target.id);
+      onDataUpdate(next);
+      onToast(
+        prevStars !== null
+          ? `已撤销，恢复对 ${target.nickname} 的 ${starsToHupuScore(prevStars)} 分`
+          : `已撤销对 ${target.nickname} 的今日打分`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '撤销失败，请稍后重试');
+    } finally {
+      setOptimisticStarsByPlayer((prev) => {
+        if (!(target.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[target.id];
+        return copy;
+      });
+      setSubmittingPlayerId(null);
+    }
+  };
+
   const handleRate = async (target: PlayerSummary, stars: number) => {
     if (!currentUser) return;
+    const prevStars = target.myStars;
     setOptimisticStarsByPlayer((prev) => ({ ...prev, [target.id]: stars }));
     setSubmittingPlayerId(target.id);
     try {
       const next = await api.ratePlayer(target.id, stars, undefined, false);
       onDataUpdate(next);
       const score = starsToHupuScore(stars);
-      onToast(`已给 ${target.nickname} 打出今日 ${score} 分`);
+      onToast(
+        prevStars !== null
+          ? `已更新今日对 ${target.nickname} 的评分为 ${score} 分`
+          : `已给 ${target.nickname} 打出今日 ${score} 分`,
+        {
+          actionLabel: '撤销',
+          onAction: () => {
+            void handleUndoRate(target, prevStars);
+          },
+        },
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打分失败，请稍后重试');
     } finally {

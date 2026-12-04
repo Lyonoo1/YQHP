@@ -3063,6 +3063,58 @@ export class ParkHupuStore {
     return { ok: true };
   }
 
+  public deletePlayerRating(
+    author: PublicPlayer,
+    playerId: string,
+    now: Date = new Date(),
+  ): { ok: true; deleted: boolean } | { ok: false; error: string } {
+    this.ensureDailyFreshness(now);
+    if (author.id === playerId) {
+      return { ok: false, error: '不能操作自己的评分' };
+    }
+    const target = this.db.users.find((u) => u.id === playerId);
+    if (!target || !isRosterUser(target)) {
+      return { ok: false, error: '球员不存在' };
+    }
+
+    const todayKey = getShanghaiDateKey(now);
+    const prevLength = this.db.ratings.length;
+    this.db.ratings = this.db.ratings.filter(
+      (r) => !(r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey),
+    );
+    const deleted = this.db.ratings.length < prevLength;
+
+    if (deleted) {
+      for (const c of this.db.comments) {
+        if (
+          c.playerId === playerId &&
+          c.authorId === author.id &&
+          !c.anonymous &&
+          getShanghaiDateKey(new Date(c.createdAt)) === todayKey
+        ) {
+          c.authorStars = null;
+        }
+      }
+
+      if (Array.isArray(this.db.notifications)) {
+        this.db.notifications = this.db.notifications.filter(
+          (n) =>
+            !(
+              n.recipientId === target.id &&
+              n.kind === 'rating' &&
+              n.actorId === author.id &&
+              !n.read &&
+              getShanghaiDateKey(new Date(n.createdAt)) === todayKey
+            ),
+        );
+      }
+
+      this.saveToDisk();
+    }
+
+    return { ok: true, deleted };
+  }
+
   public addComment(
     author: PublicPlayer,
     playerId: string,
