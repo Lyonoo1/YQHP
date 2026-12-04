@@ -7,6 +7,7 @@ import type {
   BootstrapResponse,
   DailyCommentPromptPack,
   DailyCommentPromptsAdminStatus,
+  DailyStyleTitleBuckets,
   PublicPlayer,
 } from '../src/shared/types';
 import type { AiStore } from './aiStore';
@@ -17,11 +18,15 @@ import {
 
 export const DAILY_TAG_BUCKET_TARGET = 15;
 export const DAILY_UNRATED_PROMPT_TARGET = 20;
-export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 960;
-export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 20_000;
+export const DAILY_TITLE_ELITE_TARGET = 8;
+export const DAILY_TITLE_ROAST_TARGET = 6;
+export const DAILY_TITLE_HYPE_TARGET = 4;
+export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 1150;
+export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 35_000;
 const MIN_TOTAL_VALID_TAGS = 6;
 const MIN_VALID_PROMPTS = 4;
-const STORE_VERSION = 1;
+const MIN_TOTAL_VALID_TITLES = 6;
+const STORE_VERSION = 2;
 
 const PRIVACY_DENY_PATTERN =
   /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者|微信号|手机号|身份证|真实姓名)/;
@@ -60,6 +65,7 @@ interface DailyCommentPromptsDiskState {
   lastStatus: 'idle' | 'completed' | 'error';
   lastError: string | null;
   model: string | null;
+  webSearchUsed: boolean;
   tokenUsage: {
     promptTokens: number;
     completionTokens: number;
@@ -70,6 +76,7 @@ interface DailyCommentPromptsDiskState {
   roast: string[];
   neutral: string[];
   unratedPrompts: string[];
+  styleTitles: DailyStyleTitleBuckets;
 }
 
 export interface ParsedDailyCommentPack {
@@ -77,6 +84,11 @@ export interface ParsedDailyCommentPack {
   roast: string[];
   neutral: string[];
   unratedPrompts: string[];
+  styleTitles: DailyStyleTitleBuckets;
+}
+
+function createEmptyStyleTitles(): DailyStyleTitleBuckets {
+  return { elite: [], roast: [], hype: [] };
 }
 
 function stripThinkBlocks(text: string): string {
@@ -144,6 +156,9 @@ function tryParseJsonPack(cleaned: string): {
   roast: string[];
   neutral: string[];
   unratedPrompts: string[];
+  titleElite: string[];
+  titleRoast: string[];
+  titleHype: string[];
 } | null {
   const candidates: string[] = [...extractFencedBodies(cleaned), cleaned];
   const firstObj = cleaned.indexOf('{');
@@ -166,14 +181,37 @@ function tryParseJsonPack(cleaned: string): {
         }
         return [];
       };
+      const nestedTitles =
+        obj.styleTitles && typeof obj.styleTitles === 'object' && !Array.isArray(obj.styleTitles)
+          ? (obj.styleTitles as Record<string, unknown>)
+          : null;
+
       const praise = toStrings(obj.p ?? obj.P ?? obj.praise ?? obj['夸赞']);
       const roast = toStrings(obj.r ?? obj.R ?? obj.roast ?? obj['吐槽']);
       const neutral = toStrings(obj.n ?? obj.N ?? obj.neutral ?? obj['中立']);
       const unratedPrompts = toStrings(
         obj.g ?? obj.G ?? obj.prompts ?? obj.guides ?? obj.unratedPrompts ?? obj['引导语'],
       );
-      if (praise.length + roast.length + neutral.length + unratedPrompts.length > 0) {
-        return { praise, roast, neutral, unratedPrompts };
+      const titleElite = toStrings(
+        obj.te ?? obj.TE ?? obj.elite ?? obj.eliteTitles ?? nestedTitles?.elite ?? obj['高分称号'],
+      );
+      const titleRoast = toStrings(
+        obj.tr ?? obj.TR ?? obj.roastTitles ?? nestedTitles?.roast ?? obj['低分称号'],
+      );
+      const titleHype = toStrings(
+        obj.th ?? obj.TH ?? obj.hypeTitles ?? nestedTitles?.hype ?? obj['热议称号'],
+      );
+      if (
+        praise.length +
+          roast.length +
+          neutral.length +
+          unratedPrompts.length +
+          titleElite.length +
+          titleRoast.length +
+          titleHype.length >
+        0
+      ) {
+        return { praise, roast, neutral, unratedPrompts, titleElite, titleRoast, titleHype };
       }
     } catch {
       // Ignore malformed JSON candidate
@@ -182,8 +220,19 @@ function tryParseJsonPack(cleaned: string): {
   return null;
 }
 
-function resolveSectionBucket(rawHeader: string): 'p' | 'r' | 'n' | 'g' | null {
+type SectionBucket = 'p' | 'r' | 'n' | 'g' | 'te' | 'tr' | 'th';
+
+function resolveSectionBucket(rawHeader: string): SectionBucket | null {
   const h = rawHeader.replace(/[*_`（）()【】[\]\s]/g, '').toLowerCase();
+  if (h === 'te' || h === 'elite' || h === 'elitetitles' || h.includes('高分称号') || h.includes('封神称号')) {
+    return 'te';
+  }
+  if (h === 'tr' || h === 'roasttitles' || h.includes('低分称号') || h.includes('玩梗称号')) {
+    return 'tr';
+  }
+  if (h === 'th' || h === 'hypetitles' || h.includes('热议称号') || h.includes('话题称号')) {
+    return 'th';
+  }
   if (h === 'p' || h === 'praise' || h.startsWith('夸')) return 'p';
   if (h === 'r' || h === 'roast' || h.startsWith('吐槽') || h.startsWith('玩梗')) return 'r';
   if (h === 'n' || h === 'neutral' || h.startsWith('中立')) return 'n';
@@ -201,24 +250,39 @@ function resolveSectionBucket(rawHeader: string): 'p' | 'r' | 'n' | 'g' | null {
 }
 
 /**
- * Parses compact JSON (`{"p":[...],"r":[...],"n":[...],"g":[...]}`) as primary format,
- * with fallbacks for labeled pipe/comma lines (`P:/R:/N:/G:` or Chinese headers)
- * and bare 4-line delimited output. Never throws.
+ * Parses compact JSON (`{"p":[...],"r":[...],"n":[...],"g":[...],"te":[...],"tr":[...],"th":[...]}`)
+ * as primary format, with fallbacks for labeled pipe/comma lines (`P:/R:/N:/G:/TE:/TR:/TH:` or Chinese headers)
+ * and bare 4-line / 7-line delimited output. Never throws.
  */
 export function parseDailyCommentPackOutput(rawText: string): ParsedDailyCommentPack {
   if (!rawText || typeof rawText !== 'string') {
-    return { praise: [], roast: [], neutral: [], unratedPrompts: [] };
+    return {
+      praise: [],
+      roast: [],
+      neutral: [],
+      unratedPrompts: [],
+      styleTitles: createEmptyStyleTitles(),
+    };
   }
 
   const cleaned = stripThinkBlocks(rawText);
   if (!cleaned) {
-    return { praise: [], roast: [], neutral: [], unratedPrompts: [] };
+    return {
+      praise: [],
+      roast: [],
+      neutral: [],
+      unratedPrompts: [],
+      styleTitles: createEmptyStyleTitles(),
+    };
   }
 
   let rawPraise: string[] = [];
   let rawRoast: string[] = [];
   let rawNeutral: string[] = [];
   let rawPrompts: string[] = [];
+  let rawTitleElite: string[] = [];
+  let rawTitleRoast: string[] = [];
+  let rawTitleHype: string[] = [];
 
   // 1. Primary: compact JSON object
   const jsonParsed = tryParseJsonPack(cleaned);
@@ -227,18 +291,24 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
     rawRoast = jsonParsed.roast;
     rawNeutral = jsonParsed.neutral;
     rawPrompts = jsonParsed.unratedPrompts;
+    rawTitleElite = jsonParsed.titleElite;
+    rawTitleRoast = jsonParsed.titleRoast;
+    rawTitleHype = jsonParsed.titleHype;
   } else {
-    // 2. Fallback: labeled lines (P:/R:/N:/G: or 夸赞:/吐槽:/中立:/引导语:, single-line or multi-line)
+    // 2. Fallback: labeled lines (P:/R:/N:/G:/TE:/TR:/TH: or Chinese headers)
     const fenced = extractFencedBodies(cleaned);
     const bodyText = fenced[0] ?? cleaned;
     const lines = bodyText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    let currentBucket: 'p' | 'r' | 'n' | 'g' | null = null;
+    let currentBucket: SectionBucket | null = null;
 
-    const pushToBucket = (bucket: 'p' | 'r' | 'n' | 'g', parts: string[]) => {
+    const pushToBucket = (bucket: SectionBucket, parts: string[]) => {
       if (bucket === 'p') rawPraise.push(...parts);
       else if (bucket === 'r') rawRoast.push(...parts);
       else if (bucket === 'n') rawNeutral.push(...parts);
-      else rawPrompts.push(...parts);
+      else if (bucket === 'g') rawPrompts.push(...parts);
+      else if (bucket === 'te') rawTitleElite.push(...parts);
+      else if (bucket === 'tr') rawTitleRoast.push(...parts);
+      else rawTitleHype.push(...parts);
     };
 
     for (const line of lines) {
@@ -258,16 +328,29 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
       }
     }
 
-    // 3. Last-resort fallback: exactly 4 unlabeled delimited lines mapped to P/R/N/G
+    // 3. Last-resort fallback: bare 4-line or 7-line delimited output
+    const totalCollected =
+      rawPraise.length +
+      rawRoast.length +
+      rawNeutral.length +
+      rawPrompts.length +
+      rawTitleElite.length +
+      rawTitleRoast.length +
+      rawTitleHype.length;
     if (
-      rawPraise.length + rawRoast.length + rawNeutral.length + rawPrompts.length === 0 &&
-      lines.length === 4 &&
+      totalCollected === 0 &&
+      (lines.length === 4 || lines.length === 7) &&
       lines.slice(0, 3).every((l) => /[|｜、,，]/.test(l))
     ) {
       rawPraise = splitCompactRow(lines[0]);
       rawRoast = splitCompactRow(lines[1]);
       rawNeutral = splitCompactRow(lines[2]);
       rawPrompts = splitCompactRow(lines[3]);
+      if (lines.length === 7) {
+        rawTitleElite = splitCompactRow(lines[4]);
+        rawTitleRoast = splitCompactRow(lines[5]);
+        rawTitleHype = splitCompactRow(lines[6]);
+      }
     }
   }
 
@@ -278,7 +361,23 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
   const neutral = sanitizeList(rawNeutral, 2, 18, DAILY_TAG_BUCKET_TARGET, seenTags);
   const unratedPrompts = sanitizeList(rawPrompts, 6, 28, DAILY_UNRATED_PROMPT_TARGET);
 
-  return { praise, roast, neutral, unratedPrompts };
+  // Enforce strict 2-6 char length & cross-bucket uniqueness across styleTitles (elite > roast > hype)
+  const seenTitles = new Set<string>();
+  const elite = sanitizeList(rawTitleElite, 2, 6, DAILY_TITLE_ELITE_TARGET, seenTitles);
+  const roastTitles = sanitizeList(rawTitleRoast, 2, 6, DAILY_TITLE_ROAST_TARGET, seenTitles);
+  const hype = sanitizeList(rawTitleHype, 2, 6, DAILY_TITLE_HYPE_TARGET, seenTitles);
+
+  return {
+    praise,
+    roast,
+    neutral,
+    unratedPrompts,
+    styleTitles: {
+      elite,
+      roast: roastTitles,
+      hype,
+    },
+  };
 }
 
 function getSeasonLabel(month: number): string {
@@ -391,16 +490,15 @@ export function buildDailyCommentPromptRequest(params: {
   const theme = pickDailyStyleTheme(params.dateKey);
 
   const systemPrompt = [
-    '你是园区虎扑篮球社区文案官。严格只输出1个合法JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_TAG_BUCKET_TARGET}个夸球手热词,2-9字],"r":[${DAILY_TAG_BUCKET_TARGET}个善意吐槽玩梗热词,2-9字],"n":[${DAILY_TAG_BUCKET_TARGET}个中立球风热词,2-9字],"g":[${DAILY_UNRATED_PROMPT_TARGET}句邀请球友给TA打分/写锐评的引导语,10-20字]}`,
-    '格式示例：{"p":["三分雨","攻防一体"],"r":["手感冰凉","眼神防守"],"n":["慢热稳健","蓝领拼图"],"g":["今天手感滚烫还是打铁？点我开评","是园区MVP还是卧底？来打首分"]}',
-    '要求：接地气NBA/CBA/虎扑/熟人野球风，g必须是引导打分或评论的互动句，不提具体人名、账号或隐私，全员通用、互不重复。',
+    '你是园区虎扑篮球社区文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星外号/名场面，再结合园区野球氛围，严格只输出1个合法JSON对象，不要解释或Markdown：',
+    `{"p":[${DAILY_TAG_BUCKET_TARGET}个夸球手热词,2-9字],"r":[${DAILY_TAG_BUCKET_TARGET}个善意吐槽玩梗热词,2-9字],"n":[${DAILY_TAG_BUCKET_TARGET}个中立球风热词,2-9字],"g":[${DAILY_UNRATED_PROMPT_TARGET}句引导打分/锐评互动语,10-20字],"te":[${DAILY_TITLE_ELITE_TARGET}个高分封神称号,2-6字],"tr":[${DAILY_TITLE_ROAST_TARGET}个低分玩梗称号,2-6字],"th":[${DAILY_TITLE_HYPE_TARGET}个话题热议称号,2-6字]}`,
+    '要求：称号融合虎扑/NBA/CBA最新热梗+适量球星名场面梗+少量自然「园区」熟人称呼(勿生硬全加园区前缀)，严格2-6字；g为互动引导句；全员通用、互不重复，严禁提具体站内人名、账号或隐私。',
   ].join('\n');
 
   const userLines = [
     `日期:${params.dateKey}(${weekday}·${season}) 风格:${theme}`,
     params.vibeSnippets ? `近期球场氛围灵感:${params.vibeSnippets}` : '',
-    `请直接输出包含 p(${DAILY_TAG_BUCKET_TARGET})、r(${DAILY_TAG_BUCKET_TARGET})、n(${DAILY_TAG_BUCKET_TARGET})、g(${DAILY_UNRATED_PROMPT_TARGET}) 的紧凑JSON：`,
+    `请直接输出包含 p(${DAILY_TAG_BUCKET_TARGET})、r(${DAILY_TAG_BUCKET_TARGET})、n(${DAILY_TAG_BUCKET_TARGET})、g(${DAILY_UNRATED_PROMPT_TARGET})、te(${DAILY_TITLE_ELITE_TARGET})、tr(${DAILY_TITLE_ROAST_TARGET})、th(${DAILY_TITLE_HYPE_TARGET}) 的紧凑JSON：`,
   ].filter(Boolean);
 
   return {
@@ -419,11 +517,13 @@ function createEmptyDiskState(): DailyCommentPromptsDiskState {
     lastStatus: 'idle',
     lastError: null,
     model: null,
+    webSearchUsed: false,
     tokenUsage: null,
     praise: [],
     roast: [],
     neutral: [],
     unratedPrompts: [],
+    styleTitles: createEmptyStyleTitles(),
   };
 }
 
@@ -497,13 +597,52 @@ export class DailyCommentPromptService {
           : [];
         const unratedPrompts = cleanArr(parsed.unratedPrompts, 6, 28, DAILY_UNRATED_PROMPT_TARGET);
 
+        const seenTitles = new Set<string>();
+        const rawStyleTitles =
+          parsed.styleTitles && typeof parsed.styleTitles === 'object'
+            ? parsed.styleTitles
+            : createEmptyStyleTitles();
+        const titleElite = Array.isArray(rawStyleTitles.elite)
+          ? sanitizeList(
+              rawStyleTitles.elite.filter((x): x is string => typeof x === 'string'),
+              2,
+              6,
+              DAILY_TITLE_ELITE_TARGET,
+              seenTitles,
+            )
+          : [];
+        const titleRoast = Array.isArray(rawStyleTitles.roast)
+          ? sanitizeList(
+              rawStyleTitles.roast.filter((x): x is string => typeof x === 'string'),
+              2,
+              6,
+              DAILY_TITLE_ROAST_TARGET,
+              seenTitles,
+            )
+          : [];
+        const titleHype = Array.isArray(rawStyleTitles.hype)
+          ? sanitizeList(
+              rawStyleTitles.hype.filter((x): x is string => typeof x === 'string'),
+              2,
+              6,
+              DAILY_TITLE_HYPE_TARGET,
+              seenTitles,
+            )
+          : [];
+
         const lastStatus =
           parsed.lastStatus === 'completed' || parsed.lastStatus === 'error'
             ? parsed.lastStatus
             : 'idle';
 
+        // Preserve persisted version (e.g. 1) so v1 caches without styleTitles trigger a one-time v2 backfill
+        const persistedVersion =
+          typeof parsed.version === 'number' && Number.isFinite(parsed.version)
+            ? parsed.version
+            : 1;
+
         return {
-          version: STORE_VERSION,
+          version: persistedVersion,
           generatedDateKey:
             typeof parsed.generatedDateKey === 'string' ? parsed.generatedDateKey : null,
           generatedAt: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : null,
@@ -513,6 +652,7 @@ export class DailyCommentPromptService {
           lastStatus,
           lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
           model: typeof parsed.model === 'string' ? parsed.model : null,
+          webSearchUsed: Boolean(parsed.webSearchUsed),
           tokenUsage:
             parsed.tokenUsage &&
             typeof parsed.tokenUsage.promptTokens === 'number' &&
@@ -530,6 +670,11 @@ export class DailyCommentPromptService {
           roast,
           neutral,
           unratedPrompts,
+          styleTitles: {
+            elite: titleElite,
+            roast: titleRoast,
+            hype: titleHype,
+          },
         };
       }
     } catch (err) {
@@ -554,6 +699,14 @@ export class DailyCommentPromptService {
     return tagCount >= MIN_TOTAL_VALID_TAGS && this.state.unratedPrompts.length >= MIN_VALID_PROMPTS;
   }
 
+  private hasValidStyleTitles(): boolean {
+    const titleCount =
+      this.state.styleTitles.elite.length +
+      this.state.styleTitles.roast.length +
+      this.state.styleTitles.hype.length;
+    return titleCount >= MIN_TOTAL_VALID_TITLES;
+  }
+
   public getPublicPack(nowMs: number = this.nowFn()): DailyCommentPromptPack {
     const todayDateKey = getShanghaiDateParts(nowMs).dateKey;
     if (!this.aiStore.isDailyCommentPromptsEnabled() || !this.hasValidPersistedPack()) {
@@ -563,6 +716,8 @@ export class DailyCommentPromptService {
         roast: [],
         neutral: [],
         unratedPrompts: [],
+        styleTitles: createEmptyStyleTitles(),
+        webSearchUsed: false,
         generatedAt: null,
         source: 'fallback',
       };
@@ -574,6 +729,12 @@ export class DailyCommentPromptService {
       roast: [...this.state.roast],
       neutral: [...this.state.neutral],
       unratedPrompts: [...this.state.unratedPrompts],
+      styleTitles: {
+        elite: [...this.state.styleTitles.elite],
+        roast: [...this.state.styleTitles.roast],
+        hype: [...this.state.styleTitles.hype],
+      },
+      webSearchUsed: this.state.webSearchUsed,
       generatedAt: this.state.generatedAt,
       source: 'ai',
     };
@@ -592,6 +753,7 @@ export class DailyCommentPromptService {
       lastError: this.state.lastError,
       inFlight: this.inFlightPromise !== null,
       model: this.state.model,
+      webSearchUsed: this.state.webSearchUsed,
       tokenUsage: this.state.tokenUsage ? { ...this.state.tokenUsage } : null,
       pack: this.getPublicPack(nowMs),
     };
@@ -599,7 +761,8 @@ export class DailyCommentPromptService {
 
   /**
    * Automatic daily 00:00 (Asia/Shanghai) check + missed-window catch-up.
-   * Hard guarantee: at most 1 automatic upstream call per Shanghai calendar day.
+   * Hard guarantee: at most 1 automatic upstream v2 call per Shanghai calendar day
+   * (with a single one-time backfill if today's persisted cache is legacy v1 without styleTitles).
    * Never retries automatically on upstream error or parse failure.
    */
   public async checkAndRefreshIfDue(
@@ -619,7 +782,10 @@ export class DailyCommentPromptService {
       return { triggered: false, status };
     }
     if (this.state.lastAttemptDateKey === todayDateKey) {
-      return { triggered: false, status: this.getAdminStatus(nowMs) };
+      const needsV2Backfill = this.state.version < STORE_VERSION && !this.hasValidStyleTitles();
+      if (!needsV2Backfill) {
+        return { triggered: false, status: this.getAdminStatus(nowMs) };
+      }
     }
 
     const status = await this.executeRefresh({
@@ -671,7 +837,8 @@ export class DailyCommentPromptService {
     const parts = getShanghaiDateParts(startedAtMs);
     const todayDateKey = parts.dateKey;
 
-    // Stamp & persist attempt date immediately so crashes or concurrent ticks can never fire twice today
+    // Stamp & persist version + attempt date immediately so crashes or concurrent ticks can never fire twice today
+    this.state.version = STORE_VERSION;
     this.state.lastAttemptDateKey = todayDateKey;
     this.state.lastAttemptAt = new Date(startedAtMs).toISOString();
     this.saveToDisk();
@@ -701,6 +868,9 @@ export class DailyCommentPromptService {
           maxTokens: DAILY_COMMENT_PROMPTS_MAX_TOKENS,
           timeoutMs: DAILY_COMMENT_PROMPTS_TIMEOUT_MS,
           jsonMode: true,
+          enableSearch: true,
+          forcedSearch: true,
+          searchStrategy: 'turbo',
         });
         rawContent = res.content ?? '';
         exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;
@@ -710,15 +880,25 @@ export class DailyCommentPromptService {
         const parsed = parseDailyCommentPackOutput(rawContent);
         const totalTags =
           parsed.praise.length + parsed.roast.length + parsed.neutral.length;
+        const totalTitles =
+          parsed.styleTitles.elite.length +
+          parsed.styleTitles.roast.length +
+          parsed.styleTitles.hype.length;
 
-        if (totalTags < MIN_TOTAL_VALID_TAGS || parsed.unratedPrompts.length < MIN_VALID_PROMPTS) {
+        if (
+          totalTags < MIN_TOTAL_VALID_TAGS ||
+          parsed.unratedPrompts.length < MIN_VALID_PROMPTS ||
+          totalTitles < MIN_TOTAL_VALID_TITLES
+        ) {
           callStatus = 'error';
-          callError = `模型返回词条不足（热词 ${totalTags} 条，引导语 ${parsed.unratedPrompts.length} 条），已保留原词库兜底`;
+          callError = `模型返回词条不足（热词 ${totalTags} 条，引导语 ${parsed.unratedPrompts.length} 条，称号 ${totalTitles} 条），已保留原词库兜底`;
         } else {
           this.state.praise = parsed.praise;
           this.state.roast = parsed.roast;
           this.state.neutral = parsed.neutral;
           this.state.unratedPrompts = parsed.unratedPrompts;
+          this.state.styleTitles = parsed.styleTitles;
+          this.state.webSearchUsed = Boolean(res.webSearchUsed);
           this.state.generatedDateKey = todayDateKey;
           this.state.generatedAt = new Date(this.nowFn()).toISOString();
         }
@@ -768,7 +948,7 @@ export class DailyCommentPromptService {
           durationMs,
           status: callStatus,
           errorMessage: callError,
-          presetTag: params.manual ? '每日评论词库(手动)' : '每日评论词库',
+          presetTag: params.manual ? '每日词库与称号(手动)' : '每日词库与称号',
           createdAt: new Date(finishedAtMs).toISOString(),
         });
       }

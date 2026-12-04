@@ -36,6 +36,9 @@ export interface SuggestionLlmCallInput {
   maxTokens: number;
   timeoutMs: number;
   jsonMode?: boolean;
+  enableSearch?: boolean;
+  forcedSearch?: boolean;
+  searchStrategy?: 'turbo' | 'standard' | 'pro';
 }
 
 export interface SuggestionLlmCallOutput {
@@ -43,6 +46,7 @@ export interface SuggestionLlmCallOutput {
   promptTokens?: number | null;
   completionTokens?: number | null;
   totalTokens?: number | null;
+  webSearchUsed?: boolean;
 }
 
 export type SuggestionLlmExecutor = (
@@ -237,6 +241,59 @@ function buildCompactParkSummary(bootstrap: BootstrapResponse): string {
   ].join('\n');
 }
 
+function degradeOptionalLlmParams(
+  params: Record<string, unknown>,
+  errorMsg: string,
+): Record<string, unknown> | null {
+  const next = { ...params };
+  let changed = false;
+
+  if (/response_format|json_object/i.test(errorMsg) && 'response_format' in next) {
+    delete next.response_format;
+    changed = true;
+  }
+  if (/search_options|forced_search|search_strategy/i.test(errorMsg) && 'search_options' in next) {
+    delete next.search_options;
+    changed = true;
+  }
+  if (/enable_search/i.test(errorMsg) && ('enable_search' in next || 'search_options' in next)) {
+    delete next.enable_search;
+    delete next.search_options;
+    changed = true;
+  }
+  if (/enable_thinking/i.test(errorMsg) && 'enable_thinking' in next) {
+    delete next.enable_thinking;
+    changed = true;
+  }
+
+  // Staircase fallback when an OpenAI-compatible gateway returns a generic 400 on combined options
+  if (
+    !changed &&
+    /unsupported|invalid|unknown|not allowed|not support|unrecognized|extra_forbidden|conflict|search|json|format|thinking/i.test(
+      errorMsg,
+    )
+  ) {
+    if ('response_format' in next && 'enable_search' in next) {
+      delete next.response_format;
+      changed = true;
+    } else if ('search_options' in next) {
+      delete next.search_options;
+      changed = true;
+    } else if ('enable_search' in next) {
+      delete next.enable_search;
+      changed = true;
+    } else if ('response_format' in next) {
+      delete next.response_format;
+      changed = true;
+    } else if ('enable_thinking' in next) {
+      delete next.enable_thinking;
+      changed = true;
+    }
+  }
+
+  return changed ? next : null;
+}
+
 export async function defaultSuggestionLlmExecutor(
   input: SuggestionLlmCallInput,
 ): Promise<SuggestionLlmCallOutput> {
@@ -247,7 +304,7 @@ export async function defaultSuggestionLlmExecutor(
     maxRetries: 0,
   });
 
-  const baseParams: Record<string, unknown> = {
+  let activeParams: Record<string, unknown> = {
     model: input.creds.model,
     messages: [
       { role: 'system', content: input.systemPrompt },
@@ -257,30 +314,45 @@ export async function defaultSuggestionLlmExecutor(
     temperature: 0.85,
     enable_thinking: false,
     ...(input.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...(input.enableSearch
+      ? {
+          enable_search: true,
+          search_options: {
+            forced_search: Boolean(input.forcedSearch),
+            search_strategy: input.searchStrategy ?? 'turbo',
+          },
+        }
+      : {}),
   };
 
-  let completion: OpenAI.Chat.Completions.ChatCompletion;
-  try {
-    completion = (await openai.chat.completions.create(
-      baseParams as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-    )) as OpenAI.Chat.Completions.ChatCompletion;
-  } catch (err) {
-    const status =
-      err && typeof err === 'object' && 'status' in err
-        ? (err as { status?: unknown }).status
-        : undefined;
-    const msg = err instanceof Error ? err.message : String(err ?? '');
-    // Fallback once only if an OpenAI-compatible gateway rejects enable_thinking or response_format
-    if (status === 400 && /enable_thinking|response_format|json_object/i.test(msg)) {
-      const fallbackParams = { ...baseParams };
-      if (/enable_thinking/i.test(msg)) delete fallbackParams.enable_thinking;
-      if (/response_format|json_object/i.test(msg)) delete fallbackParams.response_format;
+  let completion: OpenAI.Chat.Completions.ChatCompletion | null = null;
+  const maxCompatRetries = 3;
+
+  for (let attempt = 0; attempt <= maxCompatRetries; attempt += 1) {
+    try {
       completion = (await openai.chat.completions.create(
-        fallbackParams as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+        activeParams as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
       )) as OpenAI.Chat.Completions.ChatCompletion;
-    } else {
+      break;
+    } catch (err) {
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? (err as { status?: unknown }).status
+          : undefined;
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (status === 400 && attempt < maxCompatRetries) {
+        const degraded = degradeOptionalLlmParams(activeParams, msg);
+        if (degraded) {
+          activeParams = degraded;
+          continue;
+        }
+      }
       throw err;
     }
+  }
+
+  if (!completion) {
+    throw new Error('模型未返回有效响应');
   }
 
   return {
@@ -288,6 +360,7 @@ export async function defaultSuggestionLlmExecutor(
     promptTokens: completion.usage?.prompt_tokens ?? null,
     completionTokens: completion.usage?.completion_tokens ?? null,
     totalTokens: completion.usage?.total_tokens ?? null,
+    webSearchUsed: Boolean(activeParams.enable_search),
   };
 }
 

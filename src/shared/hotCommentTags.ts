@@ -5,7 +5,12 @@ import {
   getShanghaiWeekKeyFromDateKey,
   isDiningRoom,
 } from './scoring';
-import type { CommentRecord, MatchRoom, PlayerSummary } from './types';
+import type {
+  CommentRecord,
+  DailyStyleTitleBuckets,
+  MatchRoom,
+  PlayerSummary,
+} from './types';
 
 export type TagMood = 'praise' | 'roast' | 'neutral';
 
@@ -326,6 +331,7 @@ export interface DynamicCommentPromptOverlay {
   roast: string[];
   neutral: string[];
   unratedPrompts: string[];
+  styleTitles?: DailyStyleTitleBuckets;
 }
 
 interface NormalizedDynamicBank {
@@ -335,6 +341,7 @@ interface NormalizedDynamicBank {
   neutral: string[];
   all: string[];
   unratedPrompts: string[];
+  styleTitles: DailyStyleTitleBuckets;
 }
 
 let dynamicBank: NormalizedDynamicBank | null = null;
@@ -355,8 +362,8 @@ function cleanDynamicStrings(list: unknown, minLen: number, maxLen: number): str
 }
 
 /**
- * 注入每日 0 点由 AI 生成的当日评论热词与引导语覆盖层。
- * 传入 null 或空词包时自动回落至本地 1,000+ 静态词库。
+ * 注入每日 0 点由 AI 生成的当日评论热词、引导语与热门称号覆盖层。
+ * 传入 null 或空词包时自动回落至本地 1,000+ 静态词库与静态称号规则。
  */
 export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | null): void {
   if (!pack) {
@@ -374,7 +381,19 @@ export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | 
   const all = [...praise, ...roast, ...neutral];
   const unratedPrompts = cleanDynamicStrings(pack.unratedPrompts, 6, 36);
 
-  if (all.length === 0 && unratedPrompts.length === 0) {
+  // 清洗当日热门称号（2-8 字符去重，跨桶优先级 elite > roast > hype）
+  const titleElite = cleanDynamicStrings(pack.styleTitles?.elite, 2, 8);
+  const titleEliteSet = new Set(titleElite);
+  const titleRoast = cleanDynamicStrings(pack.styleTitles?.roast, 2, 8).filter(
+    (t) => !titleEliteSet.has(t),
+  );
+  const titleRoastSet = new Set(titleRoast);
+  const titleHype = cleanDynamicStrings(pack.styleTitles?.hype, 2, 8).filter(
+    (t) => !titleEliteSet.has(t) && !titleRoastSet.has(t),
+  );
+  const totalTitles = titleElite.length + titleRoast.length + titleHype.length;
+
+  if (all.length === 0 && unratedPrompts.length === 0 && totalTitles === 0) {
     dynamicBank = null;
     return;
   }
@@ -386,6 +405,11 @@ export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | 
     neutral,
     all,
     unratedPrompts,
+    styleTitles: {
+      elite: titleElite,
+      roast: titleRoast,
+      hype: titleHype,
+    },
   };
 }
 
@@ -644,7 +668,8 @@ function deterministicPick<T>(items: readonly T[], seed: string): T {
 /**
  * 严格遵循虎扑逻辑：
  * - 未达到最低评分样本（<2次评分）或中庸常规发挥（4.9–8.2分且无鲜明热评特征/极高热议度）不颁发称号（返回 null）；
- * - 突出高分、鲜明球风热评、低分名场面或高热议球手才展示对应 NBA/CBA/虎扑风称号。
+ * - 当当日 AI 热门称号有效时，按虎扑精选门槛优先发放当日联网热梗称号，seed 混入 dateKey 实现同日一致、次日换新；
+ * - 无 AI 称号时 100% 沿用本地静态库与关键词规则。
  */
 export function derivePlayerStyleTitle(
   player: Pick<
@@ -652,12 +677,63 @@ export function derivePlayerStyleTitle(
     'id' | 'averageScore' | 'ratingCount' | 'commentCount' | 'heatScore' | 'topComment'
   >,
   comments?: Pick<CommentRecord, 'content'>[],
+  dateKey?: string,
 ): PlayerStyleTitle | null {
   if (player.averageScore === null || player.ratingCount < 2) {
     return null;
   }
 
   const score = player.averageScore;
+  const aiTitles = dynamicBank?.styleTitles;
+  const hasAiTitles = Boolean(
+    aiTitles &&
+      (aiTitles.elite.length > 0 || aiTitles.roast.length > 0 || aiTitles.hype.length > 0),
+  );
+
+  if (hasAiTitles && aiTitles) {
+    const effectiveDateKey = dateKey || dynamicBank?.dateKey || '';
+    const dailySeed = `${player.id}-${Math.floor(score * 2)}-${effectiveDateKey}`;
+
+    // 1. 高分封神档（>= 9.0 且 >= 2人评）
+    if (score >= 9.0) {
+      const pool = aiTitles.elite.length > 0 ? aiTitles.elite : ELITE_TITLES;
+      return {
+        label: deterministicPick(pool, dailySeed),
+        tone: 'elite',
+      };
+    }
+
+    // 2. 亮眼主力档（>= 8.3 且 >= 3人评）
+    if (score >= 8.3 && player.ratingCount >= 3) {
+      const pool = aiTitles.elite.length > 0 ? aiTitles.elite : HIGH_STANDOUT_TITLES;
+      return {
+        label: deterministicPick(pool, dailySeed),
+        tone: 'elite',
+      };
+    }
+
+    // 3. 低分调侃档（<= 4.8 且 >= 2人评）
+    if (score <= 4.8) {
+      const pool = aiTitles.roast.length > 0 ? aiTitles.roast : ROAST_TITLES;
+      return {
+        label: deterministicPick(pool, dailySeed),
+        tone: 'roast',
+      };
+    }
+
+    // 4. 高热议焦点档（中游分数但评论极多）
+    if (player.commentCount >= 6 && player.ratingCount >= 3) {
+      const pool = aiTitles.hype.length > 0 ? aiTitles.hype : HYPE_TITLES;
+      return {
+        label: deterministicPick(pool, dailySeed),
+        tone: 'hype',
+      };
+    }
+
+    // 中段常规分数不颁发称号
+    return null;
+  }
+
   const seed = `${player.id}-${Math.floor(score * 2)}`;
 
   // 1. 优先结合球手热评关键词（如有人夸神准/大闸/组织/绝杀或吐槽打铁/呼吸权）

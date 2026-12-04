@@ -16,6 +16,7 @@ import {
 import { buildParkScoutSystemPrompt } from './server/aiContext';
 import { aiStore } from './server/aiStore';
 import { AiSuggestionService } from './server/aiSuggestions';
+import { extractChunkWebSearchHit, shouldAllowChatWebSearch } from './server/aiWebSearch';
 import { DailyCommentPromptService } from './server/dailyCommentPrompts';
 import { store } from './server/store';
 import { TempPosterStore } from './server/tempPosterStore';
@@ -1264,12 +1265,29 @@ async function startServer() {
 
       writeEvent('meta', { model: creds.model, enableThinking });
 
-      const baseParams: Record<string, unknown> = {
+      const latestUserMessage = cleanMessages[cleanMessages.length - 1]?.content ?? '';
+      const webSearchDecision = shouldAllowChatWebSearch({
+        userMessage: latestUserMessage,
+        presetTag,
+        bootstrap: bootstrapSnapshot,
+      });
+
+      let activeParams: Record<string, unknown> = {
         model: creds.model,
         messages: requestMessages,
         stream: true,
         stream_options: { include_usage: true },
         enable_thinking: enableThinking,
+        ...(webSearchDecision.allowSearch
+          ? {
+              enable_search: true,
+              search_options: {
+                forced_search: false,
+                search_strategy: 'turbo',
+                enable_source: true,
+              },
+            }
+          : {}),
       };
 
       type AiStreamChunk = {
@@ -1280,6 +1298,10 @@ async function startServer() {
             reasoning?: string | null;
           };
         }>;
+        search_info?: {
+          search_results?: unknown[];
+        } | null;
+        web_search?: unknown;
         usage?: {
           prompt_tokens?: number;
           completion_tokens?: number;
@@ -1288,35 +1310,104 @@ async function startServer() {
         } | null;
       };
 
-      let stream: AsyncIterable<AiStreamChunk>;
-      try {
-        stream = (await openai.chat.completions.create(
-          baseParams as unknown as Parameters<typeof openai.chat.completions.create>[0],
-          { signal: abortController.signal },
-        )) as unknown as AsyncIterable<AiStreamChunk>;
-      } catch (firstErr) {
-        const status =
-          firstErr && typeof firstErr === 'object' && 'status' in firstErr
-            ? (firstErr as { status?: unknown }).status
-            : undefined;
-        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr ?? '');
-        // Some OpenAI-compatible gateways reject stream_options; retry cleanly without it
-        if (status === 400 && /stream_options|include_usage/i.test(msg) && !clientClosed) {
-          const fallbackParams = { ...baseParams };
-          delete fallbackParams.stream_options;
+      const stripUnsupportedChatParams = (
+        params: Record<string, unknown>,
+        errMsg: string,
+      ): Record<string, unknown> | null => {
+        const next = { ...params };
+        let changed = false;
+        if (/stream_options|include_usage/i.test(errMsg) && 'stream_options' in next) {
+          delete next.stream_options;
+          changed = true;
+        }
+        if (
+          /search_options|forced_search|search_strategy|enable_source/i.test(errMsg) &&
+          'search_options' in next
+        ) {
+          delete next.search_options;
+          changed = true;
+        }
+        if (/enable_search/i.test(errMsg) && ('enable_search' in next || 'search_options' in next)) {
+          delete next.enable_search;
+          delete next.search_options;
+          changed = true;
+        }
+        if (/enable_thinking/i.test(errMsg) && 'enable_thinking' in next) {
+          delete next.enable_thinking;
+          changed = true;
+        }
+        if (
+          !changed &&
+          /unsupported|invalid|unknown|not allowed|not support|unrecognized|extra_forbidden|conflict|search|stream_options|thinking/i.test(
+            errMsg,
+          )
+        ) {
+          if ('search_options' in next) {
+            delete next.search_options;
+            changed = true;
+          } else if ('enable_search' in next) {
+            delete next.enable_search;
+            changed = true;
+          } else if ('stream_options' in next) {
+            delete next.stream_options;
+            changed = true;
+          } else if ('enable_thinking' in next) {
+            delete next.enable_thinking;
+            changed = true;
+          }
+        }
+        return changed ? next : null;
+      };
+
+      let stream: AsyncIterable<AiStreamChunk> | null = null;
+      const maxCompatRetries = 2;
+      for (let attempt = 0; attempt <= maxCompatRetries; attempt += 1) {
+        try {
           stream = (await openai.chat.completions.create(
-            fallbackParams as unknown as Parameters<typeof openai.chat.completions.create>[0],
+            activeParams as unknown as Parameters<typeof openai.chat.completions.create>[0],
             { signal: abortController.signal },
           )) as unknown as AsyncIterable<AiStreamChunk>;
-        } else {
-          throw firstErr;
+          break;
+        } catch (compatErr) {
+          const status =
+            compatErr && typeof compatErr === 'object' && 'status' in compatErr
+              ? (compatErr as { status?: unknown }).status
+              : undefined;
+          const msg = compatErr instanceof Error ? compatErr.message : String(compatErr ?? '');
+          if (status === 400 && attempt < maxCompatRetries && !clientClosed) {
+            const degraded = stripUnsupportedChatParams(activeParams, msg);
+            if (degraded) {
+              activeParams = degraded;
+              continue;
+            }
+          }
+          throw compatErr;
         }
       }
+
+      if (!stream) {
+        throw new Error('模型流式通道初始化失败');
+      }
+
+      let webSearchHit = false;
 
       for await (const chunk of stream) {
         if (clientClosed || abortController.signal.aborted) {
           callStatus = 'aborted';
           break;
+        }
+
+        if (!webSearchHit) {
+          const searchHit = extractChunkWebSearchHit(chunk);
+          if (searchHit.hit) {
+            webSearchHit = true;
+            writeEvent('web_search', {
+              used: true,
+              ...(typeof searchHit.sourceCount === 'number'
+                ? { sourceCount: searchHit.sourceCount }
+                : {}),
+            });
+          }
         }
 
         if (chunk.usage) {
@@ -1366,6 +1457,7 @@ async function startServer() {
             status: callStatus,
             durationMs: Date.now() - startedAtMs,
             ttftMs,
+            webSearched: webSearchHit,
           });
         }
       }

@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Globe,
   Maximize2,
   Minimize2,
   RefreshCw,
@@ -944,8 +945,19 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             smoothStateRef.current.pendingContent += delta;
             scheduleSmoothDrain();
           },
+          onWebSearch: (info) => {
+            if (!info.used || smoothStateRef.current.assistantId !== assistantId) return;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, webSearched: true } : m)),
+            );
+          },
           onDone: (meta) => {
             if (smoothStateRef.current.assistantId !== assistantId) return;
+            if (meta.webSearched) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, webSearched: true } : m)),
+              );
+            }
             smoothStateRef.current.networkDone = true;
             smoothStateRef.current.doneStatus = meta.status === 'aborted' ? 'aborted' : 'done';
             scheduleSmoothDrain();
@@ -1570,10 +1582,18 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
 
                 return (
                   <article key={msg.id} className="w-full flex flex-col items-start gap-1.5">
-                    {/* Quiet Unboxed Sender Label */}
-                    <span className="text-[11px] font-semibold tracking-wide text-[#8C939F] pl-1">
-                      园区 AI 球探
-                    </span>
+                    {/* Quiet Unboxed Sender Label + Optional Web Search Indicator */}
+                    <div className="flex items-center gap-1.5 pl-1">
+                      <span className="text-[11px] font-semibold tracking-wide text-[#8C939F]">
+                        园区 AI 球探
+                      </span>
+                      {msg.webSearched && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-[4px] bg-[#EFF6FF] text-[#2563EB] text-[10px] font-medium leading-tight">
+                          <Globe className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                          <span>已联网</span>
+                        </span>
+                      )}
+                    </div>
 
                     {/* Adaptive AI Bubble: pure white in lower half, seamlessly matches top crimson mist as it scrolls up */}
                     <div
@@ -1669,7 +1689,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                     {!isThisStreaming && msg.status !== 'error' && msg.content && (
                       <div className="w-full max-w-[95%] px-1 flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
                         <span>
-                          {msg.status === 'aborted' ? '已停止生成' : '基于园区实时数据'}
+                          {msg.status === 'aborted'
+                            ? '已停止生成'
+                            : msg.webSearched
+                              ? '已联网 · 基于园区实时数据'
+                              : '基于园区实时数据'}
                         </span>
                         <div className="flex items-center gap-0.5">
                           <button

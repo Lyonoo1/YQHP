@@ -26,7 +26,10 @@ function makeValidCompactOutput(tagPrefix = '新词'): string {
     { length: 20 },
     (_, i) => `${tagPrefix}今天这场表现值几分？点这里开评${i + 1}`,
   ).join('|');
-  return `P:${p}\nR:${r}\nN:${n}\nG:${g}`;
+  const te = Array.from({ length: 8 }, (_, i) => `${tagPrefix}神${i + 1}`).join('|');
+  const tr = Array.from({ length: 6 }, (_, i) => `${tagPrefix}铁${i + 1}`).join('|');
+  const th = Array.from({ length: 4 }, (_, i) => `${tagPrefix}热${i + 1}`).join('|');
+  return `P:${p}\nR:${r}\nN:${n}\nG:${g}\nTE:${te}\nTR:${tr}\nTH:${th}`;
 }
 
 function makeMockBootstrap(): BootstrapResponse {
@@ -159,7 +162,45 @@ test('parseDailyCommentPackOutput falls back to JSON payload and never throws on
   assert.equal(bareParsed.unratedPrompts.length, 4);
 
   const empty = parseDailyCommentPackOutput('completely invalid non-structured text');
-  assert.deepEqual(empty, { praise: [], roast: [], neutral: [], unratedPrompts: [] });
+  assert.deepEqual(empty, {
+    praise: [],
+    roast: [],
+    neutral: [],
+    unratedPrompts: [],
+    styleTitles: { elite: [], roast: [], hype: [] },
+  });
+});
+
+test('parseDailyCommentPackOutput parses styleTitles from JSON and labeled fallback, enforcing 2-6 chars, privacy, and cross-bucket dedup', () => {
+  const jsonRaw = JSON.stringify({
+    p: ['三分雨', '攻防一体'],
+    r: ['打铁匠', '眼神防守'],
+    n: ['中规中矩', '稳扎稳打'],
+    g: ['今天打得咋样？点我首评'],
+    te: ['冷血库里', '园区约老师', '太长了超过六个字的称号', '登录账号', '末节死神', '冷血库里'],
+    tr: ['末节死神', '打铁大帝', '喜剧人本色', '谁匿名', '单'],
+    th: ['打铁大帝', '步行街顶流', '热评主角'],
+  });
+  const parsedJson = parseDailyCommentPackOutput(jsonRaw);
+  assert.deepEqual(parsedJson.styleTitles.elite, ['冷血库里', '园区约老师', '末节死神']);
+  // "末节死神" already in elite -> removed from roast; "谁匿名" stripped; "单" too short
+  assert.deepEqual(parsedJson.styleTitles.roast, ['打铁大帝', '喜剧人本色']);
+  // "打铁大帝" already in roast -> removed from hype
+  assert.deepEqual(parsedJson.styleTitles.hype, ['步行街顶流', '热评主角']);
+
+  const labeledRaw = [
+    'P:三分雨|攻防一体',
+    'R:打铁匠|眼神防守',
+    'N:中规中矩|稳扎稳打',
+    'G:今天手感滚烫还是打铁？点我开评',
+    '高分称号:冷血死神|园区华子|大心脏',
+    '低分称号:寒冰大帝|呼吸权警告',
+    '热议称号:流量密码|赛后焦点',
+  ].join('\n');
+  const parsedLabeled = parseDailyCommentPackOutput(labeledRaw);
+  assert.deepEqual(parsedLabeled.styleTitles.elite, ['冷血死神', '园区华子', '大心脏']);
+  assert.deepEqual(parsedLabeled.styleTitles.roast, ['寒冰大帝', '呼吸权警告']);
+  assert.deepEqual(parsedLabeled.styleTitles.hype, ['流量密码', '赛后焦点']);
 });
 
 test('buildCompactParkVibeSnippets redacts player nicknames and stays tightly bounded for low input tokens', () => {
@@ -191,16 +232,34 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
 
     let nowMs = Date.parse('2026-12-04T00:00:05+08:00');
     let upstreamCalls = 0;
+    const capturedInputs: Array<{
+      maxTokens: number;
+      enableSearch?: boolean;
+      forcedSearch?: boolean;
+      searchStrategy?: string;
+    }> = [];
 
-    const executor = async (input: { maxTokens: number }) => {
+    const executor = async (input: {
+      maxTokens: number;
+      enableSearch?: boolean;
+      forcedSearch?: boolean;
+      searchStrategy?: 'turbo' | 'standard' | 'pro';
+    }) => {
       upstreamCalls += 1;
+      capturedInputs.push({
+        maxTokens: input.maxTokens,
+        enableSearch: input.enableSearch,
+        forcedSearch: input.forcedSearch,
+        searchStrategy: input.searchStrategy,
+      });
       assert.ok(input.maxTokens <= DAILY_COMMENT_PROMPTS_MAX_TOKENS);
       await new Promise((r) => setTimeout(r, 15));
       return {
         content: makeValidCompactOutput(`D${upstreamCalls}`),
-        promptTokens: 185,
-        completionTokens: 460,
-        totalTokens: 645,
+        promptTokens: 210,
+        completionTokens: 540,
+        totalTokens: 750,
+        webSearchUsed: true,
       };
     };
 
@@ -221,6 +280,9 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
       service.checkAndRefreshIfDue(() => bootstrap),
     ]);
     assert.equal(upstreamCalls, 1);
+    assert.equal(capturedInputs[0].enableSearch, true);
+    assert.equal(capturedInputs[0].forcedSearch, true);
+    assert.equal(capturedInputs[0].searchStrategy, 'turbo');
 
     const packDay1 = service.getPublicPack();
     assert.equal(packDay1.source, 'ai');
@@ -229,6 +291,11 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
     assert.equal(packDay1.roast.length, 15);
     assert.equal(packDay1.neutral.length, 15);
     assert.equal(packDay1.unratedPrompts.length, 20);
+    assert.equal(packDay1.styleTitles.elite.length, 8);
+    assert.equal(packDay1.styleTitles.roast.length, 6);
+    assert.equal(packDay1.styleTitles.hype.length, 4);
+    assert.equal(packDay1.webSearchUsed, true);
+    assert.equal(service.getAdminStatus().webSearchUsed, true);
 
     // Simulate server restart at 23:59:50 same day -> reloads from disk, 0 upstream calls
     nowMs = Date.parse('2026-12-04T23:59:50+08:00');
@@ -242,6 +309,8 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
     assert.equal(sameDayRes.triggered, false);
     assert.equal(upstreamCalls, 1);
     assert.equal(restarted.getPublicPack().praise[0], 'D1夸1');
+    assert.equal(restarted.getPublicPack().styleTitles.elite[0], 'D1神1');
+    assert.equal(restarted.getPublicPack().webSearchUsed, true);
 
     // Cross Shanghai midnight -> 2026-12-05T00:00:02+08:00 -> triggers exactly 1 new call
     nowMs = Date.parse('2026-12-05T00:00:02+08:00');
@@ -250,14 +319,15 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
     assert.equal(upstreamCalls, 2);
     assert.equal(restarted.getPublicPack().dateKey, '2026-12-05');
     assert.equal(restarted.getPublicPack().praise[0], 'D2夸1');
+    assert.equal(restarted.getPublicPack().styleTitles.elite[0], 'D2神1');
 
     // Recorded in AI usage logs under system task with thinking disabled
     const logs = aiStore.getLogs({ includeMock: false });
     assert.equal(logs.total, 2);
     assert.equal(logs.logs[0].userId, 'system_daily_prompts');
-    assert.equal(logs.logs[0].presetTag, '每日评论词库');
+    assert.equal(logs.logs[0].presetTag, '每日词库与称号');
     assert.equal(logs.logs[0].enableThinking, false);
-    assert.equal(logs.logs[0].totalTokens, 645);
+    assert.equal(logs.logs[0].totalTokens, 750);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -332,6 +402,96 @@ test('DailyCommentPromptService never retries automatically on failure, preserve
     aiStore.updateAdminConfig({ dailyCommentPromptsEnabled: false });
     assert.equal(service.getPublicPack().source, 'fallback');
     assert.deepEqual(service.getPublicPack().praise, []);
+    assert.deepEqual(service.getPublicPack().styleTitles, { elite: [], roast: [], hype: [] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DailyCommentPromptService automatically performs a single one-time v2 backfill for legacy v1 same-day cache', async () => {
+  const dir = createTempDir();
+  try {
+    const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
+    aiStore.updateAdminConfig({
+      apiKey: 'sk-test-v1-migration-key-999999',
+      dailyCommentPromptsEnabled: true,
+    });
+
+    // Seed a legacy v1 cache already attempted today (missing styleTitles)
+    const legacyV1File = path.join(dir, 'ai-comment-prompts.json');
+    fs.writeFileSync(
+      legacyV1File,
+      JSON.stringify({
+        version: 1,
+        generatedDateKey: '2026-12-04',
+        generatedAt: '2026-12-04T00:00:05+08:00',
+        lastAttemptDateKey: '2026-12-04',
+        lastAttemptAt: '2026-12-04T00:00:01+08:00',
+        lastStatus: 'completed',
+        lastError: null,
+        model: 'qwen3.7-flash',
+        tokenUsage: {
+          promptTokens: 150,
+          completionTokens: 400,
+          totalTokens: 550,
+          usageSource: 'exact',
+        },
+        praise: ['旧夸1', '旧夸2', '旧夸3'],
+        roast: ['旧梗1', '旧梗2', '旧梗3'],
+        neutral: ['旧稳1', '旧稳2'],
+        unratedPrompts: [
+          '旧引导语1：今天打得怎么样？点我评',
+          '旧引导语2：手感如何？快来打首分',
+          '旧引导语3：首评沙发等你来抢占',
+          '旧引导语4：球风像哪位名宿？锐评两句',
+        ],
+      }),
+      'utf8',
+    );
+
+    const nowMs = Date.parse('2026-12-04T09:00:00+08:00');
+    let calls = 0;
+
+    const service = new DailyCommentPromptService({
+      aiStore,
+      nowFn: () => nowMs,
+      dataDir: dir,
+      executor: async () => {
+        calls += 1;
+        return {
+          content: makeValidCompactOutput('V2'),
+          promptTokens: 200,
+          completionTokens: 500,
+          totalTokens: 700,
+          webSearchUsed: true,
+        };
+      },
+    });
+
+    // First check detects legacy v1 without styleTitles -> triggers exactly 1 backfill
+    const backfill = await service.checkAndRefreshIfDue();
+    assert.equal(backfill.triggered, true);
+    assert.equal(calls, 1);
+    assert.equal(service.getPublicPack().styleTitles.elite[0], 'V2神1');
+    assert.equal(service.getPublicPack().webSearchUsed, true);
+
+    // Persisted file is now version 2
+    const persisted = JSON.parse(fs.readFileSync(legacyV1File, 'utf8')) as { version: number };
+    assert.equal(persisted.version, 2);
+
+    // Subsequent check (even after restart) same day MUST NOT trigger again
+    const restarted = new DailyCommentPromptService({
+      aiStore,
+      nowFn: () => nowMs + 60_000,
+      dataDir: dir,
+      executor: async () => {
+        calls += 1;
+        return { content: makeValidCompactOutput('BAD'), webSearchUsed: true };
+      },
+    });
+    const second = await restarted.checkAndRefreshIfDue();
+    assert.equal(second.triggered, false);
+    assert.equal(calls, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

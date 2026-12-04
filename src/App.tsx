@@ -69,12 +69,20 @@ function loadCachedCommentPromptPack(): DailyCommentPromptPack | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DailyCommentPromptPack>;
     if (!parsed || parsed.source !== 'ai' || typeof parsed.dateKey !== 'string') return null;
+    const rawTitles =
+      parsed.styleTitles && typeof parsed.styleTitles === 'object' ? parsed.styleTitles : null;
     return {
       dateKey: parsed.dateKey,
       praise: Array.isArray(parsed.praise) ? parsed.praise : [],
       roast: Array.isArray(parsed.roast) ? parsed.roast : [],
       neutral: Array.isArray(parsed.neutral) ? parsed.neutral : [],
       unratedPrompts: Array.isArray(parsed.unratedPrompts) ? parsed.unratedPrompts : [],
+      styleTitles: {
+        elite: Array.isArray(rawTitles?.elite) ? rawTitles.elite : [],
+        roast: Array.isArray(rawTitles?.roast) ? rawTitles.roast : [],
+        hype: Array.isArray(rawTitles?.hype) ? rawTitles.hype : [],
+      },
+      webSearchUsed: Boolean(parsed.webSearchUsed),
       generatedAt: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : null,
       source: 'ai',
     };

@@ -382,12 +382,20 @@ export interface AiAdminConfigResponse {
   governance: AiGovernanceConfig;
 }
 
+export interface DailyStyleTitleBuckets {
+  elite: string[];
+  roast: string[];
+  hype: string[];
+}
+
 export interface DailyCommentPromptPack {
   dateKey: string;
   praise: string[];
   roast: string[];
   neutral: string[];
   unratedPrompts: string[];
+  styleTitles: DailyStyleTitleBuckets;
+  webSearchUsed?: boolean;
   generatedAt: string | null;
   source: 'ai' | 'fallback';
 }
@@ -403,6 +411,7 @@ export interface DailyCommentPromptsAdminStatus {
   lastError: string | null;
   inFlight: boolean;
   model: string | null;
+  webSearchUsed: boolean;
   tokenUsage: {
     promptTokens: number;
     completionTokens: number;

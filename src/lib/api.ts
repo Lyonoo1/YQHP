@@ -775,7 +775,13 @@ export async function streamAiChat(params: {
   signal: AbortSignal;
   onThinking: (delta: string) => void;
   onContent: (delta: string) => void;
-  onDone: (meta: { status?: string; durationMs?: number; ttftMs?: number }) => void;
+  onWebSearch?: (info: { used: boolean; sourceCount?: number }) => void;
+  onDone: (meta: {
+    status?: string;
+    durationMs?: number;
+    ttftMs?: number;
+    webSearched?: boolean;
+  }) => void;
   onError: (message: string) => void;
 }): Promise<void> {
   const fullUrl = `${BASE_PATH}/api/ai/chat`;
@@ -846,12 +852,18 @@ export async function streamAiChat(params: {
     } else if (eventName === 'content' && typeof parsed.text === 'string') {
       receivedAnyDelta = true;
       params.onContent(parsed.text);
+    } else if (eventName === 'web_search') {
+      params.onWebSearch?.({
+        used: Boolean(parsed.used),
+        sourceCount: typeof parsed.sourceCount === 'number' ? parsed.sourceCount : undefined,
+      });
     } else if (eventName === 'done') {
       receivedTerminal = true;
       params.onDone({
         status: typeof parsed.status === 'string' ? parsed.status : 'completed',
         durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : undefined,
         ttftMs: typeof parsed.ttftMs === 'number' ? parsed.ttftMs : undefined,
+        webSearched: typeof parsed.webSearched === 'boolean' ? parsed.webSearched : undefined,
       });
     } else if (eventName === 'error') {
       receivedTerminal = true;

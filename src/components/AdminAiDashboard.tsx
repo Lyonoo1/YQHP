@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   RefreshCw,
   Search,
@@ -323,8 +324,8 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       );
       onToast(
         nextEnabled
-          ? '已开启每日 0 点 AI 评论热词与引导语更新'
-          : '已关闭 AI 评论词库更新（已切回本地静态词库）',
+          ? '已开启每日 0 点联网热词与热门称号更新'
+          : '已关闭每日联网词库更新（已切回本地静态词库）',
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '更新每日评论词库开关失败');
@@ -350,9 +351,13 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       if (status.lastStatus === 'completed') {
         const totalTags =
           status.pack.praise.length + status.pack.roast.length + status.pack.neutral.length;
+        const totalTitles =
+          (status.pack.styleTitles?.elite?.length ?? 0) +
+          (status.pack.styleTitles?.roast?.length ?? 0) +
+          (status.pack.styleTitles?.hype?.length ?? 0);
         const tok = status.tokenUsage ? `（${status.tokenUsage.totalTokens} tokens）` : '';
         onToast(
-          `已更新 ${totalTags} 条热词 + ${status.pack.unratedPrompts.length} 条引导语${tok}`,
+          `已更新 ${totalTags} 条热词 + ${status.pack.unratedPrompts.length} 条引导语 + ${totalTitles} 个称号${tok}`,
         );
       } else {
         onToast(status.lastError || '更新失败，已保留原词库兜底');
@@ -956,23 +961,23 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
         )}
       </section>
 
-      {/* 1.5 Daily 00:00 AI Comment Hot Tags & Guidance Prompts Card */}
+      {/* 1.5 Daily 00:00 AI Web-Search Hot Tags, Guidance Prompts & Style Titles Card */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-[#141518]">每日 0 点评论热词与引导语</h2>
+              <h2 className="text-sm font-bold text-[#141518]">每日 0 点联网热词与热门称号</h2>
             </div>
             <p className="text-xs text-[#6B7280] mt-1 leading-relaxed">
-              北京时间每日 00:00 仅调用 1 次 AI（关闭思考，极省 Token），刷新评论「换一批」热词与无评引导语，用完自动衔接本地词库。
+              北京时间每日 00:00 仅调用 1 次轻量联网 AI（关闭思考，极省 Token），同步刷新评论热词、无评引导语与虎扑/NBA/CBA 热门称号。
             </p>
           </div>
 
           <button
             type="button"
             role="switch"
-            aria-label="开启或关闭每日 0 点评论热词与引导语更新"
+            aria-label="开启或关闭每日 0 点联网热词与热门称号更新"
             aria-checked={Boolean(config?.dailyCommentPromptsEnabled)}
             disabled={configLoading || togglingDailyPrompts || !config}
             onClick={() => void handleToggleDailyPrompts()}
@@ -994,24 +999,41 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
           ) : dailyPromptsStatus ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs space-y-0.5 min-w-0">
+                <div className="text-xs space-y-1 min-w-0">
                   {dailyPromptsStatus.pack.source === 'ai' ? (
-                    <p className="text-[#16A34A] font-medium flex items-center gap-1 flex-wrap">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {dailyPromptsStatus.generatedDateKey === dailyPromptsStatus.todayDateKey
-                          ? '今日已更新'
-                          : `沿用 ${dailyPromptsStatus.generatedDateKey} 词库`}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-[#16A34A] font-medium flex items-center gap-1 flex-wrap">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {dailyPromptsStatus.generatedDateKey === dailyPromptsStatus.todayDateKey
+                            ? '今日已更新'
+                            : `沿用 ${dailyPromptsStatus.generatedDateKey} 词库`}
+                        </span>
+                      </p>
+                      <span
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded text-[10.5px] font-medium ${
+                          dailyPromptsStatus.webSearchUsed
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#DBEAFE]'
+                            : 'bg-[#F3F4F6] text-[#6B7280] border border-[#E5E7EB]'
+                        }`}
+                      >
+                        {dailyPromptsStatus.webSearchUsed && (
+                          <Globe className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{dailyPromptsStatus.webSearchUsed ? '联网实时' : '纯模型降级'}</span>
                       </span>
-                      <span aria-hidden="true">·</span>
                       <span className="text-[#374151] tabular-nums">
                         热词{' '}
                         {dailyPromptsStatus.pack.praise.length +
                           dailyPromptsStatus.pack.roast.length +
                           dailyPromptsStatus.pack.neutral.length}{' '}
-                        条 / 引导语 {dailyPromptsStatus.pack.unratedPrompts.length} 条
+                        条 / 引导语 {dailyPromptsStatus.pack.unratedPrompts.length} 条 / 称号{' '}
+                        {(dailyPromptsStatus.pack.styleTitles?.elite?.length ?? 0) +
+                          (dailyPromptsStatus.pack.styleTitles?.roast?.length ?? 0) +
+                          (dailyPromptsStatus.pack.styleTitles?.hype?.length ?? 0)}{' '}
+                        条
                       </span>
-                    </p>
+                    </div>
                   ) : (
                     <p className="text-[#6B7280] font-medium">
                       {!dailyPromptsStatus.enabled
@@ -1083,6 +1105,46 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
 
               {dailyPromptsPreviewOpen && dailyPromptsStatus.pack.source === 'ai' && (
                 <div className="pt-2 border-t border-[#F0F2F5] space-y-2.5 text-xs">
+                  {(
+                    [
+                      {
+                        label: '高分封神称号',
+                        items: dailyPromptsStatus.pack.styleTitles?.elite ?? [],
+                        chipClass: 'bg-[#FDF0F0] text-[#D13438]',
+                      },
+                      {
+                        label: '低分玩梗称号',
+                        items: dailyPromptsStatus.pack.styleTitles?.roast ?? [],
+                        chipClass: 'bg-[#F3F4F6] text-[#5B6270]',
+                      },
+                      {
+                        label: '话题热议称号',
+                        items: dailyPromptsStatus.pack.styleTitles?.hype ?? [],
+                        chipClass: 'bg-[#FFF3E8] text-[#C85A17]',
+                      },
+                    ] as const
+                  ).map((group) => (
+                    <div key={group.label} className="space-y-1">
+                      <p className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                        {group.label}（{group.items.length}）
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.items.length > 0 ? (
+                          group.items.map((title) => (
+                            <span
+                              key={title}
+                              className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium ${group.chipClass}`}
+                            >
+                              {title}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-[#9CA3AF]">暂无（使用本地静态库）</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
                   {(
                     [
                       {

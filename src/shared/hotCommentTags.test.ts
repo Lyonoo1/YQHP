@@ -365,3 +365,132 @@ test('dynamic daily AI comment prompt pack is prioritized first and seamlessly f
   assert.equal(fallbackPrompt.startsWith('AI引导语：'), false);
 });
 
+test('derivePlayerStyleTitle prioritizes daily AI styleTitles over static keyword rules, rotates by dateKey, and falls back cleanly', () => {
+  const aiElite = [
+    '冷血库里',
+    '园区约基奇',
+    '末节死神',
+    '三分大爹',
+    '绝杀真核',
+    '硬解战神',
+    '满分外援',
+    '无解单打',
+  ];
+  const aiRoast = ['打铁大帝', '园区喜剧人', '寒冰老铁', '礼貌防守', '卧底MVP', '抽象大师'];
+  const aiHype = ['步行街顶流', '热评焦点', '流量密码', '赛后主角'];
+
+  const highScorerWithKeyword = {
+    id: 'player_elite_1',
+    averageScore: 9.2,
+    ratingCount: 5,
+    commentCount: 4,
+    heatScore: 260,
+    topComment: {
+      id: 'c_kw1',
+      authorNickname: '老王',
+      content: '今天三分太神准了，防守也是铁血大闸',
+      likeCount: 12,
+    },
+  };
+
+  const lowScorerWithKeyword = {
+    id: 'player_roast_1',
+    averageScore: 4.3,
+    ratingCount: 3,
+    commentCount: 2,
+    heatScore: 95,
+    topComment: {
+      id: 'c_kw2',
+      authorNickname: '老王',
+      content: '今天打铁声音太大，建议没收呼吸权',
+      likeCount: 6,
+    },
+  };
+
+  const hypePlayer = {
+    id: 'player_hype_1',
+    averageScore: 7.4,
+    ratingCount: 4,
+    commentCount: 7,
+    heatScore: 210,
+    topComment: {
+      id: 'c_kw3',
+      authorNickname: '老王',
+      content: '今天这球太有讨论度了',
+      likeCount: 8,
+    },
+  };
+
+  const middlingPlayer = {
+    id: 'player_mid_1',
+    averageScore: 7.5,
+    ratingCount: 5,
+    commentCount: 3,
+    heatScore: 140,
+    topComment: {
+      id: 'c_kw4',
+      authorNickname: '老王',
+      content: '三分偶尔进几个，防守也挺积极',
+      likeCount: 2,
+    },
+  };
+
+  try {
+    setDynamicCommentPromptPack({
+      dateKey: '2026-12-04',
+      praise: ['热词夸1', '热词夸2'],
+      roast: ['热词梗1', '热词梗2'],
+      neutral: ['热词稳1', '热词稳2'],
+      unratedPrompts: ['今天打得如何？点我来给首评'],
+      styleTitles: {
+        elite: aiElite,
+        roast: aiRoast,
+        hype: aiHype,
+      },
+    });
+
+    // High scorer gets AI elite title (NOT intercepted by static KEYWORD_TITLE_RULES like 神射手/防守大闸)
+    const eliteTitle = derivePlayerStyleTitle(highScorerWithKeyword, undefined, '2026-12-04');
+    assert.ok(eliteTitle);
+    assert.equal(eliteTitle.tone, 'elite');
+    assert.ok(aiElite.includes(eliteTitle.label), `Expected AI elite title, got ${eliteTitle.label}`);
+
+    // Low scorer gets AI roast title (NOT intercepted by static KEYWORD_TITLE_RULES)
+    const roastTitle = derivePlayerStyleTitle(lowScorerWithKeyword, undefined, '2026-12-04');
+    assert.ok(roastTitle);
+    assert.equal(roastTitle.tone, 'roast');
+    assert.ok(aiRoast.includes(roastTitle.label), `Expected AI roast title, got ${roastTitle.label}`);
+
+    // High comment count mid scorer gets AI hype title
+    const hypeTitle = derivePlayerStyleTitle(hypePlayer, undefined, '2026-12-04');
+    assert.ok(hypeTitle);
+    assert.equal(hypeTitle.tone, 'hype');
+    assert.ok(aiHype.includes(hypeTitle.label), `Expected AI hype title, got ${hypeTitle.label}`);
+
+    // Middling 7.5 score with normal comment count still gets null (Hupu selective threshold)
+    assert.equal(derivePlayerStyleTitle(middlingPlayer, undefined, '2026-12-04'), null);
+
+    // Same dateKey returns identical title (home card & share poster consistency)
+    const eliteTitleAgain = derivePlayerStyleTitle(highScorerWithKeyword, undefined, '2026-12-04');
+    assert.deepEqual(eliteTitleAgain, eliteTitle);
+
+    // Switching dateKey across days rotates titles naturally
+    const rotatedLabels = new Set<string>();
+    for (let day = 1; day <= 15; day += 1) {
+      const dateStr = `2026-12-${String(day).padStart(2, '0')}`;
+      const picked = derivePlayerStyleTitle(highScorerWithKeyword, undefined, dateStr);
+      if (picked) rotatedLabels.add(picked.label);
+    }
+    assert.ok(rotatedLabels.size >= 3, `Expected dateKey rotation to vary titles, got ${rotatedLabels.size}`);
+  } finally {
+    setDynamicCommentPromptPack(null);
+  }
+
+  // Once cleared, static KEYWORD_TITLE_RULES take effect again with zero regression
+  const staticFallback = derivePlayerStyleTitle(highScorerWithKeyword, undefined, '2026-12-04');
+  assert.ok(staticFallback);
+  assert.equal(staticFallback.tone, 'elite');
+  assert.ok(['神射手', '园区库里', '外线炮台'].includes(staticFallback.label));
+});
+
+

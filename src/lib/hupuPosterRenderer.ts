@@ -617,7 +617,7 @@ export async function renderHupuPosterDataUrl({
   const resolvedStyleTitle =
     styleTitle !== undefined
       ? styleTitle
-      : derivePlayerStyleTitle(player, allComments ?? comments);
+      : derivePlayerStyleTitle(player, allComments ?? comments, currentDate);
   const nameX = padX + avatarSize + 22;
   const maxMiddleWidth = 348;
   const displayJersey = formatJerseyNumber(player.jerseyNumber);

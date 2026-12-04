@@ -263,7 +263,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 ? optimisticStarsByPlayer[player.id]
                 : player.myStars;
             const playerComments = commentsByPlayer?.[player.id] ?? [];
-            const styleTitle = derivePlayerStyleTitle(player, playerComments);
+            const styleTitle = derivePlayerStyleTitle(player, playerComments, currentDate);
             const hasNoComments = player.commentCount === 0 && !player.topComment;
             const unratedPrompt = hasNoComments
               ? getUnratedCardPrompt(player.id, currentDate)

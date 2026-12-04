@@ -20,6 +20,7 @@ export interface AiLocalChatMessage {
   status: 'streaming' | 'done' | 'aborted' | 'error';
   errorMessage?: string;
   presetTag?: string;
+  webSearched?: boolean;
   createdAt: string;
 }
 
