@@ -341,13 +341,13 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                     </div>
 
                     {/* Row 2: Single-Line Dynamic Meta + Style Title | Normal-Weight Score + Count */}
-                    <div className="mt-[2px] flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 flex flex-col items-start -mt-[4px]">
+                    <div className="mt-0 flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 flex flex-col items-start">
                         <SingleLineMetaRow items={metaItems} />
 
                         {styleTitle && (
                           <span
-                            className={`mt-[4px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none whitespace-nowrap shrink-0 ${
+                            className={`mt-[5px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none whitespace-nowrap shrink-0 ${
                               STYLE_TITLE_TONE_CLASSES[styleTitle.tone]
                             }`}
                           >

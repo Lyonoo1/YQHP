@@ -6,18 +6,17 @@ import {
   POSTER_BACKDROP_THEMES,
 } from './posterThemes';
 
-test('POSTER_BACKDROP_THEMES provides 12 unique curated themes including 6 subtle patterned styles', () => {
-  assert.ok(POSTER_BACKDROP_THEMES.length >= 12);
+test('POSTER_BACKDROP_THEMES provides 12 unique curated non-patterned themes', () => {
+  assert.equal(POSTER_BACKDROP_THEMES.length, 12);
   const ids = new Set(POSTER_BACKDROP_THEMES.map((t) => t.id));
   assert.equal(ids.size, POSTER_BACKDROP_THEMES.length);
-  const patterned = POSTER_BACKDROP_THEMES.filter((t) => t.hasPattern);
-  assert.equal(patterned.length, 6);
-  const patternVariants = new Set(patterned.map((t) => t.variant));
-  assert.equal(patternVariants.size, 6);
+  const variants = new Set(POSTER_BACKDROP_THEMES.map((t) => t.variant));
+  assert.ok(variants.size >= 8);
   for (const theme of POSTER_BACKDROP_THEMES) {
     assert.equal(theme.gradient.length, 3);
     assert.ok(theme.label.trim().length > 0);
     assert.ok(theme.placeholderBg.startsWith('#'));
+    assert.ok(!theme.variant.startsWith('pattern_'));
   }
 });
 
@@ -37,7 +36,8 @@ test('pickRandomPosterTheme selects valid themes across rng range and avoids exc
 });
 
 test('getPosterThemeById resolves known ids and returns undefined for unknown ids', () => {
-  assert.equal(getPosterThemeById('obsidian_gold')?.label, '黑金冠军');
+  assert.equal(getPosterThemeById('obsidian_gold')?.label, '黑金殿堂');
+  assert.equal(getPosterThemeById('deep_sapphire')?.label, '深海午夜');
   assert.equal(getPosterThemeById('non_existent_id'), undefined);
   assert.equal(getPosterThemeById(undefined), undefined);
 });

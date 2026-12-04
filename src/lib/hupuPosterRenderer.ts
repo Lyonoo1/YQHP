@@ -357,7 +357,7 @@ function drawPosterBackdrop(
   ctx.fillStyle = bottomGlow;
   ctx.fillRect(0, 0, W, H);
 
-  // 4. Restrained editorial & 6 subtle patterned accents — strictly tucked toward edges/corners so text stays effortless to read
+  // 4. Restrained studio light & atmospheric depth — zero patterns behind typography
   switch (theme.variant) {
     case 'ambient_mesh': {
       const midOrb = ctx.createRadialGradient(
@@ -403,180 +403,103 @@ function drawPosterBackdrop(
       ctx.fillRect(0, 0, W, headerTopY + 240);
       break;
     }
-    case 'pattern_basketball_corner': {
-      // Subtle oversized basketball seam silhouette tucked in top-right & bottom-right corners
-      const bx = W + 34;
-      const by = 48;
-      const br = 228;
-      ctx.save();
-      ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.stroke();
-      // Gently curved seams clipped inside the ball
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.beginPath();
-      ctx.moveTo(bx - br, by - 12);
-      ctx.quadraticCurveTo(bx - br * 0.25, by + 34, bx + br, by - 12);
-      ctx.moveTo(bx - 16, by - br);
-      ctx.quadraticCurveTo(bx - 64, by, bx - 16, by + br);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(bx - br * 0.72, by + 18, br * 0.62, -Math.PI * 0.45, Math.PI * 0.45);
-      ctx.stroke();
-      ctx.restore();
+    case 'arena_spotlight': {
+      const cone = ctx.createRadialGradient(
+        W * 0.5,
+        -24,
+        20,
+        W * 0.5,
+        -24,
+        W * 0.86,
+      );
+      cone.addColorStop(0, theme.meshGlowColor);
+      cone.addColorStop(0.55, 'rgba(255, 255, 255, 0.015)');
+      cone.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = cone;
+      ctx.fillRect(0, 0, W, H);
+      break;
+    }
+    case 'duotone_aurora': {
+      const upperOrb = ctx.createRadialGradient(
+        W * 0.14,
+        headerTopY + 50,
+        10,
+        W * 0.14,
+        headerTopY + 50,
+        W * 0.62,
+      );
+      upperOrb.addColorStop(0, theme.meshGlowColor);
+      upperOrb.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = upperOrb;
+      ctx.fillRect(0, 0, W, H);
 
-      // Subtle echo arc tucked in lower-right corner (below white card)
-      ctx.save();
-      ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(W - 18, H + 46, 138, Math.PI * 1.05, Math.PI * 1.88);
-      ctx.stroke();
-      ctx.restore();
+      const lowerOrb = ctx.createRadialGradient(
+        W * 0.88,
+        H * 0.7,
+        10,
+        W * 0.88,
+        H * 0.7,
+        W * 0.56,
+      );
+      lowerOrb.addColorStop(0, theme.meshGlowColor);
+      lowerOrb.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = lowerOrb;
+      ctx.fillRect(0, 0, W, H);
       break;
     }
-    case 'pattern_court_arc': {
-      // Clean half-court three-point & center-circle arcs softly arching along top-right perimeter
+    case 'champagne_rim': {
+      const topWash = ctx.createLinearGradient(0, 0, 0, headerTopY + 140);
+      topWash.addColorStop(0, theme.meshGlowColor);
+      topWash.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = topWash;
+      ctx.fillRect(0, 0, W, headerTopY + 140);
+
       ctx.save();
       ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 2;
-      // Top-right sweeping 3-point arc (curves cleanly above the score zone)
-      ctx.beginPath();
-      ctx.arc(W * 0.92, -32, 265, Math.PI * 0.56, Math.PI * 1.04);
-      ctx.stroke();
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(W * 0.92, -32, 165, Math.PI * 0.54, Math.PI * 1.04);
-      ctx.stroke();
-      // Tiny restricted-area arc in bottom-right footer corner
-      ctx.beginPath();
-      ctx.arc(W - 32, H - 14, 96, Math.PI * 1.05, Math.PI * 1.65);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(W - 32, H - 14, 54, Math.PI * 1.05, Math.PI * 1.65);
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-    case 'pattern_crown_rays': {
-      // Luxury collector hairline frame + delicate golden radial crown ticks tucked in top-right halo
-      ctx.save();
-      ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.25;
       drawRoundedRect(ctx, 16, 16, W - 32, H - 32, 14);
       ctx.stroke();
-
-      const cx = W - 64;
-      const cy = 58;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 128, Math.PI * 0.45, Math.PI * 1.15);
-      ctx.stroke();
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 11; i += 1) {
-        const angle = Math.PI * 0.48 + (i / 10) * (Math.PI * 0.64);
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(angle) * 136, cy + Math.sin(angle) * 136);
-        ctx.lineTo(cx + Math.cos(angle) * 164, cy + Math.sin(angle) * 164);
-        ctx.stroke();
-      }
       ctx.restore();
       break;
     }
-    case 'pattern_parquet_weave': {
-      // Classic Boston parquet chevron lines strictly restricted to top strip & bottom corner with soft fade
+    case 'diagonal_sheen': {
       ctx.save();
-      ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 1.3;
-      const step = 38;
-      // Top-right corner subtle chevron weave
-      for (let row = 0; row < 4; row += 1) {
-        const y0 = 14 + row * 28;
-        ctx.globalAlpha = 1 - row * 0.24;
-        for (let x = W * 0.46; x < W - 12; x += step) {
-          ctx.beginPath();
-          ctx.moveTo(x, y0 + 12);
-          ctx.lineTo(x + step * 0.5, y0);
-          ctx.lineTo(x + step, y0 + 12);
-          ctx.stroke();
-        }
-      }
-      // Subtle bottom-right matching parquet accent
-      for (let row = 0; row < 3; row += 1) {
-        const y0 = H - 24 - row * 24;
-        ctx.globalAlpha = 0.85 - row * 0.28;
-        for (let x = W * 0.58; x < W - 14; x += step) {
-          ctx.beginPath();
-          ctx.moveTo(x, y0);
-          ctx.lineTo(x + step * 0.5, y0 - 10);
-          ctx.lineTo(x + step, y0);
-          ctx.stroke();
-        }
-      }
+      ctx.translate(W * 0.5, H * 0.34);
+      ctx.rotate(-0.44);
+      const sheenGrad = ctx.createLinearGradient(0, -240, 0, 240);
+      sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      sheenGrad.addColorStop(0.5, theme.meshGlowColor);
+      sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(-W, -240, W * 2, 480);
       ctx.restore();
       break;
     }
-    case 'pattern_net_mesh': {
-      // Streetball basketball net diamond lattice softly peeking from top-right corner
-      ctx.save();
-      ctx.strokeStyle = theme.subtleLineColor;
-      ctx.lineWidth = 1.3;
-      const cell = 34;
-      const originX = W - 260;
-      const originY = -8;
-      for (let r = 0; r < 5; r += 1) {
-        for (let c = 0; c < 8; c += 1) {
-          const cx = originX + c * cell + (r % 2 === 1 ? cell / 2 : 0);
-          const cy = originY + r * (cell * 0.72);
-          const distRatio = Math.hypot((W - cx) / 270, cy / 170);
-          const fade = Math.max(0, 1 - distRatio * 0.92);
-          if (fade <= 0.05) continue;
-          ctx.globalAlpha = fade;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy - cell * 0.36);
-          ctx.lineTo(cx + cell * 0.5, cy);
-          ctx.lineTo(cx, cy + cell * 0.36);
-          ctx.lineTo(cx - cell * 0.5, cy);
-          ctx.closePath();
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
+    case 'horizon_mist': {
+      const mistStart = headerTopY + 110;
+      const mistGrad = ctx.createLinearGradient(0, mistStart, 0, H - 40);
+      mistGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      mistGrad.addColorStop(0.42, theme.meshGlowColor);
+      mistGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = mistGrad;
+      ctx.fillRect(0, mistStart, W, H - mistStart);
       break;
     }
-    case 'pattern_dot_halftone': {
-      // Modern editorial halftone dot constellation fading smoothly away from corners
-      ctx.save();
-      ctx.fillStyle = theme.subtleLineColor;
-      const spacing = 22;
-      // Top-right corner constellation
-      for (let y = 18; y < 210; y += spacing) {
-        for (let x = W - 270; x < W - 14; x += spacing) {
-          const d = Math.hypot((W - x) / 260, y / 200);
-          const alpha = Math.max(0, 1 - d);
-          if (alpha <= 0.08) continue;
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(x, y, 1.3 + alpha * 1.4, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      // Bottom-right tiny echo constellation
-      for (let y = H - 125; y < H - 14; y += spacing) {
-        for (let x = W - 190; x < W - 14; x += spacing) {
-          const d = Math.hypot((W - x) / 185, (H - y) / 120);
-          const alpha = Math.max(0, 1 - d) * 0.85;
-          if (alpha <= 0.08) continue;
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(x, y, 1.2 + alpha * 1.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
+    case 'studio_halo': {
+      const haloY = headerTopY + 230;
+      const halo = ctx.createRadialGradient(
+        W * 0.5,
+        haloY,
+        24,
+        W * 0.5,
+        haloY,
+        W * 0.72,
+      );
+      halo.addColorStop(0, theme.meshGlowColor);
+      halo.addColorStop(0.65, 'rgba(255, 255, 255, 0.01)');
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, W, H);
       break;
     }
   }
