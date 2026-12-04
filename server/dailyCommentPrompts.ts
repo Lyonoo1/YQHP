@@ -30,8 +30,18 @@ export const DAILY_TITLE_ROAST_TARGET = 12;
 export const DAILY_TITLE_HYPE_TARGET = 8;
 export const DAILY_TITLE_TOTAL_TARGET =
   DAILY_TITLE_ELITE_TARGET + DAILY_TITLE_ROAST_TARGET + DAILY_TITLE_HYPE_TARGET;
-export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 6500;
-export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 60_000;
+
+// Fresh AI-generated batch sizes per call (placed first, then deterministically topped up to full targets)
+export const DAILY_LLM_PRAISE_COUNT = 24;
+export const DAILY_LLM_ROAST_COUNT = 24;
+export const DAILY_LLM_NEUTRAL_COUNT = 8;
+export const DAILY_LLM_UNRATED_PROMPT_COUNT = 10;
+export const DAILY_LLM_TITLE_ELITE_COUNT = 20;
+export const DAILY_LLM_TITLE_ROAST_COUNT = 8;
+export const DAILY_LLM_TITLE_HYPE_COUNT = 6;
+
+export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 3200;
+export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 90_000;
 const MIN_TOTAL_VALID_TAGS = 6;
 const MIN_VALID_PROMPTS = 4;
 const MIN_TOTAL_VALID_TITLES = 6;
@@ -293,6 +303,90 @@ function tryParseJsonPack(cleaned: string): {
   return null;
 }
 
+/**
+ * Salvages completed string items from a truncated JSON object (e.g. if the model hit max_tokens
+ * mid-array on the last key) so a nearly-complete generation still succeeds cleanly.
+ */
+function tryParseTruncatedJsonPack(cleaned: string): {
+  praise: string[];
+  roast: string[];
+  neutral: string[];
+  unratedPrompts: string[];
+  titleElite: string[];
+  titleRoast: string[];
+  titleHype: string[];
+} | null {
+  const firstObj = cleaned.indexOf('{');
+  if (firstObj === -1) return null;
+  const body = cleaned.slice(firstObj);
+
+  const extractArrayStrings = (keys: string[]): string[] => {
+    for (const key of keys) {
+      const keyRegex = new RegExp(`"${escapeRegExp(key)}"\\s*:\\s*\\[`, 'i');
+      const match = keyRegex.exec(body);
+      if (!match) continue;
+      let idx = match.index + match[0].length;
+      const items: string[] = [];
+      while (idx < body.length) {
+        // Skip whitespace and commas
+        while (idx < body.length && /[\s,]/.test(body[idx])) idx += 1;
+        if (idx >= body.length || body[idx] === ']') break;
+        if (body[idx] === '"') {
+          let end = idx + 1;
+          let escaped = false;
+          while (end < body.length) {
+            const ch = body[end];
+            if (escaped) {
+              escaped = false;
+            } else if (ch === '\\') {
+              escaped = true;
+            } else if (ch === '"') {
+              break;
+            }
+            end += 1;
+          }
+          if (end >= body.length) break; // Unterminated trailing string
+          const slice = body.slice(idx, end + 1);
+          try {
+            const parsedStr = JSON.parse(slice);
+            if (typeof parsedStr === 'string') items.push(parsedStr);
+          } catch {
+            // Skip malformed string literal
+          }
+          idx = end + 1;
+        } else {
+          // Unexpected token (e.g. object entry or malformed syntax) -> stop scanning this array
+          break;
+        }
+      }
+      if (items.length > 0) return items;
+    }
+    return [];
+  };
+
+  const praise = extractArrayStrings(['p', 'praise', '夸赞']);
+  const roast = extractArrayStrings(['r', 'roast', '吐槽']);
+  const neutral = extractArrayStrings(['n', 'neutral', '中立']);
+  const unratedPrompts = extractArrayStrings(['g', 'prompts', 'guides', 'unratedPrompts', '引导语']);
+  const titleElite = extractArrayStrings(['te', 'elite', 'eliteTitles', '高分称号']);
+  const titleRoast = extractArrayStrings(['tr', 'roastTitles', '低分称号']);
+  const titleHype = extractArrayStrings(['th', 'hypeTitles', '热议称号']);
+
+  if (
+    praise.length +
+      roast.length +
+      neutral.length +
+      unratedPrompts.length +
+      titleElite.length +
+      titleRoast.length +
+      titleHype.length >
+    0
+  ) {
+    return { praise, roast, neutral, unratedPrompts, titleElite, titleRoast, titleHype };
+  }
+  return null;
+}
+
 type SectionBucket = 'p' | 'r' | 'n' | 'g' | 'te' | 'tr' | 'th';
 
 function resolveSectionBucket(rawHeader: string): SectionBucket | null {
@@ -357,8 +451,8 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
   let rawTitleRoast: string[] = [];
   let rawTitleHype: string[] = [];
 
-  // 1. Primary: compact JSON object
-  const jsonParsed = tryParseJsonPack(cleaned);
+  // 1. Primary: compact JSON object (with truncated-JSON salvage fallback)
+  const jsonParsed = tryParseJsonPack(cleaned) ?? tryParseTruncatedJsonPack(cleaned);
   if (jsonParsed) {
     rawPraise = jsonParsed.praise;
     rawRoast = jsonParsed.roast;
@@ -742,15 +836,15 @@ export function buildDailyCommentPromptRequest(params: {
   const theme = pickDailyStyleTheme(params.dateKey);
 
   const systemPrompt = [
-    '你是园区虎扑篮球社区老JR文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星名场面，再结合园区野球熟人局口语氛围，严格只输出1个合法JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_PRAISE_TAG_TARGET}条,"短词(2-6字)=>虎扑口语一句锐评(16-32字)"],"r":[${DAILY_ROAST_TAG_TARGET}条,"善意吐槽短词(2-6字)=>虎扑玩梗一句锐评(16-32字)"],"n":[${DAILY_NEUTRAL_TAG_TARGET}条,"中立球风词(2-6字)=>自然点评(16-32字)"],"g":[${DAILY_UNRATED_PROMPT_TARGET}句引导打分/锐评互动语,10-20字],"te":[${DAILY_TITLE_ELITE_TARGET}个高分封神称号,2-6字],"tr":[${DAILY_TITLE_ROAST_TARGET}个低分玩梗称号,2-6字],"th":[${DAILY_TITLE_HYPE_TARGET}个话题热议称号,2-6字]}`,
-    `写作硬要求：p/r/n每条的「短词=>句子」必须像真人在球场边随手敲出的虎扑高赞亮评（口语化、有画面感、带球场细节如手封脸上/底角放一步/物业修篮筐/传球键抠掉），严禁播音腔、官话总结或机械复读短词；严禁私生活八卦、网暴/黑粉/喷子等场外词；称号共${DAILY_TITLE_TOTAL_TARGET}个(高分${DAILY_TITLE_ELITE_TARGET}+低分${DAILY_TITLE_ROAST_TARGET}+热议${DAILY_TITLE_HYPE_TARGET})严格2-6字且互不重复；严禁提站内人名、账号或隐私。`,
+    '你是园区虎扑篮球社区老JR文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星名场面，再结合园区野球熟人局口语氛围，严格只输出1个合法紧凑JSON对象，不要解释或Markdown：',
+    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>虎扑口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>虎扑玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"g":[${DAILY_LLM_UNRATED_PROMPT_COUNT}句引导打分/锐评互动语,10-20字],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分封神称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
+    '写作硬要求：p/r/n每条的「短词=>句子」必须像真人在球场边随手敲出的虎扑高赞亮评（口语化、有画面感、带球场细节如手封脸上/底角放一步/物业修篮筐/传球键抠掉），严禁播音腔、官话总结或机械复读短词；严禁私生活八卦、网暴/黑粉/喷子等场外词；所有称号严格2-6字且互不重复；严禁提站内人名、账号或隐私。',
   ].join('\n');
 
   const userLines = [
     `日期:${params.dateKey}(${weekday}·${season}) 风格:${theme}`,
     params.vibeSnippets ? `近期球场氛围灵感:${params.vibeSnippets}` : '',
-    `请直接输出包含 p(${DAILY_PRAISE_TAG_TARGET})、r(${DAILY_ROAST_TAG_TARGET})、n(${DAILY_NEUTRAL_TAG_TARGET})、g(${DAILY_UNRATED_PROMPT_TARGET})、te(${DAILY_TITLE_ELITE_TARGET})、tr(${DAILY_TITLE_ROAST_TARGET})、th(${DAILY_TITLE_HYPE_TARGET}) 的紧凑JSON：`,
+    `请直接输出包含 p(${DAILY_LLM_PRAISE_COUNT})、r(${DAILY_LLM_ROAST_COUNT})、n(${DAILY_LLM_NEUTRAL_COUNT})、g(${DAILY_LLM_UNRATED_PROMPT_COUNT})、te(${DAILY_LLM_TITLE_ELITE_COUNT})、tr(${DAILY_LLM_TITLE_ROAST_COUNT})、th(${DAILY_LLM_TITLE_HYPE_COUNT}) 的紧凑JSON：`,
   ].filter(Boolean);
 
   return {
@@ -1075,6 +1169,35 @@ export class DailyCommentPromptService {
   }
 
   /**
+   * Super-admin async manual refresh trigger: immediately starts generation in the background
+   * and returns the current inFlight status so HTTP gateways / proxies can never time out.
+   */
+  public startForceRefreshNow(
+    getBootstrap?: () => BootstrapResponse | null,
+  ):
+    | { ok: true; status: DailyCommentPromptsAdminStatus }
+    | { ok: false; statusCode: number; error: string } {
+    if (!this.aiStore.getRuntimeCredentials()) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: '请先在上方保存有效的 AI 模型 API Key 后再手动更新词库',
+      };
+    }
+
+    if (!this.inFlightPromise) {
+      void this.executeRefresh({
+        bootstrap: getBootstrap ? getBootstrap() : null,
+        manual: true,
+      }).catch(() => {
+        // executeRefresh already records errors into disk state and usage logs
+      });
+    }
+
+    return { ok: true, status: this.getAdminStatus() };
+  }
+
+  /**
    * Super-admin manual refresh trigger (bypasses daily attempt lock, still single-flight).
    */
   public async forceRefreshNow(
@@ -1150,6 +1273,7 @@ export class DailyCommentPromptService {
           enableSearch: true,
           forcedSearch: true,
           searchStrategy: 'turbo',
+          stream: true,
         });
         rawContent = res.content ?? '';
         exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;
@@ -1188,7 +1312,11 @@ export class DailyCommentPromptService {
       } catch (err) {
         callStatus = 'error';
         const rawErr = err instanceof Error ? err.message : String(err ?? '每日词库更新失败');
-        callError = rawErr.replace(/sk-[A-Za-z0-9._-]+/gi, 'sk-****').slice(0, 140);
+        if (/timeout|timed out|ETIMEDOUT|aborted/i.test(rawErr)) {
+          callError = '模型接口响应超时（已保留原词库兜底），请检查模型连通性或稍后重试';
+        } else {
+          callError = rawErr.replace(/sk-[A-Za-z0-9._-]+/gi, 'sk-****').slice(0, 140);
+        }
       } finally {
         const finishedAtMs = this.nowFn();
         const durationMs = Math.max(1, finishedAtMs - startedAtMs);

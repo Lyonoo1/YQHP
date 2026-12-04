@@ -714,9 +714,12 @@ export const api = {
     return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts');
   },
 
-  adminRefreshDailyCommentPrompts(): Promise<DailyCommentPromptsAdminStatus> {
+  adminRefreshDailyCommentPrompts(options?: {
+    async?: boolean;
+  }): Promise<DailyCommentPromptsAdminStatus> {
     return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts/refresh', {
       method: 'POST',
+      body: JSON.stringify({ async: Boolean(options?.async) }),
     });
   },
 

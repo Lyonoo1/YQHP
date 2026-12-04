@@ -599,4 +599,88 @@ test('parseDailyCommentPackOutput parses paired tag=>sentence entries and filter
   );
 });
 
+test('parseDailyCommentPackOutput salvages completed items from truncated JSON payloads', () => {
+  const truncatedJson =
+    '{"p":["底角冷箭=>底角放一步直接制裁，今天篮筐像大海似的！","无解干拔=>手都封到眉毛上了还能拔进，服了！","护框神兽=>禁区拉闸了，进来一个帽一个！"],"r":["投篮包欠费=>上个月的投篮包是不是忘续费了，今天怎么扔都短！","眼神防守=>防得挺认真，主要靠目光给对手施压！","打铁厂长=>物业刚刚打电话问篮筐是不是快焊不住了！"],"n":["养生局=>不蛮干不较劲，出透汗约夜宵刚刚好！"],"g":["今天手感滚烫还是打铁？点我开评","是园区MVP还是卧底？来打首分","刚下场汗还没干，快来留句锐评","球风像哪位名宿？点击锐评两句"],"te":["园区库里","末节死神","冷血杀手","底角炮台"],"tr":["寒冰大帝","打铁匠"],"th":["步行街顶流","半截被截断的词条';
+
+  const parsed = parseDailyCommentPackOutput(truncatedJson);
+  assert.deepEqual(parsed.praise, ['底角冷箭', '无解干拔', '护框神兽']);
+  assert.deepEqual(parsed.roast, ['投篮包欠费', '眼神防守', '打铁厂长']);
+  assert.deepEqual(parsed.neutral, ['养生局']);
+  assert.equal(parsed.unratedPrompts.length, 4);
+  assert.deepEqual(parsed.styleTitles.elite, ['园区库里', '末节死神', '冷血杀手', '底角炮台']);
+  assert.deepEqual(parsed.styleTitles.roast, ['寒冰大帝', '打铁匠']);
+  assert.deepEqual(parsed.styleTitles.hype, ['步行街顶流']);
+  assert.equal(
+    parsed.tagSentences?.['底角冷箭'],
+    '底角放一步直接制裁，今天篮筐像大海似的！',
+  );
+});
+
+test('DailyCommentPromptService.startForceRefreshNow returns immediately with inFlight=true and finishes asynchronously without duplicate calls', async () => {
+  const dir = createTempDir();
+  try {
+    const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
+    aiStore.updateAdminConfig({
+      apiKey: 'sk-test-async-refresh-key-123456',
+      dailyCommentPromptsEnabled: true,
+    });
+
+    let calls = 0;
+    let streamFlagObserved: boolean | undefined;
+    let releaseExecutor!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseExecutor = resolve;
+    });
+
+    const service = new DailyCommentPromptService({
+      aiStore,
+      nowFn: () => Date.parse('2026-12-04T12:00:00+08:00'),
+      dataDir: dir,
+      executor: async (input) => {
+        calls += 1;
+        streamFlagObserved = input.stream;
+        await gate;
+        return {
+          content: makeValidCompactOutput('A1'),
+          promptTokens: 200,
+          completionTokens: 900,
+          totalTokens: 1100,
+          webSearchUsed: true,
+        };
+      },
+    });
+
+    const started = service.startForceRefreshNow();
+    assert.equal(started.ok, true);
+    if (started.ok) {
+      assert.equal(started.status.inFlight, true);
+    }
+
+    // Second trigger while in-flight must coalesce cleanly without launching another LLM call
+    const dup = service.startForceRefreshNow();
+    assert.equal(dup.ok, true);
+    if (dup.ok) {
+      assert.equal(dup.status.inFlight, true);
+    }
+    assert.equal(calls, 1);
+    assert.equal(streamFlagObserved, true);
+
+    releaseExecutor();
+    // Wait briefly for background promise to settle
+    for (let i = 0; i < 20 && service.getAdminStatus().inFlight; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const done = service.getAdminStatus();
+    assert.equal(done.inFlight, false);
+    assert.equal(done.lastStatus, 'completed');
+    assert.equal(done.pack.praise[0], 'A1夸1');
+    assert.equal(done.pack.praise.length, 100);
+    assert.equal(done.pack.roast.length, 100);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

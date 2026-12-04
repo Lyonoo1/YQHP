@@ -17,6 +17,7 @@ import type {
   PublicPlayer,
 } from '../src/shared/types';
 import type { AiStore } from './aiStore';
+import { extractChunkWebSearchHit } from './aiWebSearch';
 
 export const OPENING_LLM_TARGET_COUNT = 22;
 export const FOLLOWUP_LLM_TARGET_COUNT = 9;
@@ -39,6 +40,7 @@ export interface SuggestionLlmCallInput {
   enableSearch?: boolean;
   forcedSearch?: boolean;
   searchStrategy?: 'turbo' | 'standard' | 'pro';
+  stream?: boolean;
 }
 
 export interface SuggestionLlmCallOutput {
@@ -248,6 +250,10 @@ function degradeOptionalLlmParams(
   const next = { ...params };
   let changed = false;
 
+  if (/stream_options|include_usage/i.test(errorMsg) && 'stream_options' in next) {
+    delete next.stream_options;
+    changed = true;
+  }
   if (/response_format|json_object/i.test(errorMsg) && 'response_format' in next) {
     delete next.response_format;
     changed = true;
@@ -269,11 +275,14 @@ function degradeOptionalLlmParams(
   // Staircase fallback when an OpenAI-compatible gateway returns a generic 400 on combined options
   if (
     !changed &&
-    /unsupported|invalid|unknown|not allowed|not support|unrecognized|extra_forbidden|conflict|search|json|format|thinking/i.test(
+    /unsupported|invalid|unknown|not allowed|not support|unrecognized|extra_forbidden|conflict|search|json|format|thinking|stream_options/i.test(
       errorMsg,
     )
   ) {
-    if ('response_format' in next && 'enable_search' in next) {
+    if ('stream_options' in next) {
+      delete next.stream_options;
+      changed = true;
+    } else if ('response_format' in next && 'enable_search' in next) {
       delete next.response_format;
       changed = true;
     } else if ('search_options' in next) {
@@ -304,6 +313,8 @@ export async function defaultSuggestionLlmExecutor(
     maxRetries: 0,
   });
 
+  const useStream = Boolean(input.stream);
+
   let activeParams: Record<string, unknown> = {
     model: input.creds.model,
     messages: [
@@ -313,6 +324,7 @@ export async function defaultSuggestionLlmExecutor(
     max_tokens: input.maxTokens,
     temperature: 0.85,
     enable_thinking: false,
+    ...(useStream ? { stream: true, stream_options: { include_usage: true } } : {}),
     ...(input.jsonMode ? { response_format: { type: 'json_object' } } : {}),
     ...(input.enableSearch
       ? {
@@ -325,8 +337,96 @@ export async function defaultSuggestionLlmExecutor(
       : {}),
   };
 
+  const maxCompatRetries = 4;
+
+  if (useStream) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new Error(`Request timed out after ${input.timeoutMs}ms`));
+    }, input.timeoutMs);
+    timer.unref?.();
+
+    try {
+      for (let attempt = 0; attempt <= maxCompatRetries; attempt += 1) {
+        try {
+          const stream = (await openai.chat.completions.create(
+            activeParams as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+            { signal: controller.signal },
+          )) as unknown as AsyncIterable<Record<string, unknown>>;
+
+          let content = '';
+          let promptTokens: number | null = null;
+          let completionTokens: number | null = null;
+          let totalTokens: number | null = null;
+          let detectedWebSearch = false;
+
+          for await (const chunk of stream) {
+            if (extractChunkWebSearchHit(chunk).hit) {
+              detectedWebSearch = true;
+            }
+            const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+            const firstChoice = choices[0] as
+              | { delta?: { content?: string | null }; message?: { content?: string | null } }
+              | undefined;
+            const deltaText =
+              typeof firstChoice?.delta?.content === 'string'
+                ? firstChoice.delta.content
+                : typeof firstChoice?.message?.content === 'string'
+                  ? firstChoice.message.content
+                  : '';
+            if (deltaText) {
+              content += deltaText;
+            }
+            const usage = chunk.usage as
+              | {
+                  prompt_tokens?: number;
+                  completion_tokens?: number;
+                  total_tokens?: number;
+                }
+              | undefined
+              | null;
+            if (usage && typeof usage === 'object') {
+              if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
+              if (typeof usage.completion_tokens === 'number') {
+                completionTokens = usage.completion_tokens;
+              }
+              if (typeof usage.total_tokens === 'number') totalTokens = usage.total_tokens;
+            }
+          }
+
+          return {
+            content,
+            promptTokens,
+            completionTokens,
+            totalTokens,
+            webSearchUsed: detectedWebSearch || Boolean(activeParams.enable_search),
+          };
+        } catch (err) {
+          if (controller.signal.aborted) {
+            throw new Error(`Request timed out after ${input.timeoutMs}ms`);
+          }
+          const status =
+            err && typeof err === 'object' && 'status' in err
+              ? (err as { status?: unknown }).status
+              : undefined;
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          if (status === 400 && attempt < maxCompatRetries) {
+            const degraded = degradeOptionalLlmParams(activeParams, msg);
+            if (degraded) {
+              activeParams = degraded;
+              continue;
+            }
+          }
+          throw err;
+        }
+      }
+      throw new Error('模型未返回有效响应');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   let completion: OpenAI.Chat.Completions.ChatCompletion | null = null;
-  const maxCompatRetries = 3;
 
   for (let attempt = 0; attempt <= maxCompatRetries; attempt += 1) {
     try {

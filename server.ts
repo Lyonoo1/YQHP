@@ -1746,7 +1746,24 @@ async function startServer() {
     '/api/admin/ai/comment-prompts/refresh',
     requireAuth,
     requireSuperAdmin,
-    async (_req: AuthedRequest, res: Response) => {
+    async (req: AuthedRequest, res: Response) => {
+      const wantsAsync =
+        req.query?.async === '1' ||
+        req.query?.async === 'true' ||
+        (req.body && typeof req.body === 'object' && (req.body as { async?: unknown }).async === true);
+
+      if (wantsAsync) {
+        const result = dailyCommentPromptService.startForceRefreshNow(() =>
+          store.getBootstrap(null),
+        );
+        if (!result.ok) {
+          res.status(result.statusCode).json({ error: result.error });
+          return;
+        }
+        res.status(202).json(result.status);
+        return;
+      }
+
       const result = await dailyCommentPromptService.forceRefreshNow(() =>
         store.getBootstrap(null),
       );

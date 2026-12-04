@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Ban,
@@ -132,7 +132,37 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   const [dailyPromptsLoading, setDailyPromptsLoading] = useState(true);
   const [togglingDailyPrompts, setTogglingDailyPrompts] = useState(false);
   const [refreshingDailyPrompts, setRefreshingDailyPrompts] = useState(false);
+  const [refreshElapsedSec, setRefreshElapsedSec] = useState(0);
   const [dailyPromptsPreviewOpen, setDailyPromptsPreviewOpen] = useState(false);
+  const dailyPollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const stopDailyPromptsPolling = useCallback(() => {
+    if (dailyPollTimerRef.current !== null) {
+      window.clearTimeout(dailyPollTimerRef.current);
+      dailyPollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopDailyPromptsPolling();
+    };
+  }, [stopDailyPromptsPolling]);
+
+  useEffect(() => {
+    if (!refreshingDailyPrompts) {
+      setRefreshElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setRefreshElapsedSec(Math.max(1, Math.floor((Date.now() - started) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshingDailyPrompts]);
 
   const fetchConfig = useCallback(async () => {
     try {
@@ -160,6 +190,9 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       setDailyPromptsLoading(true);
       const res = await api.adminGetDailyCommentPrompts();
       setDailyPromptsStatus(res);
+      if (res.inFlight) {
+        setRefreshingDailyPrompts(true);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '读取每日评论词库状态失败');
     } finally {
@@ -334,12 +367,10 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
     }
   };
 
-  const handleManualRefreshDailyPrompts = async () => {
-    if (refreshingDailyPrompts) return;
-    try {
-      setRefreshingDailyPrompts(true);
-      const status = await api.adminRefreshDailyCommentPrompts();
+  const finishDailyPromptsRefresh = useCallback(
+    (status: DailyCommentPromptsAdminStatus) => {
       setDailyPromptsStatus(status);
+      setRefreshingDailyPrompts(false);
       window.dispatchEvent(
         new CustomEvent('yqhp:comment-prompts-updated', { detail: status.pack }),
       );
@@ -362,10 +393,71 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       } else {
         onToast(status.lastError || '更新失败，已保留原词库兜底');
       }
+    },
+    [activeTab, fetchAnalytics, fetchLogs, onToast],
+  );
+
+  const pollDailyPromptsUntilDone = useCallback(
+    (attempt = 0, consecutiveErrors = 0) => {
+      stopDailyPromptsPolling();
+      dailyPollTimerRef.current = window.setTimeout(async () => {
+        if (!mountedRef.current) return;
+        try {
+          const latest = await api.adminGetDailyCommentPrompts();
+          if (!mountedRef.current) return;
+          setDailyPromptsStatus(latest);
+          if (!latest.inFlight) {
+            stopDailyPromptsPolling();
+            finishDailyPromptsRefresh(latest);
+            return;
+          }
+          if (attempt >= 75) {
+            stopDailyPromptsPolling();
+            setRefreshingDailyPrompts(false);
+            onToast('后台仍在生成中，请稍后刷新查看最新词库状态');
+            return;
+          }
+          pollDailyPromptsUntilDone(attempt + 1, 0);
+        } catch (err) {
+          if (!mountedRef.current) return;
+          if (consecutiveErrors < 3 && attempt < 75) {
+            pollDailyPromptsUntilDone(attempt + 1, consecutiveErrors + 1);
+            return;
+          }
+          stopDailyPromptsPolling();
+          setRefreshingDailyPrompts(false);
+          onToast(err instanceof Error ? err.message : '轮询词库更新状态失败');
+        }
+      }, 1500);
+    },
+    [finishDailyPromptsRefresh, onToast, stopDailyPromptsPolling],
+  );
+
+  useEffect(() => {
+    if (dailyPromptsStatus?.inFlight && dailyPollTimerRef.current === null) {
+      setRefreshingDailyPrompts(true);
+      pollDailyPromptsUntilDone(0, 0);
+    }
+  }, [dailyPromptsStatus?.inFlight, pollDailyPromptsUntilDone]);
+
+  const handleManualRefreshDailyPrompts = async () => {
+    if (refreshingDailyPrompts) return;
+    try {
+      setRefreshingDailyPrompts(true);
+      setRefreshElapsedSec(0);
+      const status = await api.adminRefreshDailyCommentPrompts({ async: true });
+      if (!mountedRef.current) return;
+      setDailyPromptsStatus(status);
+      if (status.inFlight) {
+        pollDailyPromptsUntilDone(0, 0);
+      } else {
+        finishDailyPromptsRefresh(status);
+      }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '手动更新每日词库失败');
-    } finally {
+      if (!mountedRef.current) return;
+      stopDailyPromptsPolling();
       setRefreshingDailyPrompts(false);
+      onToast(err instanceof Error ? err.message : '手动更新每日词库失败');
     }
   };
 
@@ -1098,7 +1190,13 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                       className={`w-3.5 h-3.5 ${refreshingDailyPrompts ? 'animate-spin' : ''}`}
                       aria-hidden="true"
                     />
-                    <span>{refreshingDailyPrompts ? '生成中...' : '立即更新'}</span>
+                    <span>
+                      {refreshingDailyPrompts
+                        ? refreshElapsedSec > 0
+                          ? `生成中 ${refreshElapsedSec}s...`
+                          : '生成中...'
+                        : '立即更新'}
+                    </span>
                   </button>
                 </div>
               </div>
