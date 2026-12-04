@@ -34,6 +34,7 @@ interface RatingFeedViewProps {
   ratingPlayerId?: string | null;
   optimisticStarsByPlayer?: Record<string, number>;
   promptPackVersion?: number;
+  installBanner?: React.ReactNode;
 }
 
 const STYLE_TITLE_TONE_CLASSES: Record<'elite' | 'hype' | 'roast', string> = {
@@ -158,8 +159,25 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   onViewActivity,
   ratingPlayerId,
   optimisticStarsByPlayer,
+  installBanner,
 }) => {
   const [bannerFailed, setBannerFailed] = useState(false);
+  const lastStarZoneInteractAtRef = useRef(0);
+
+  const markStarZoneInteract = () => {
+    lastStarZoneInteractAtRef.current = Date.now();
+  };
+
+  const handleCardClick = (e: React.MouseEvent<HTMLElement>, playerId: string) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-rating-hotspot="true"]')) {
+      return;
+    }
+    if (Date.now() - lastStarZoneInteractAtRef.current < 450) {
+      return;
+    }
+    onSelectPlayer(playerId);
+  };
 
   const rosterPlayers = useMemo(() => players.filter(isRosterUser), [players]);
 
@@ -198,6 +216,9 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
 
   return (
     <div className="pb-4">
+      {/* Lightweight Add-to-Home-Screen Nudge Strip at the very top of RatingFeedView */}
+      {!trimmedQuery && installBanner}
+
       {/* Compact Arena Hero Strip */}
       {!trimmedQuery ? (
         <section className="relative h-[74px] bg-[#141518] overflow-hidden mb-3">
@@ -246,7 +267,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
         </div>
       )}
 
-      {/* 100% Hupu-Precision Player Cards (8px crisp card radius, 4px quote radius, full-card click hotspot) */}
+      {/* 100% Hupu-Precision Player Cards (8px crisp card radius, 4px quote radius, star zone isolated from detail nav) */}
       <section aria-label="园区球员打分列表" className="px-3 space-y-2.5">
         {filteredPlayers.length === 0 ? (
           <div className="bg-white rounded-[8px] border border-[#EFEFF2] py-12 text-center">
@@ -274,7 +295,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
               <article
                 key={player.id}
                 data-testid={`player-card-${player.id}`}
-                onClick={() => onSelectPlayer(player.id)}
+                onClick={(e) => handleCardClick(e, player.id)}
                 className="rating-card-root w-full bg-white rounded-[8px] border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] px-[14px] pt-[14px] pb-[13px] cursor-pointer transition-all hover:shadow-[0_3px_10px_rgba(0,0,0,0.045)] active:bg-[#FAFAFC]"
               >
                 {/* Top Block: Left 60x64 Portrait | Right 2-Row Grid so Row 2 Meta extends into the space under the 5 stars */}
@@ -305,6 +326,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (Date.now() - lastStarZoneInteractAtRef.current < 450) return;
                           onSelectPlayer(player.id);
                         }}
                         aria-label={`查看并评价 ${player.nickname}，当前评分 ${
@@ -322,7 +344,16 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         </span>
                       </button>
 
-                      <div className="shrink-0 -my-[1px]">
+                      <div
+                        data-rating-hotspot="true"
+                        onPointerDownCapture={markStarZoneInteract}
+                        onPointerUpCapture={markStarZoneInteract}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          markStarZoneInteract();
+                        }}
+                        className="shrink-0 -mx-1.5 -my-1.5 px-1.5 py-1.5 cursor-default"
+                      >
                         {!isSelfCard ? (
                           <HupuInlineStarRater
                             value={displayMyStars}

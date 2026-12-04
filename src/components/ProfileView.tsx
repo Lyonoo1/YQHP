@@ -39,6 +39,9 @@ interface ProfileViewProps {
   onViewActivity: (playerId: string) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
+  showInstallEntry?: boolean;
+  isInstallable?: boolean;
+  onOpenInstallGuide?: () => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -54,6 +57,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onViewActivity,
   onDataUpdate,
   onToast,
+  showInstallEntry = false,
+  isInstallable = false,
+  onOpenInstallGuide,
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
@@ -473,6 +479,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           </div>
         </section>
+      )}
+
+      {showInstallEntry && onOpenInstallGuide && (
+        <button
+          type="button"
+          data-testid="profile-install-entry"
+          onClick={onOpenInstallGuide}
+          className="w-full bg-white rounded-2xl border border-[#E6E8EC] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAFAFC] active:scale-[0.99] transition-all"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={`${import.meta.env.BASE_URL}apple-touch-icon.png?v=2`}
+              alt=""
+              aria-hidden="true"
+              className="w-8 h-8 rounded-[8px] shrink-0 border border-black/5"
+            />
+            <div className="min-w-0">
+              <p className="text-[13px] font-bold text-[#141518] leading-tight">
+                添加到手机桌面
+              </p>
+              <p className="text-[11.5px] text-[#6B7280] mt-0.5 truncate">
+                桌面全屏打开，告别微信及浏览器上下遮挡
+              </p>
+            </div>
+          </div>
+          {isInstallable ? (
+            <span className="h-7 px-2.5 rounded-lg bg-[#FEF2F2] text-[#C60100] text-xs font-semibold inline-flex items-center shrink-0">
+              一键添加
+            </span>
+          ) : (
+            <ChevronRight className="w-4 h-4 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+          )}
+        </button>
       )}
 
       {/* Rules & Weekly Monday 00:00 Reset Card */}

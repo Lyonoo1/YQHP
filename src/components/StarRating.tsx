@@ -469,13 +469,14 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
   return (
     <div
       ref={trackRef}
+      data-rating-hotspot="true"
       onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={(e) => finishGesture(e, true)}
       onPointerCancel={(e) => finishGesture(e, false)}
       className={`inline-flex items-center ${gapClass} touch-pan-y select-none ${
-        disabled ? 'pointer-events-none opacity-75' : 'cursor-pointer'
+        disabled ? 'opacity-75 cursor-default' : 'cursor-pointer'
       }`}
     >
       {[1, 2, 3, 4, 5].map((star) => {
@@ -492,10 +493,11 @@ export const HupuInlineStarRater: React.FC<HupuInlineStarRaterProps> = ({
           <button
             key={star}
             type="button"
-            disabled={disabled}
+            aria-disabled={disabled}
             aria-label={`给球员打 ${star * 2} 分`}
             onClick={(e) => {
               if (stopPropagation) e.stopPropagation();
+              if (disabled) return;
               if (e.detail !== 0) return;
               if (onRequireAuth) {
                 onRequireAuth();

@@ -32,6 +32,8 @@ import { AiChatSheet } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
 import { CommentPosterModal } from './components/CommentPosterModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
+import { InstallGuideModal } from './components/InstallGuideModal';
+import { InstallLightBanner } from './components/InstallLightBanner';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
 import { LeaderboardView } from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
@@ -41,6 +43,7 @@ import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
+import { usePWAInstall } from './lib/usePWAInstall';
 import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
@@ -158,6 +161,8 @@ export default function App() {
   } | null>(null);
   const [msLeft, setMsLeft] = useState<number>(0);
   const [emblemFailed, setEmblemFailed] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const pwaInstall = usePWAInstall();
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [ratingSearchQuery, setRatingSearchQuery] = useState('');
@@ -578,6 +583,20 @@ export default function App() {
     }
   }, []);
 
+  const handleInstallAction = useCallback(async () => {
+    if (pwaInstall.isInstallable) {
+      const outcome = await pwaInstall.promptNativeInstall();
+      if (outcome === 'accepted') {
+        showToast('正在添加到手机桌面，请稍候查看桌面图标');
+        return;
+      }
+      if (outcome === 'dismissed') {
+        return;
+      }
+    }
+    setInstallGuideOpen(true);
+  }, [pwaInstall, showToast]);
+
   const selectedPlayer = useMemo(() => {
     if (!selectedPlayerId || !data) return null;
     return data.players.find((p) => p.id === selectedPlayerId) ?? null;
@@ -918,6 +937,16 @@ export default function App() {
                   ratingPlayerId={directRatingPlayerId}
                   optimisticStarsByPlayer={optimisticStarsByPlayer}
                   promptPackVersion={commentPromptPackVersion}
+                  installBanner={
+                    pwaInstall.showLightBanner ? (
+                      <InstallLightBanner
+                        env={pwaInstall.env}
+                        isInstallable={pwaInstall.isInstallable}
+                        onAction={() => void handleInstallAction()}
+                        onDismiss={pwaInstall.dismissBanner}
+                      />
+                    ) : null
+                  }
                 />
               )}
 
@@ -967,6 +996,9 @@ export default function App() {
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
+                  showInstallEntry={pwaInstall.canShowProfileEntry}
+                  isInstallable={pwaInstall.isInstallable}
+                  onOpenInstallGuide={() => void handleInstallAction()}
                 />
               )}
             </>
@@ -1198,6 +1230,16 @@ export default function App() {
             onJumpToRoom={handleJumpToRoom}
           />
         )}
+
+        {/* Lightweight Cross-Device Home Screen Install Guide Modal */}
+        <InstallGuideModal
+          open={installGuideOpen}
+          env={pwaInstall.env}
+          isInstallable={pwaInstall.isInstallable}
+          onNativeInstall={pwaInstall.promptNativeInstall}
+          onClose={() => setInstallGuideOpen(false)}
+          onToast={showToast}
+        />
 
         {/* Floating Toast Feedback */}
         {toast && (
