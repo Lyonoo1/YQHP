@@ -8,10 +8,18 @@ import type { BootstrapResponse } from '../src/shared/types';
 import { AiStore } from './aiStore';
 import {
   DAILY_COMMENT_PROMPTS_MAX_TOKENS,
+  DAILY_NEUTRAL_TAG_TARGET,
+  DAILY_PRAISE_TAG_TARGET,
+  DAILY_ROAST_TAG_TARGET,
+  DAILY_TITLE_ELITE_TARGET,
+  DAILY_TITLE_HYPE_TARGET,
+  DAILY_TITLE_ROAST_TARGET,
+  DAILY_TITLE_TOTAL_TARGET,
   DailyCommentPromptService,
   buildCompactParkVibeSnippets,
   buildDailyCommentPromptRequest,
   parseDailyCommentPackOutput,
+  topUpDailyPackToTargets,
 } from './dailyCommentPrompts';
 
 function createTempDir(): string {
@@ -19,16 +27,16 @@ function createTempDir(): string {
 }
 
 function makeValidCompactOutput(tagPrefix = '新词'): string {
-  const p = Array.from({ length: 15 }, (_, i) => `${tagPrefix}夸${i + 1}`).join('|');
-  const r = Array.from({ length: 15 }, (_, i) => `${tagPrefix}梗${i + 1}`).join('|');
-  const n = Array.from({ length: 15 }, (_, i) => `${tagPrefix}稳${i + 1}`).join('|');
+  const p = Array.from({ length: DAILY_PRAISE_TAG_TARGET }, (_, i) => `${tagPrefix}夸${i + 1}`).join('|');
+  const r = Array.from({ length: DAILY_ROAST_TAG_TARGET }, (_, i) => `${tagPrefix}梗${i + 1}`).join('|');
+  const n = Array.from({ length: DAILY_NEUTRAL_TAG_TARGET }, (_, i) => `${tagPrefix}稳${i + 1}`).join('|');
   const g = Array.from(
     { length: 20 },
     (_, i) => `${tagPrefix}今天这场表现值几分？点这里开评${i + 1}`,
   ).join('|');
-  const te = Array.from({ length: 8 }, (_, i) => `${tagPrefix}神${i + 1}`).join('|');
-  const tr = Array.from({ length: 6 }, (_, i) => `${tagPrefix}铁${i + 1}`).join('|');
-  const th = Array.from({ length: 4 }, (_, i) => `${tagPrefix}热${i + 1}`).join('|');
+  const te = Array.from({ length: DAILY_TITLE_ELITE_TARGET }, (_, i) => `${tagPrefix}神${i + 1}`).join('|');
+  const tr = Array.from({ length: DAILY_TITLE_ROAST_TARGET }, (_, i) => `${tagPrefix}铁${i + 1}`).join('|');
+  const th = Array.from({ length: DAILY_TITLE_HYPE_TARGET }, (_, i) => `${tagPrefix}热${i + 1}`).join('|');
   return `P:${p}\nR:${r}\nN:${n}\nG:${g}\nTE:${te}\nTR:${tr}\nTH:${th}`;
 }
 
@@ -287,13 +295,19 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
     const packDay1 = service.getPublicPack();
     assert.equal(packDay1.source, 'ai');
     assert.equal(packDay1.dateKey, '2026-12-04');
-    assert.equal(packDay1.praise.length, 15);
-    assert.equal(packDay1.roast.length, 15);
+    assert.equal(packDay1.praise.length, 100);
+    assert.equal(packDay1.roast.length, 100);
     assert.equal(packDay1.neutral.length, 15);
     assert.equal(packDay1.unratedPrompts.length, 20);
-    assert.equal(packDay1.styleTitles.elite.length, 8);
-    assert.equal(packDay1.styleTitles.roast.length, 6);
-    assert.equal(packDay1.styleTitles.hype.length, 4);
+    assert.equal(packDay1.styleTitles.elite.length, 80);
+    assert.equal(packDay1.styleTitles.roast.length, 12);
+    assert.equal(packDay1.styleTitles.hype.length, 8);
+    assert.equal(
+      packDay1.styleTitles.elite.length +
+        packDay1.styleTitles.roast.length +
+        packDay1.styleTitles.hype.length,
+      DAILY_TITLE_TOTAL_TARGET,
+    );
     assert.equal(packDay1.webSearchUsed, true);
     assert.equal(service.getAdminStatus().webSearchUsed, true);
 
@@ -475,9 +489,9 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
     assert.equal(service.getPublicPack().styleTitles.elite[0], 'V2神1');
     assert.equal(service.getPublicPack().webSearchUsed, true);
 
-    // Persisted file is now version 2
+    // Persisted file is now version 3
     const persisted = JSON.parse(fs.readFileSync(legacyV1File, 'utf8')) as { version: number };
-    assert.equal(persisted.version, 2);
+    assert.equal(persisted.version, 3);
 
     // Subsequent check (even after restart) same day MUST NOT trigger again
     const restarted = new DailyCommentPromptService({
@@ -496,3 +510,49 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('topUpDailyPackToTargets keeps AI items first and fills shortfall cleanly to 100 praise, 100 roast, and 100 titles (80/12/8)', () => {
+  const partialRaw = JSON.stringify({
+    p: ['AI专属夸1', 'AI专属夸2', '神准'],
+    r: ['AI专属梗1', 'AI专属梗2', '打铁匠'],
+    n: ['AI中立1', 'AI中立2'],
+    g: [
+      'AI引导语1：今天打得怎么样？点我评',
+      'AI引导语2：手感如何？快来打首分',
+      'AI引导语3：首评沙发等你来抢占',
+      'AI引导语4：球风像哪位名宿？锐评两句',
+    ],
+    te: ['AI冷血库里', '园区MVP', 'AI末节死神'],
+    tr: ['AI打铁大帝', '呼吸权警告'],
+    th: ['AI流量密码', '话题焦点'],
+  });
+  const parsed = parseDailyCommentPackOutput(partialRaw);
+  const completed = topUpDailyPackToTargets(parsed, '2026-12-04');
+
+  assert.equal(completed.praise.length, 100);
+  assert.equal(completed.roast.length, 100);
+  assert.equal(completed.neutral.length, 15);
+  assert.equal(completed.unratedPrompts.length, 20);
+  assert.equal(completed.styleTitles.elite.length, 80);
+  assert.equal(completed.styleTitles.roast.length, 12);
+  assert.equal(completed.styleTitles.hype.length, 8);
+
+  // AI-generated items remain at the very front
+  assert.deepEqual(completed.praise.slice(0, 3), ['AI专属夸1', 'AI专属夸2', '神准']);
+  assert.deepEqual(completed.roast.slice(0, 3), ['AI专属梗1', 'AI专属梗2', '打铁匠']);
+  assert.deepEqual(completed.styleTitles.elite.slice(0, 3), ['AI冷血库里', '园区MVP', 'AI末节死神']);
+  assert.deepEqual(completed.styleTitles.roast.slice(0, 2), ['AI打铁大帝', '呼吸权警告']);
+  assert.deepEqual(completed.styleTitles.hype.slice(0, 2), ['AI流量密码', '话题焦点']);
+
+  // Strictly unique across all tag buckets and all title buckets
+  const allTags = [...completed.praise, ...completed.roast, ...completed.neutral];
+  assert.equal(new Set(allTags.map((t) => t.toLowerCase())).size, allTags.length);
+  const allTitles = [
+    ...completed.styleTitles.elite,
+    ...completed.styleTitles.roast,
+    ...completed.styleTitles.hype,
+  ];
+  assert.equal(allTitles.length, 100);
+  assert.equal(new Set(allTitles.map((t) => t.toLowerCase())).size, 100);
+});
+

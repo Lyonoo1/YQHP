@@ -74,7 +74,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     for (const tag of next) {
       seenTagsRef.current.add(tag);
     }
-    if (seenTagsRef.current.size > 160) {
+    if (seenTagsRef.current.size > 260) {
       seenTagsRef.current = new Set(next);
     }
     setQuickTags(next);

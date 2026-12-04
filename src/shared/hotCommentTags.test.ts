@@ -6,6 +6,7 @@ import {
   derivePlayerStyleTitle,
   getCommentInputPlaceholder,
   getHotCommentTagBank,
+  getStaticStyleTitleBank,
   getUnratedCardPrompt,
   sampleHotCommentTags,
   setDynamicCommentPromptPack,
@@ -20,6 +21,23 @@ test('hot comment tag bank contains at least 1000 unique tags and rich unrated p
   assert.ok(bank.roast.length >= 150);
   assert.ok(bank.neutral.length >= 150);
   assert.ok(bank.unratedPrompts.length >= 50);
+});
+
+test('static style title bank contains exactly 100 unique 2-6 char titles with 80 high-score titles', () => {
+  const titles = getStaticStyleTitleBank();
+  assert.equal(titles.elite.length, 80, `Expected 80 high-score titles, got ${titles.elite.length}`);
+  assert.equal(titles.roast.length, 12, `Expected 12 roast titles, got ${titles.roast.length}`);
+  assert.equal(titles.hype.length, 8, `Expected 8 hype titles, got ${titles.hype.length}`);
+  assert.equal(titles.all.length, 100, `Expected 100 total titles, got ${titles.all.length}`);
+
+  const unique = new Set(titles.all);
+  assert.equal(unique.size, 100, 'All 100 static style titles must be unique across buckets');
+  for (const label of titles.all) {
+    assert.ok(
+      label.length >= 2 && label.length <= 6,
+      `Static style title "${label}" must be 2-6 chars`,
+    );
+  }
 });
 
 test('sampleHotCommentTags returns unique tags and respects score-based mood bias and exclusions', () => {

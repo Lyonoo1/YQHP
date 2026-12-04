@@ -1128,7 +1128,13 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                       <p className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
                         {group.label}（{group.items.length}）
                       </p>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div
+                        className={`flex flex-wrap gap-1.5 ${
+                          group.items.length > 24
+                            ? 'max-h-40 overflow-y-auto p-2 rounded-lg bg-[#FAFBFD] border border-[#F0F2F5]'
+                            : ''
+                        }`}
+                      >
                         {group.items.length > 0 ? (
                           group.items.map((title) => (
                             <span
@@ -1168,7 +1174,13 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                       <p className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
                         {group.label}（{group.items.length}）
                       </p>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div
+                        className={`flex flex-wrap gap-1.5 ${
+                          group.items.length > 24
+                            ? 'max-h-40 overflow-y-auto p-2 rounded-lg bg-[#FAFBFD] border border-[#F0F2F5]'
+                            : ''
+                        }`}
+                      >
                         {group.items.map((tag) => (
                           <span
                             key={tag}

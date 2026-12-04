@@ -582,6 +582,46 @@ const ELITE_TITLES = [
   '攻防一体',
   '大心脏',
   '全明星级',
+  '末节之王',
+  '园区库里',
+  '冷血杀手',
+  '绝杀之王',
+  '球场大魔王',
+  '无解干拔',
+  '三分雨神',
+  '满分答卷',
+  'FMVP级',
+  '单核带队',
+  '救世主',
+  '园区天花板',
+  '今日最强',
+  '定海神针',
+  '满级炸鱼',
+  '园区杜兰特',
+  '园区科比',
+  '园区乔丹',
+  '园区老詹',
+  '园区约老师',
+  '园区欧文',
+  '园区东契奇',
+  '园区字母哥',
+  '园区小卡',
+  '园区华子',
+  '园区哈登',
+  '园区利拉德',
+  '园区巴特勒',
+  '园区文班',
+  '园区浓眉',
+  '园区亚历山大',
+  '园区韦德',
+  '园区麦迪',
+  '园区艾弗森',
+  '园区大梦',
+  '死神降临',
+  '无解硬解',
+  '统治全场',
+  '球场战神',
+  '步行街满分',
 ] as const;
 
 const HIGH_STANDOUT_TITLES = [
@@ -593,6 +633,28 @@ const HIGH_STANDOUT_TITLES = [
   '球场指挥官',
   '大场面先生',
   '3D极品',
+  '防守大闸',
+  'DPOY级',
+  '外线铁闸',
+  '控场大师',
+  '篮板怪兽',
+  '禁区霸主',
+  '篮板痴汉',
+  '护框神兽',
+  '外线炮台',
+  '底角狙击手',
+  '微波炉射手',
+  '体力怪',
+  '拼命三郎',
+  '球场铁人',
+  '节奏大师',
+  '脚踝终结者',
+  '喂饼大师',
+  '团队大脑',
+  '冠军拼图',
+  '赢球密码',
+  '中投靓仔',
+  '抢断机器',
 ] as const;
 
 const ROAST_TITLES = [
@@ -602,9 +664,43 @@ const ROAST_TITLES = [
   '对面第六人',
   'CBA名宿级',
   '喜剧人本色',
+  '钢铁厂厂长',
+  '礼貌防守',
+  '黄油手大王',
+  '五大囧常客',
+  '早退买水',
+  '敌方MVP',
 ] as const;
 
-const HYPE_TITLES = ['话题焦点', '园区顶流', '热议主角'] as const;
+const HYPE_TITLES = [
+  '话题焦点',
+  '园区顶流',
+  '热议主角',
+  '流量密码',
+  '评论区常客',
+  '赛后会议王',
+  '争议风暴眼',
+  '步行街热搜',
+] as const;
+
+export interface StaticStyleTitleBank {
+  elite: string[];
+  roast: string[];
+  hype: string[];
+  all: string[];
+}
+
+export function getStaticStyleTitleBank(): StaticStyleTitleBank {
+  const elite = [...ELITE_TITLES, ...HIGH_STANDOUT_TITLES];
+  const roast = [...ROAST_TITLES];
+  const hype = [...HYPE_TITLES];
+  return {
+    elite,
+    roast,
+    hype,
+    all: [...elite, ...roast, ...hype],
+  };
+}
 
 const KEYWORD_TITLE_RULES: Array<{
   pattern: RegExp;
