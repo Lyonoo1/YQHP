@@ -395,6 +395,7 @@ export interface DailyCommentPromptPack {
   neutral: string[];
   unratedPrompts: string[];
   styleTitles: DailyStyleTitleBuckets;
+  tagSentences?: Record<string, string>;
   webSearchUsed?: boolean;
   generatedAt: string | null;
   source: 'ai' | 'fallback';

@@ -1925,11 +1925,34 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        hmr: !disableHmr,
+        ws: disableHmr ? false : { server: httpServer },
       },
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post',
+              transform(code, id) {
+                const cleanId = id.split('?')[0].replace(/\\/g, '/');
+                if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+                  return {
+                    code: code.replace(
+                      /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+                      'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });',
+                    ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
       appType: 'spa',
     });
     router.use(vite.middlewares);

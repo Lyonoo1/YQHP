@@ -12,6 +12,7 @@ import {
   type PosterActionType,
   type PreparedPosterAsset,
 } from '../lib/posterSave';
+import type { PlayerStyleTitle } from '../shared/hotCommentTags';
 import { pickRandomPosterTheme, type PosterBackdropTheme } from '../shared/posterThemes';
 import { selectBrightComments } from '../shared/scoring';
 import type { CommentRecord, PlayerSummary } from '../shared/types';
@@ -22,6 +23,7 @@ interface PlayerPosterModalProps {
   player: PlayerSummary;
   players?: PlayerSummary[];
   comments: CommentRecord[];
+  styleTitle?: PlayerStyleTitle | null;
   currentDate: string;
   onClose: () => void;
   onToast: (msg: string) => void;
@@ -32,6 +34,7 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
   player,
   players,
   comments,
+  styleTitle,
   currentDate,
   onClose,
   onToast,
@@ -86,6 +89,7 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
       allComments: comments,
       playersById,
       currentDate,
+      styleTitle,
       theme: activeTheme,
     })
       .then((url) => {

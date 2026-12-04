@@ -11,7 +11,13 @@ import type {
   MatchRoom,
   PlayerSummary,
 } from './types';
+import {
+  applyQuickCommentSentence,
+  expandHotCommentTagToSentence as expandHupuSentenceCore,
+  type ExpandTagSentenceOptions,
+} from './hupuQuickSentences';
 
+export { applyQuickCommentSentence };
 export type TagMood = 'praise' | 'roast' | 'neutral';
 
 export interface PlayerStyleTitle {
@@ -332,6 +338,7 @@ export interface DynamicCommentPromptOverlay {
   neutral: string[];
   unratedPrompts: string[];
   styleTitles?: DailyStyleTitleBuckets;
+  tagSentences?: Record<string, string>;
 }
 
 interface NormalizedDynamicBank {
@@ -342,6 +349,7 @@ interface NormalizedDynamicBank {
   all: string[];
   unratedPrompts: string[];
   styleTitles: DailyStyleTitleBuckets;
+  tagSentences: Record<string, string>;
 }
 
 let dynamicBank: NormalizedDynamicBank | null = null;
@@ -398,6 +406,17 @@ export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | 
     return;
   }
 
+  const tagSentences: Record<string, string> = {};
+  if (pack.tagSentences && typeof pack.tagSentences === 'object') {
+    for (const [rawTag, rawSentence] of Object.entries(pack.tagSentences)) {
+      const k = typeof rawTag === 'string' ? rawTag.trim() : '';
+      const v = typeof rawSentence === 'string' ? rawSentence.trim() : '';
+      if (k.length >= 2 && k.length <= 24 && v.length >= 10 && v.length <= 80 && v !== k) {
+        tagSentences[k] = v;
+      }
+    }
+  }
+
   dynamicBank = {
     dateKey: typeof pack.dateKey === 'string' ? pack.dateKey : '',
     praise,
@@ -410,6 +429,7 @@ export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | 
       roast: titleRoast,
       hype: titleHype,
     },
+    tagSentences,
   };
 }
 
@@ -535,6 +555,37 @@ export function sampleHotCommentTags(options?: {
     result[j] = tmp;
   }
   return result;
+}
+
+function resolveTagMoodFromBanks(tag: string): TagMood | undefined {
+  if (dynamicBank) {
+    if (dynamicBank.roast.includes(tag)) return 'roast';
+    if (dynamicBank.praise.includes(tag)) return 'praise';
+    if (dynamicBank.neutral.includes(tag)) return 'neutral';
+  }
+  const bank = buildTagBank();
+  if (bank.roast.includes(tag)) return 'roast';
+  if (bank.praise.includes(tag)) return 'praise';
+  if (bank.neutral.includes(tag)) return 'neutral';
+  return undefined;
+}
+
+/**
+ * 点击评论输入框上方快捷热词后，自动匹配对应情绪池（当日 AI 词包 + 本地词库）并展开为完整虎扑风一句话锐评。
+ */
+export function expandHotCommentTagToSentence(
+  tag: string,
+  options?: ExpandTagSentenceOptions,
+): string {
+  const cleanTag = tag.trim();
+  if (!cleanTag) return '';
+  const detectedMood = options?.mood ?? resolveTagMoodFromBanks(cleanTag);
+  const customSentence = options?.customSentence ?? dynamicBank?.tagSentences?.[cleanTag] ?? null;
+  return expandHupuSentenceCore(cleanTag, {
+    ...options,
+    mood: detectedMood,
+    customSentence,
+  });
 }
 
 function hashSeed(seed: string): number {
@@ -753,28 +804,61 @@ const KEYWORD_TITLE_RULES: Array<{
   },
 ];
 
-function deterministicPick<T>(items: readonly T[], seed: string): T {
+function hashStringDjb2(seed: string): number {
   let hash = 5381;
   for (let i = 0; i < seed.length; i++) {
     hash = ((hash << 5) + hash + seed.charCodeAt(i)) >>> 0;
   }
-  return items[hash % items.length];
+  return hash;
 }
 
-/**
- * 严格遵循虎扑逻辑：
- * - 未达到最低评分样本（<2次评分）或中庸常规发挥（4.9–8.2分且无鲜明热评特征/极高热议度）不颁发称号（返回 null）；
- * - 当当日 AI 热门称号有效时，按虎扑精选门槛优先发放当日联网热梗称号，seed 混入 dateKey 实现同日一致、次日换新；
- * - 无 AI 称号时 100% 沿用本地静态库与关键词规则。
- */
-export function derivePlayerStyleTitle(
-  player: Pick<
-    PlayerSummary,
-    'id' | 'averageScore' | 'ratingCount' | 'commentCount' | 'heatScore' | 'topComment'
-  >,
+function deterministicPickUnique(
+  pools: readonly (readonly string[])[],
+  seed: string,
+  excludeLabels?: ReadonlySet<string>,
+): string | null {
+  let fallbackLabel: string | null = null;
+
+  for (let pIdx = 0; pIdx < pools.length; pIdx++) {
+    const pool = pools[pIdx];
+    if (!pool || pool.length === 0) continue;
+
+    const startIdx = hashStringDjb2(pIdx === 0 ? seed : `${seed}#${pIdx}`) % pool.length;
+    if (fallbackLabel === null) {
+      fallbackLabel = pool[startIdx];
+    }
+
+    if (!excludeLabels || excludeLabels.size === 0) {
+      return pool[startIdx];
+    }
+
+    for (let offset = 0; offset < pool.length; offset++) {
+      const candidate = pool[(startIdx + offset) % pool.length];
+      if (!excludeLabels.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+    }
+  }
+
+  return fallbackLabel;
+}
+
+type StyleTitlePlayerInput = Pick<
+  PlayerSummary,
+  'id' | 'averageScore' | 'ratingCount' | 'commentCount' | 'heatScore' | 'topComment'
+>;
+
+interface ResolvedStyleTitleCandidates {
+  tone: PlayerStyleTitle['tone'];
+  pools: readonly (readonly string[])[];
+  seed: string;
+}
+
+function resolvePlayerStyleTitleCandidates(
+  player: StyleTitlePlayerInput,
   comments?: Pick<CommentRecord, 'content'>[],
   dateKey?: string,
-): PlayerStyleTitle | null {
+): ResolvedStyleTitleCandidates | null {
   if (player.averageScore === null || player.ratingCount < 2) {
     return null;
   }
@@ -792,38 +876,33 @@ export function derivePlayerStyleTitle(
 
     // 1. 高分封神档（>= 9.0 且 >= 2人评）
     if (score >= 9.0) {
-      const pool = aiTitles.elite.length > 0 ? aiTitles.elite : ELITE_TITLES;
-      return {
-        label: deterministicPick(pool, dailySeed),
-        tone: 'elite',
-      };
+      const pools =
+        aiTitles.elite.length > 0
+          ? [aiTitles.elite, ELITE_TITLES, HIGH_STANDOUT_TITLES]
+          : [ELITE_TITLES, HIGH_STANDOUT_TITLES];
+      return { tone: 'elite', pools, seed: dailySeed };
     }
 
     // 2. 亮眼主力档（>= 8.3 且 >= 3人评）
     if (score >= 8.3 && player.ratingCount >= 3) {
-      const pool = aiTitles.elite.length > 0 ? aiTitles.elite : HIGH_STANDOUT_TITLES;
-      return {
-        label: deterministicPick(pool, dailySeed),
-        tone: 'elite',
-      };
+      const pools =
+        aiTitles.elite.length > 0
+          ? [aiTitles.elite, HIGH_STANDOUT_TITLES, ELITE_TITLES]
+          : [HIGH_STANDOUT_TITLES, ELITE_TITLES];
+      return { tone: 'elite', pools, seed: dailySeed };
     }
 
     // 3. 低分调侃档（<= 4.8 且 >= 2人评）
     if (score <= 4.8) {
-      const pool = aiTitles.roast.length > 0 ? aiTitles.roast : ROAST_TITLES;
-      return {
-        label: deterministicPick(pool, dailySeed),
-        tone: 'roast',
-      };
+      const pools =
+        aiTitles.roast.length > 0 ? [aiTitles.roast, ROAST_TITLES] : [ROAST_TITLES];
+      return { tone: 'roast', pools, seed: dailySeed };
     }
 
     // 4. 高热议焦点档（中游分数但评论极多）
     if (player.commentCount >= 6 && player.ratingCount >= 3) {
-      const pool = aiTitles.hype.length > 0 ? aiTitles.hype : HYPE_TITLES;
-      return {
-        label: deterministicPick(pool, dailySeed),
-        tone: 'hype',
-      };
+      const pools = aiTitles.hype.length > 0 ? [aiTitles.hype, HYPE_TITLES] : [HYPE_TITLES];
+      return { tone: 'hype', pools, seed: dailySeed };
     }
 
     // 中段常规分数不颁发称号
@@ -845,48 +924,101 @@ export function derivePlayerStyleTitle(
       if (rule.minScore !== undefined && score < rule.minScore) continue;
       if (rule.maxScore !== undefined && score > rule.maxScore) continue;
       if (rule.pattern.test(combinedText)) {
-        return {
-          label: deterministicPick(rule.titles, seed),
-          tone: rule.tone,
-        };
+        const overflowPools =
+          rule.tone === 'elite'
+            ? [rule.titles, ELITE_TITLES, HIGH_STANDOUT_TITLES]
+            : rule.tone === 'roast'
+              ? [rule.titles, ROAST_TITLES]
+              : [rule.titles, HYPE_TITLES];
+        return { tone: rule.tone, pools: overflowPools, seed };
       }
     }
   }
 
   // 2. 高分封神档（>= 9.0 且 >= 2人评）
   if (score >= 9.0) {
-    return {
-      label: deterministicPick(ELITE_TITLES, seed),
-      tone: 'elite',
-    };
+    return { tone: 'elite', pools: [ELITE_TITLES, HIGH_STANDOUT_TITLES], seed };
   }
 
   // 3. 亮眼主力档（>= 8.3 且 >= 3人评）
   if (score >= 8.3 && player.ratingCount >= 3) {
-    return {
-      label: deterministicPick(HIGH_STANDOUT_TITLES, seed),
-      tone: 'elite',
-    };
+    return { tone: 'elite', pools: [HIGH_STANDOUT_TITLES, ELITE_TITLES], seed };
   }
 
   // 4. 低分调侃档（<= 4.8 且 >= 2人评）
   if (score <= 4.8) {
-    return {
-      label: deterministicPick(ROAST_TITLES, seed),
-      tone: 'roast',
-    };
+    return { tone: 'roast', pools: [ROAST_TITLES], seed };
   }
 
   // 5. 高热议焦点档（中游分数但评论极多）
   if (player.commentCount >= 6 && player.ratingCount >= 3) {
-    return {
-      label: deterministicPick(HYPE_TITLES, seed),
-      tone: 'hype',
-    };
+    return { tone: 'hype', pools: [HYPE_TITLES], seed };
   }
 
   // 常规中段分数（例如 6.7 分）不展示称号，与虎扑图3完全一致
   return null;
+}
+
+/**
+ * 严格遵循虎扑逻辑：
+ * - 未达到最低评分样本（<2次评分）或中庸常规发挥（4.9–8.2分且无鲜明热评特征/极高热议度）不颁发称号（返回 null）；
+ * - 当当日 AI 热门称号有效时，按虎扑精选门槛优先发放当日联网热梗称号，seed 混入 dateKey 实现同日一致、次日换新；
+ * - 无 AI 称号时 100% 沿用本地静态库与关键词规则；
+ * - 可传入 excludeLabels 避开已被其他球手占用的称号。
+ */
+export function derivePlayerStyleTitle(
+  player: StyleTitlePlayerInput,
+  comments?: Pick<CommentRecord, 'content'>[],
+  dateKey?: string,
+  excludeLabels?: ReadonlySet<string>,
+): PlayerStyleTitle | null {
+  const resolved = resolvePlayerStyleTitleCandidates(player, comments, dateKey);
+  if (!resolved) return null;
+  const label = deterministicPickUnique(resolved.pools, resolved.seed, excludeLabels);
+  if (!label) return null;
+  return { label, tone: resolved.tone };
+}
+
+/**
+ * 为整份球手名单统一分配不重复的球风称号（同榜尽量不撞称号）：
+ * - 按稳定优先级（热度 > 评分人数 > ID）排序分配，确保搜索筛选、切换榜单与分享海报完全一致；
+ * - 优先取各自候选池内未被占用的称号，撞车时自动顺延至同档其他未占用称号；
+ * - 仅当同档称号池全部耗尽时才允许复用，避免应有称号的球手被清空。
+ */
+export function derivePlayerStyleTitleMap(
+  players: readonly StyleTitlePlayerInput[],
+  commentsByPlayer?: Record<string, Pick<CommentRecord, 'content'>[]>,
+  dateKey?: string,
+): Record<string, PlayerStyleTitle | null> {
+  const ordered = [...players].sort((a, b) => {
+    if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
+    if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
+    return a.id.localeCompare(b.id);
+  });
+
+  const usedLabels = new Set<string>();
+  const result: Record<string, PlayerStyleTitle | null> = {};
+
+  for (const player of ordered) {
+    const resolved = resolvePlayerStyleTitleCandidates(
+      player,
+      commentsByPlayer?.[player.id],
+      dateKey,
+    );
+    if (!resolved) {
+      result[player.id] = null;
+      continue;
+    }
+    const label = deterministicPickUnique(resolved.pools, resolved.seed, usedLabels);
+    if (!label) {
+      result[player.id] = null;
+      continue;
+    }
+    usedLabels.add(label.toLowerCase());
+    result[player.id] = { label, tone: resolved.tone };
+  }
+
+  return result;
 }
 
 const RECENT_ENDED_WINDOW_MS = 4 * 60 * 60 * 1000;

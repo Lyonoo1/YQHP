@@ -30,7 +30,7 @@ export const DAILY_TITLE_ROAST_TARGET = 12;
 export const DAILY_TITLE_HYPE_TARGET = 8;
 export const DAILY_TITLE_TOTAL_TARGET =
   DAILY_TITLE_ELITE_TARGET + DAILY_TITLE_ROAST_TARGET + DAILY_TITLE_HYPE_TARGET;
-export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 4800;
+export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 6500;
 export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 60_000;
 const MIN_TOTAL_VALID_TAGS = 6;
 const MIN_VALID_PROMPTS = 4;
@@ -39,6 +39,7 @@ const STORE_VERSION = 3;
 
 const PRIVACY_DENY_PATTERN =
   /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者|微信号|手机号|身份证|真实姓名)/;
+const OFF_TOPIC_TAG_PATTERN = /(私生活|网络暴力|黑粉狂欢|喷子聚集|花边新闻|锁喉)/;
 
 const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const;
 
@@ -86,6 +87,7 @@ interface DailyCommentPromptsDiskState {
   neutral: string[];
   unratedPrompts: string[];
   styleTitles: DailyStyleTitleBuckets;
+  tagSentences: Record<string, string>;
 }
 
 export interface ParsedDailyCommentPack {
@@ -94,6 +96,7 @@ export interface ParsedDailyCommentPack {
   neutral: string[];
   unratedPrompts: string[];
   styleTitles: DailyStyleTitleBuckets;
+  tagSentences?: Record<string, string>;
 }
 
 function createEmptyStyleTitles(): DailyStyleTitleBuckets {
@@ -138,7 +141,7 @@ function sanitizeList(
     if (out.length >= maxCount) break;
     const item = cleanItemText(raw);
     if (item.length < minLen || item.length > maxLen) continue;
-    if (PRIVACY_DENY_PATTERN.test(item)) continue;
+    if (PRIVACY_DENY_PATTERN.test(item) || OFF_TOPIC_TAG_PATTERN.test(item)) continue;
     const key = item.toLowerCase();
     if (localSeen.has(key)) continue;
     if (globalSeen?.has(key)) continue;
@@ -146,6 +149,50 @@ function sanitizeList(
     globalSeen?.add(key);
     out.push(item);
   }
+  return out;
+}
+
+function sanitizeTagEntriesWithSentences(
+  rawItems: string[],
+  minLen: number,
+  maxLen: number,
+  maxCount: number,
+  globalSeen: Set<string>,
+  tagSentencesOut: Record<string, string>,
+): string[] {
+  const localSeen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of rawItems) {
+    if (out.length >= maxCount) break;
+    const pairMatch = raw.match(/^(.*?)(?:=>|->|＝＞)(.+)$/);
+    const rawTag = pairMatch ? pairMatch[1] : raw;
+    const rawSentence = pairMatch ? pairMatch[2] : '';
+
+    const item = cleanItemText(rawTag);
+    if (item.length < minLen || item.length > maxLen) continue;
+    if (PRIVACY_DENY_PATTERN.test(item) || OFF_TOPIC_TAG_PATTERN.test(item)) continue;
+    const key = item.toLowerCase();
+    if (localSeen.has(key) || globalSeen.has(key)) continue;
+
+    localSeen.add(key);
+    globalSeen.add(key);
+    out.push(item);
+
+    if (rawSentence) {
+      const sentence = cleanItemText(rawSentence);
+      if (
+        sentence.length >= 10 &&
+        sentence.length <= 72 &&
+        sentence !== item &&
+        !PRIVACY_DENY_PATTERN.test(sentence) &&
+        !OFF_TOPIC_TAG_PATTERN.test(sentence)
+      ) {
+        tagSentencesOut[item] = sentence;
+      }
+    }
+  }
+
   return out;
 }
 
@@ -183,7 +230,24 @@ function tryParseJsonPack(cleaned: string): {
       const obj = parsed as Record<string, unknown>;
       const toStrings = (val: unknown): string[] => {
         if (Array.isArray(val)) {
-          return val.filter((v): v is string => typeof v === 'string');
+          const items: string[] = [];
+          for (const v of val) {
+            if (typeof v === 'string') {
+              items.push(v);
+            } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+              const rec = v as Record<string, unknown>;
+              const t = typeof rec.tag === 'string' ? rec.tag : typeof rec.t === 'string' ? rec.t : '';
+              const s =
+                typeof rec.sentence === 'string'
+                  ? rec.sentence
+                  : typeof rec.s === 'string'
+                    ? rec.s
+                    : '';
+              if (t && s) items.push(`${t}=>${s}`);
+              else if (t) items.push(t);
+            }
+          }
+          return items;
         }
         if (typeof val === 'string') {
           return splitCompactRow(val);
@@ -363,11 +427,33 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
     }
   }
 
-  // Enforce cross-bucket uniqueness across tags (praise > roast > neutral)
+  // Enforce cross-bucket uniqueness across tags (praise > roast > neutral) and collect paired AI sentences
   const seenTags = new Set<string>();
-  const praise = sanitizeList(rawPraise, 2, 18, DAILY_PRAISE_TAG_TARGET, seenTags);
-  const roast = sanitizeList(rawRoast, 2, 18, DAILY_ROAST_TAG_TARGET, seenTags);
-  const neutral = sanitizeList(rawNeutral, 2, 18, DAILY_NEUTRAL_TAG_TARGET, seenTags);
+  const tagSentences: Record<string, string> = {};
+  const praise = sanitizeTagEntriesWithSentences(
+    rawPraise,
+    2,
+    18,
+    DAILY_PRAISE_TAG_TARGET,
+    seenTags,
+    tagSentences,
+  );
+  const roast = sanitizeTagEntriesWithSentences(
+    rawRoast,
+    2,
+    18,
+    DAILY_ROAST_TAG_TARGET,
+    seenTags,
+    tagSentences,
+  );
+  const neutral = sanitizeTagEntriesWithSentences(
+    rawNeutral,
+    2,
+    18,
+    DAILY_NEUTRAL_TAG_TARGET,
+    seenTags,
+    tagSentences,
+  );
   const unratedPrompts = sanitizeList(rawPrompts, 6, 28, DAILY_UNRATED_PROMPT_TARGET);
 
   // Enforce strict 2-6 char length & cross-bucket uniqueness across styleTitles (elite > roast > hype)
@@ -386,6 +472,7 @@ export function parseDailyCommentPackOutput(rawText: string): ParsedDailyComment
       roast: roastTitles,
       hype,
     },
+    ...(Object.keys(tagSentences).length > 0 ? { tagSentences } : {}),
   };
 }
 
@@ -539,6 +626,9 @@ export function topUpDailyPackToTargets(
       roast: roastTitles,
       hype,
     },
+    ...(parsed.tagSentences && Object.keys(parsed.tagSentences).length > 0
+      ? { tagSentences: { ...parsed.tagSentences } }
+      : {}),
   };
 }
 
@@ -652,9 +742,9 @@ export function buildDailyCommentPromptRequest(params: {
   const theme = pickDailyStyleTheme(params.dateKey);
 
   const systemPrompt = [
-    '你是园区虎扑篮球社区文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星外号/名场面，再结合园区野球氛围，严格只输出1个合法JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_PRAISE_TAG_TARGET}个夸球手热词,2-9字],"r":[${DAILY_ROAST_TAG_TARGET}个善意吐槽玩梗热词,2-9字],"n":[${DAILY_NEUTRAL_TAG_TARGET}个中立球风热词,2-9字],"g":[${DAILY_UNRATED_PROMPT_TARGET}句引导打分/锐评互动语,10-20字],"te":[${DAILY_TITLE_ELITE_TARGET}个高分封神称号,2-6字],"tr":[${DAILY_TITLE_ROAST_TARGET}个低分玩梗称号,2-6字],"th":[${DAILY_TITLE_HYPE_TARGET}个话题热议称号,2-6字]}`,
-    `要求：每项务必足额输出且互不重复；称号共${DAILY_TITLE_TOTAL_TARGET}个(高分${DAILY_TITLE_ELITE_TARGET}+低分${DAILY_TITLE_ROAST_TARGET}+热议${DAILY_TITLE_HYPE_TARGET})，融合虎扑/NBA/CBA热梗+球星名场面+少量自然「园区」称呼，严格2-6字；严禁提站内人名、账号或隐私。`,
+    '你是园区虎扑篮球社区老JR文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星名场面，再结合园区野球熟人局口语氛围，严格只输出1个合法JSON对象，不要解释或Markdown：',
+    `{"p":[${DAILY_PRAISE_TAG_TARGET}条,"短词(2-6字)=>虎扑口语一句锐评(16-32字)"],"r":[${DAILY_ROAST_TAG_TARGET}条,"善意吐槽短词(2-6字)=>虎扑玩梗一句锐评(16-32字)"],"n":[${DAILY_NEUTRAL_TAG_TARGET}条,"中立球风词(2-6字)=>自然点评(16-32字)"],"g":[${DAILY_UNRATED_PROMPT_TARGET}句引导打分/锐评互动语,10-20字],"te":[${DAILY_TITLE_ELITE_TARGET}个高分封神称号,2-6字],"tr":[${DAILY_TITLE_ROAST_TARGET}个低分玩梗称号,2-6字],"th":[${DAILY_TITLE_HYPE_TARGET}个话题热议称号,2-6字]}`,
+    `写作硬要求：p/r/n每条的「短词=>句子」必须像真人在球场边随手敲出的虎扑高赞亮评（口语化、有画面感、带球场细节如手封脸上/底角放一步/物业修篮筐/传球键抠掉），严禁播音腔、官话总结或机械复读短词；严禁私生活八卦、网暴/黑粉/喷子等场外词；称号共${DAILY_TITLE_TOTAL_TARGET}个(高分${DAILY_TITLE_ELITE_TARGET}+低分${DAILY_TITLE_ROAST_TARGET}+热议${DAILY_TITLE_HYPE_TARGET})严格2-6字且互不重复；严禁提站内人名、账号或隐私。`,
   ].join('\n');
 
   const userLines = [
@@ -686,6 +776,7 @@ function createEmptyDiskState(): DailyCommentPromptsDiskState {
     neutral: [],
     unratedPrompts: [],
     styleTitles: createEmptyStyleTitles(),
+    tagSentences: {},
   };
 }
 
@@ -803,6 +894,25 @@ export class DailyCommentPromptService {
             ? parsed.version
             : 1;
 
+        const tagSentences: Record<string, string> = {};
+        if (parsed.tagSentences && typeof parsed.tagSentences === 'object') {
+          for (const [rawKey, rawVal] of Object.entries(parsed.tagSentences)) {
+            const k = cleanItemText(rawKey);
+            const v = typeof rawVal === 'string' ? cleanItemText(rawVal) : '';
+            if (
+              k.length >= 2 &&
+              k.length <= 18 &&
+              v.length >= 10 &&
+              v.length <= 72 &&
+              v !== k &&
+              !PRIVACY_DENY_PATTERN.test(v) &&
+              !OFF_TOPIC_TAG_PATTERN.test(v)
+            ) {
+              tagSentences[k] = v;
+            }
+          }
+        }
+
         return {
           version: persistedVersion,
           generatedDateKey:
@@ -837,6 +947,7 @@ export class DailyCommentPromptService {
             roast: titleRoast,
             hype: titleHype,
           },
+          tagSentences,
         };
       }
     } catch (err) {
@@ -898,6 +1009,9 @@ export class DailyCommentPromptService {
         roast: [...this.state.styleTitles.roast],
         hype: [...this.state.styleTitles.hype],
       },
+      ...(Object.keys(this.state.tagSentences).length > 0
+        ? { tagSentences: { ...this.state.tagSentences } }
+        : {}),
       webSearchUsed: this.state.webSearchUsed,
       generatedAt: this.state.generatedAt,
       source: 'ai',
@@ -1064,6 +1178,9 @@ export class DailyCommentPromptService {
           this.state.neutral = completedPack.neutral;
           this.state.unratedPrompts = completedPack.unratedPrompts;
           this.state.styleTitles = completedPack.styleTitles;
+          this.state.tagSentences = completedPack.tagSentences
+            ? { ...completedPack.tagSentences }
+            : {};
           this.state.webSearchUsed = Boolean(res.webSearchUsed);
           this.state.generatedDateKey = todayDateKey;
           this.state.generatedAt = new Date(this.nowFn()).toISOString();

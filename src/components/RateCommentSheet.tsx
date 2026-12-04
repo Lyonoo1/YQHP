@@ -1,12 +1,15 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  applyQuickCommentSentence,
+  expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   sampleHotCommentTags,
 } from '../shared/hotCommentTags';
 import type { PlayerPatchResponse, PlayerSummary, PublicPlayer } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
 
 interface RateCommentSheetProps {
   player: PlayerSummary;
@@ -40,12 +43,16 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [quickTags, setQuickTags] = useState<string[]>(() =>
-    sampleHotCommentTags({ count: 8, stars: player.myStars ?? null }),
+    sampleHotCommentTags({ count: 6, stars: player.myStars ?? null }),
+  );
+  const [autoQuickPick, setAutoQuickPick] = useState<{ tag: string; sentence: string } | null>(
+    null,
   );
   const [shuffleSpin, setShuffleSpin] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
+  const recentSentencesRef = useRef<Set<string>>(new Set());
 
   useLayoutEffect(() => {
     if (!autoFocusComment) return;
@@ -67,7 +74,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
 
   const handleShuffleTags = () => {
     const next = sampleHotCommentTags({
-      count: 8,
+      count: 6,
       stars: player.myStars ?? null,
       exclude: seenTagsRef.current,
     });
@@ -83,13 +90,23 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   };
 
   const handlePickTag = (tag: string) => {
-    setCommentText((prev) => {
-      const cleanPrev = prev.trim();
-      if (!cleanPrev) return tag;
-      if (cleanPrev.includes(tag)) return prev;
-      const candidate = `${cleanPrev}，${tag}`;
-      return candidate.length <= 200 ? candidate : prev;
+    const sentence = expandHotCommentTagToSentence(tag, {
+      stars: player.myStars ?? null,
+      previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,
+      excludeSentences: recentSentencesRef.current,
+      rng: Math.random,
     });
+    recentSentencesRef.current.add(sentence);
+    if (recentSentencesRef.current.size > 40) {
+      recentSentencesRef.current = new Set([sentence]);
+    }
+    const lastAuto =
+      autoQuickPick && commentText.trim() === autoQuickPick.sentence
+        ? autoQuickPick.sentence
+        : null;
+    const nextText = applyQuickCommentSentence(commentText, sentence, lastAuto, 200);
+    setCommentText(nextText);
+    setAutoQuickPick(nextText.trim() === sentence.trim() ? { tag, sentence } : null);
     inputRef.current?.focus();
   };
 
@@ -134,33 +151,18 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             : 'max(12px, env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Horizontal Hot Comment Tags Strip (1-line compact like native detail composer) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleShuffleTags}
-            className="px-2.5 py-1 rounded-md bg-[#FEF2F2] text-[#C60100] active:scale-95 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all"
-          >
-            <RefreshCw
-              className={`w-3 h-3 transition-transform duration-300 ${
-                shuffleSpin ? 'rotate-180' : ''
-              }`}
-            />
-            换一批
-          </button>
-          {quickTags.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => handlePickTag(tag)}
-              className="shrink-0 px-2.5 py-1 rounded-md bg-[#F5F6F8] hover:bg-[#ECEEF2] active:scale-95 text-[11.5px] font-medium text-[#374151] transition-colors whitespace-nowrap"
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
+        {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll) */}
+        <SingleLineQuickTagsBar
+          tags={quickTags}
+          activeTag={
+            autoQuickPick && commentText.trim() === autoQuickPick.sentence
+              ? autoQuickPick.tag
+              : null
+          }
+          shuffleSpin={shuffleSpin}
+          onShuffle={handleShuffleTags}
+          onPickTag={handlePickTag}
+        />
 
         {/* Native-Style Comment Input Box */}
         <div className="rounded-[12px] bg-[#F5F6F8] border border-transparent focus-within:border-[#C60100]/45 focus-within:bg-white transition-colors px-3 py-2">
@@ -172,7 +174,12 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             id="quick-card-comment-input"
             autoFocus={autoFocusComment}
             value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
+            onChange={(e) => {
+              setCommentText(e.target.value);
+              if (autoQuickPick && e.target.value.trim() !== autoQuickPick.sentence) {
+                setAutoQuickPick(null);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();

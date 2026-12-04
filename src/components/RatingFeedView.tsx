@@ -3,10 +3,11 @@ import { ExternalLink } from 'lucide-react';
 import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
-  derivePlayerStyleTitle,
+  derivePlayerStyleTitleMap,
   getUnratedCardPrompt,
   type PlayerCardMetaItem,
   type PlayerCardMetaTone,
+  type PlayerStyleTitle,
 } from '../shared/hotCommentTags';
 import { isRosterUser } from '../shared/scoring';
 import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
@@ -33,6 +34,7 @@ interface RatingFeedViewProps {
   onViewActivity: (playerId: string) => void;
   ratingPlayerId?: string | null;
   optimisticStarsByPlayer?: Record<string, number>;
+  styleTitleByPlayer?: Record<string, PlayerStyleTitle | null>;
   promptPackVersion?: number;
   installBanner?: React.ReactNode;
 }
@@ -159,6 +161,8 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   onViewActivity,
   ratingPlayerId,
   optimisticStarsByPlayer,
+  styleTitleByPlayer,
+  promptPackVersion,
   installBanner,
 }) => {
   const [bannerFailed, setBannerFailed] = useState(false);
@@ -184,6 +188,14 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   const roomStatusByPlayer = useMemo(
     () => derivePlayerRoomStatusMap(rooms, roomHistory, currentDate),
     [rooms, roomHistory, currentDate],
+  );
+
+  const resolvedStyleTitleByPlayer = useMemo(
+    () =>
+      styleTitleByPlayer ??
+      derivePlayerStyleTitleMap(rosterPlayers, commentsByPlayer, currentDate),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [styleTitleByPlayer, rosterPlayers, commentsByPlayer, currentDate, promptPackVersion],
   );
 
   const totalRatingsToday = useMemo(
@@ -283,8 +295,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
               optimisticStarsByPlayer && optimisticStarsByPlayer[player.id] !== undefined
                 ? optimisticStarsByPlayer[player.id]
                 : player.myStars;
-            const playerComments = commentsByPlayer?.[player.id] ?? [];
-            const styleTitle = derivePlayerStyleTitle(player, playerComments, currentDate);
+            const styleTitle = resolvedStyleTitleByPlayer[player.id] ?? null;
             const hasNoComments = player.commentCount === 0 && !player.topComment;
             const unratedPrompt = hasNoComments
               ? getUnratedCardPrompt(player.id, currentDate)

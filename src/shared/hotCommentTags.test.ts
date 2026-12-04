@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyQuickCommentSentence,
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
+  derivePlayerStyleTitleMap,
+  expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   getHotCommentTagBank,
   getStaticStyleTitleBank,
@@ -510,5 +513,190 @@ test('derivePlayerStyleTitle prioritizes daily AI styleTitles over static keywor
   assert.equal(staticFallback.tone, 'elite');
   assert.ok(['神射手', '园区库里', '外线炮台'].includes(staticFallback.label));
 });
+
+test('derivePlayerStyleTitleMap prevents simultaneous duplicate titles across roster, spills over keyword pools, and is invariant to input order', () => {
+  // 25 simultaneous high-score players (including 6 who all match the 3-title "三分" keyword rule)
+  // + 6 low-score players + 4 hype players + 2 middling players
+  const players = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      id: `shooter_${i + 1}`,
+      averageScore: 9.4,
+      ratingCount: 5,
+      commentCount: 3,
+      heatScore: 300 - i * 5,
+      topComment: { id: `c_s_${i}`, authorNickname: '老李', content: '三分太神准了', likeCount: 5 },
+    })),
+    ...Array.from({ length: 19 }, (_, i) => ({
+      id: `elite_${i + 1}`,
+      averageScore: i < 10 ? 9.2 : 8.5,
+      ratingCount: 4,
+      commentCount: 2,
+      heatScore: 250 - i * 4,
+      topComment: null,
+    })),
+    ...Array.from({ length: 6 }, (_, i) => ({
+      id: `roast_${i + 1}`,
+      averageScore: 4.1,
+      ratingCount: 3,
+      commentCount: 2,
+      heatScore: 120 - i * 3,
+      topComment: { id: `c_r_${i}`, authorNickname: '老李', content: '今天打铁声音太大', likeCount: 3 },
+    })),
+    ...Array.from({ length: 4 }, (_, i) => ({
+      id: `hype_${i + 1}`,
+      averageScore: 7.2,
+      ratingCount: 4,
+      commentCount: 7,
+      heatScore: 180 - i * 2,
+      topComment: null,
+    })),
+    {
+      id: 'mid_1',
+      averageScore: 7.0,
+      ratingCount: 4,
+      commentCount: 2,
+      heatScore: 100,
+      topComment: null,
+    },
+    {
+      id: 'mid_2',
+      averageScore: 9.8,
+      ratingCount: 1,
+      commentCount: 0,
+      heatScore: 90,
+      topComment: null,
+    },
+  ];
+
+  const mapA = derivePlayerStyleTitleMap(players, undefined, '2026-12-04');
+  // Reversed input order must yield identical per-player assignment
+  const mapB = derivePlayerStyleTitleMap([...players].reverse(), undefined, '2026-12-04');
+  assert.deepEqual(mapA, mapB);
+
+  // Middling & <2-rating players still get null
+  assert.equal(mapA.mid_1, null);
+  assert.equal(mapA.mid_2, null);
+
+  // All 35 eligible players receive non-null titles and ZERO duplicates exist simultaneously
+  const assignedLabels = Object.values(mapA)
+    .filter((t): t is NonNullable<typeof t> => t !== null)
+    .map((t) => t.label);
+  assert.equal(assignedLabels.length, 35);
+  assert.equal(
+    new Set(assignedLabels).size,
+    35,
+    `Expected all 35 simultaneous player titles to be unique, got ${new Set(assignedLabels).size}`,
+  );
+
+  // Also test with daily AI titles active (tiny pool overflow gracefully falls back instead of returning null)
+  try {
+    setDynamicCommentPromptPack({
+      dateKey: '2026-12-04',
+      praise: ['夸1', '夸2'],
+      roast: ['梗1', '梗2'],
+      neutral: ['稳1', '稳2'],
+      unratedPrompts: ['今天打得怎么样？点击抢占首评'],
+      styleTitles: {
+        elite: Array.from({ length: 80 }, (_, i) => `AI高分${i + 1}`),
+        roast: Array.from({ length: 12 }, (_, i) => `AI低分${i + 1}`),
+        hype: Array.from({ length: 8 }, (_, i) => `AI热议${i + 1}`),
+      },
+    });
+    const aiMap = derivePlayerStyleTitleMap(players, undefined, '2026-12-04');
+    const aiLabels = Object.values(aiMap)
+      .filter((t): t is NonNullable<typeof t> => t !== null)
+      .map((t) => t.label);
+    assert.equal(aiLabels.length, 35);
+    assert.equal(new Set(aiLabels).size, 35);
+  } finally {
+    setDynamicCommentPromptPack(null);
+  }
+});
+
+test('expandHotCommentTagToSentence turns every static & AI tag into a full Hupu-style sentence (never just the raw word)', () => {
+  const bank = getHotCommentTagBank();
+  const sampleTags = [
+    '手感滚烫',
+    '三分雨',
+    '后仰美如画',
+    '铁血防守',
+    '打铁匠',
+    '眼神防守',
+    '呼吸权警告',
+    '膝盖抗议',
+    '脏活累活没人干',
+    '园区库里',
+    '今天致敬威少(铁版)',
+    ...bank.praise.slice(0, 30),
+    ...bank.roast.slice(0, 30),
+    ...bank.neutral.slice(0, 20),
+  ];
+
+  for (const tag of sampleTags) {
+    const sentence = expandHotCommentTagToSentence(tag);
+    assert.ok(
+      sentence.length >= 16 && sentence.length <= 70,
+      `Expected full Hupu sentence (16-70 chars) for "${tag}", got (${sentence.length}): "${sentence}"`,
+    );
+    assert.notEqual(sentence, tag, `Sentence for "${tag}" must expand beyond raw tag`);
+    assert.match(sentence, /[。！？!]$/, `Sentence for "${tag}" should end with punctuation`);
+  }
+
+  // Re-clicking the same exact tag rotates through distinct human Hupu variants
+  const v1 = expandHotCommentTagToSentence('手感滚烫');
+  const v2 = expandHotCommentTagToSentence('手感滚烫', { previousSentence: v1 });
+  const v3 = expandHotCommentTagToSentence('手感滚烫', {
+    previousSentence: v2,
+    excludeSentences: new Set([v1, v2]),
+  });
+  assert.equal(new Set([v1, v2, v3]).size, 3, 'Expected 3 distinct Hupu variants for 手感滚烫');
+
+  // Dynamic AI bespoke tagSentences take top priority, and unknown AI tags NEVER fall back to robotic 「tag」 slot-filling
+  try {
+    const bespokeLine = '底角放一步直接制裁，今天篮筐在你眼里怕是跟大海似的吧！';
+    setDynamicCommentPromptPack({
+      dateKey: '2026-12-04',
+      praise: ['今日超神词', '底角冷箭'],
+      roast: ['今日下饭词'],
+      neutral: ['今日中庸词'],
+      unratedPrompts: ['今天状态如何？快来抢沙发'],
+      tagSentences: {
+        底角冷箭: bespokeLine,
+      },
+    });
+    assert.equal(expandHotCommentTagToSentence('底角冷箭'), bespokeLine);
+
+    const praiseLine = expandHotCommentTagToSentence('今日超神词');
+    const roastLine = expandHotCommentTagToSentence('今日下饭词');
+    const neutralLine = expandHotCommentTagToSentence('今日中庸词');
+
+    assert.ok(praiseLine.length >= 16 && !praiseLine.includes('「今日超神词」'));
+    assert.ok(roastLine.length >= 16 && !roastLine.includes('「今日下饭词」'));
+    assert.ok(neutralLine.length >= 16 && !neutralLine.includes('「今日中庸词」'));
+    assert.match(roastLine, /呼吸权|热身|矿泉水|喜剧|笑|睡醒|送温暖|友情分|上头|借口|准星|开会/);
+  } finally {
+    setDynamicCommentPromptPack(null);
+  }
+});
+
+test('applyQuickCommentSentence replaces unmodified auto-filled sentences and cleanly appends to user-typed text', () => {
+  const s1 = expandHotCommentTagToSentence('手感滚烫');
+  const s2 = expandHotCommentTagToSentence('眼神防守');
+
+  // Empty -> fills sentence directly
+  assert.equal(applyQuickCommentSentence('', s1, null, 200), s1);
+
+  // Tapping another tag while current text is still unmodified s1 -> cleanly swaps to s2
+  assert.equal(applyQuickCommentSentence(s1, s2, s1, 200), s2);
+
+  // User typed custom text -> cleanly appends with Chinese comma (no duplicate punctuation)
+  const appended1 = applyQuickCommentSentence('老王今天太猛了', s1, null, 200);
+  assert.equal(appended1, `老王今天太猛了，${s1}`);
+
+  const appended2 = applyQuickCommentSentence('老王今天太猛了！', s1, null, 200);
+  assert.equal(appended2, `老王今天太猛了！${s1}`);
+});
+
+
 
 

@@ -556,3 +556,47 @@ test('topUpDailyPackToTargets keeps AI items first and fills shortfall cleanly t
   assert.equal(new Set(allTitles.map((t) => t.toLowerCase())).size, 100);
 });
 
+test('parseDailyCommentPackOutput parses paired tag=>sentence entries and filters off-topic gossip tags', () => {
+  const pairedJson = JSON.stringify({
+    p: [
+      '底角冷箭=>底角放一步直接制裁，今天篮筐在你眼里跟大海似的吧！',
+      { tag: '铁血大锁', sentence: '贴得太紧了哥，对面核心运球过半场都费劲！' },
+    ],
+    r: [
+      '投篮包欠费=>上个月的投篮包是不是忘续费了，今天怎么扔都短一截！',
+      '私生活复杂=>这条场外八卦词应该被直接过滤掉',
+      '网络暴力的靶子=>这条网暴词也不该进园区篮球词库',
+    ],
+    n: ['养生局=>不蛮干不较劲，出透汗正好约夜宵，球品真好！'],
+    g: ['今天手感热不热？点击抢先锐评'],
+    te: ['园区战神'],
+    tr: ['打铁匠'],
+    th: ['话题王'],
+  });
+
+  const parsed = parseDailyCommentPackOutput(pairedJson);
+  assert.deepEqual(parsed.praise, ['底角冷箭', '铁血大锁']);
+  assert.deepEqual(parsed.roast, ['投篮包欠费']);
+  assert.deepEqual(parsed.neutral, ['养生局']);
+  assert.equal(
+    parsed.tagSentences?.['底角冷箭'],
+    '底角放一步直接制裁，今天篮筐在你眼里跟大海似的吧！',
+  );
+  assert.equal(
+    parsed.tagSentences?.['铁血大锁'],
+    '贴得太紧了哥，对面核心运球过半场都费劲！',
+  );
+  assert.equal(
+    parsed.tagSentences?.['投篮包欠费'],
+    '上个月的投篮包是不是忘续费了，今天怎么扔都短一截！',
+  );
+  assert.equal(parsed.tagSentences?.['私生活复杂'], undefined);
+
+  const toppedUp = topUpDailyPackToTargets(parsed, '2026-12-05');
+  assert.equal(
+    toppedUp.tagSentences?.['底角冷箭'],
+    '底角放一步直接制裁，今天篮筐在你眼里跟大海似的吧！',
+  );
+});
+
+

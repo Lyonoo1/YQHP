@@ -8,7 +8,10 @@ import {
   saveAiPreferences,
   type AiUserPreferences,
 } from './lib/aiDock';
-import { setDynamicCommentPromptPack } from './shared/hotCommentTags';
+import {
+  derivePlayerStyleTitleMap,
+  setDynamicCommentPromptPack,
+} from './shared/hotCommentTags';
 import {
   getMsUntilResetFromBootstrap,
   isValidBootstrapResponse,
@@ -74,6 +77,12 @@ function loadCachedCommentPromptPack(): DailyCommentPromptPack | null {
     if (!parsed || parsed.source !== 'ai' || typeof parsed.dateKey !== 'string') return null;
     const rawTitles =
       parsed.styleTitles && typeof parsed.styleTitles === 'object' ? parsed.styleTitles : null;
+    const rawTagSentences =
+      parsed.tagSentences &&
+      typeof parsed.tagSentences === 'object' &&
+      !Array.isArray(parsed.tagSentences)
+        ? (parsed.tagSentences as Record<string, string>)
+        : undefined;
     return {
       dateKey: parsed.dateKey,
       praise: Array.isArray(parsed.praise) ? parsed.praise : [],
@@ -85,6 +94,7 @@ function loadCachedCommentPromptPack(): DailyCommentPromptPack | null {
         roast: Array.isArray(rawTitles?.roast) ? rawTitles.roast : [],
         hype: Array.isArray(rawTitles?.hype) ? rawTitles.hype : [],
       },
+      tagSentences: rawTagSentences,
       webSearchUsed: Boolean(parsed.webSearchUsed),
       generatedAt: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : null,
       source: 'ai',
@@ -624,6 +634,16 @@ export default function App() {
     );
   }, [shareCommentTarget, data]);
 
+  const styleTitleByPlayer = useMemo(
+    () =>
+      data
+        ? derivePlayerStyleTitleMap(data.players, data.commentsByPlayer, data.currentDate)
+        : {},
+    // commentPromptPackVersion triggers recomputation when daily AI styleTitles load or refresh
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data?.players, data?.commentsByPlayer, data?.currentDate, commentPromptPackVersion],
+  );
+
   const activityFallbackUser = useMemo(() => {
     if (!activityPlayerId || !data) return null;
     const found =
@@ -940,6 +960,7 @@ export default function App() {
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   ratingPlayerId={directRatingPlayerId}
                   optimisticStarsByPlayer={optimisticStarsByPlayer}
+                  styleTitleByPlayer={styleTitleByPlayer}
                   promptPackVersion={commentPromptPackVersion}
                   installBanner={
                     pwaInstall.showLightBanner ? (
@@ -1120,6 +1141,7 @@ export default function App() {
             player={selectedPlayer}
             players={data.players}
             comments={data.commentsByPlayer[selectedPlayer.id] ?? []}
+            styleTitle={styleTitleByPlayer[selectedPlayer.id] ?? null}
             currentUser={data.currentUser}
             currentDate={data.currentDate}
             focusTarget={focusCommentTarget}
@@ -1142,6 +1164,7 @@ export default function App() {
             comment={shareCommentTarget.comment}
             allPlayerComments={data.commentsByPlayer[shareCommentPlayer.id] ?? []}
             authorPlayer={shareCommentAuthorPlayer}
+            styleTitle={styleTitleByPlayer[shareCommentPlayer.id] ?? null}
             currentDate={data.currentDate}
             onClose={() => setShareCommentTarget(null)}
             onToast={showToast}

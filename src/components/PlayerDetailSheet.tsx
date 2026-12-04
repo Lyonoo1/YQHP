@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   EyeOff,
   Lightbulb,
-  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -14,8 +13,11 @@ import type { ShowToastFn } from '../lib/toast';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
 import {
+  applyQuickCommentSentence,
+  expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   sampleHotCommentTags,
+  type PlayerStyleTitle,
 } from '../shared/hotCommentTags';
 import {
   canDeleteComment,
@@ -35,6 +37,7 @@ import type {
 import { BottomSheetModal } from './BottomSheetModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
+import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
 import { HupuInlineStarRater, PlumpStarSvg, StarDisplay } from './StarRating';
 
 export interface CommentFocusTarget {
@@ -47,6 +50,7 @@ interface PlayerDetailSheetProps {
   player: PlayerSummary;
   players: PlayerSummary[];
   comments: CommentRecord[];
+  styleTitle?: PlayerStyleTitle | null;
   currentUser: PublicPlayer | null;
   currentDate: string;
   focusTarget?: CommentFocusTarget | null;
@@ -102,6 +106,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   player,
   players,
   comments,
+  styleTitle,
   currentUser,
   currentDate,
   focusTarget,
@@ -215,11 +220,15 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [optimisticMyStars, setOptimisticMyStars] = useState<number | null>(null);
   const [optimisticLikes, setOptimisticLikes] = useState<Record<string, boolean>>({});
   const [quickTags, setQuickTags] = useState<string[]>(() =>
-    sampleHotCommentTags({ count: 8, stars: player.myStars }),
+    sampleHotCommentTags({ count: 6, stars: player.myStars }),
+  );
+  const [autoQuickPick, setAutoQuickPick] = useState<{ tag: string; sentence: string } | null>(
+    null,
   );
   const [shuffleSpin, setShuffleSpin] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
+  const recentSentencesRef = useRef<Set<string>>(new Set());
 
   const canModerateComments = canDeleteComment(currentUser);
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
@@ -227,16 +236,25 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
+    setAutoQuickPick(null);
     setComposerFocused(false);
     setExpandedThreads({});
     setDeleteTarget(null);
     setOptimisticMyStars(null);
     setOptimisticLikes({});
     setHighlightedId(null);
-    const fresh = sampleHotCommentTags({ count: 8, stars: player.myStars });
+    const fresh = sampleHotCommentTags({ count: 6, stars: player.myStars });
     seenTagsRef.current = new Set(fresh);
+    recentSentencesRef.current.clear();
     setQuickTags(fresh);
   }, [player.id]);
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 88)}px`;
+  }, [composerText]);
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
@@ -415,7 +433,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   const handleShuffleQuickTags = () => {
     const next = sampleHotCommentTags({
-      count: 8,
+      count: 6,
       stars: displayMyStars,
       exclude: seenTagsRef.current,
     });
@@ -575,6 +593,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setExpandedThreads((prev) => ({ ...prev, [targetReply.commentId]: true }));
         setReplyTarget(null);
         setComposerText('');
+        setAutoQuickPick(null);
         onToast(
           isAnon
             ? `已匿名回复 ${targetReply.replyToNickname}`
@@ -586,6 +605,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           : await api.addComment(player.id, clean, isAnon);
         applyServerResult(next);
         setComposerText('');
+        setAutoQuickPick(null);
         onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
     } catch (err) {
@@ -1226,52 +1246,56 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
-          {/* Focus-only 1,000+ Randomized Hot Tags + Shuffle */}
-          {composerFocused && !composerText.trim() && !replyTarget && (
-            <div
-              data-testid="quick-comment-tags"
-              className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
-            >
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleShuffleQuickTags}
-                className="px-2.5 py-1 rounded-lg bg-[#FEF2F2] text-[#C60100] active:scale-95 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 transition-transform duration-300 ${
-                    shuffleSpin ? 'rotate-180' : ''
-                  }`}
-                />
-                换一批
-              </button>
-              {quickTags.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setComposerText((prev) => (prev ? `${prev} ${tag}` : tag));
-                    inputRef.current?.focus();
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[11.5px] font-medium text-[#374151] whitespace-nowrap shrink-0 transition-colors"
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll) */}
+          {composerFocused &&
+            !replyTarget &&
+            (!composerText.trim() ||
+              (autoQuickPick !== null && composerText.trim() === autoQuickPick.sentence)) && (
+              <SingleLineQuickTagsBar
+                tags={quickTags}
+                activeTag={
+                  autoQuickPick && composerText.trim() === autoQuickPick.sentence
+                    ? autoQuickPick.tag
+                    : null
+                }
+                shuffleSpin={shuffleSpin}
+                onShuffle={handleShuffleQuickTags}
+                onPickTag={(tag) => {
+                  const sentence = expandHotCommentTagToSentence(tag, {
+                    stars: displayMyStars,
+                    previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,
+                    excludeSentences: recentSentencesRef.current,
+                    rng: Math.random,
+                  });
+                  recentSentencesRef.current.add(sentence);
+                  if (recentSentencesRef.current.size > 40) {
+                    recentSentencesRef.current = new Set([sentence]);
+                  }
+                  const lastAuto =
+                    autoQuickPick && composerText.trim() === autoQuickPick.sentence
+                      ? autoQuickPick.sentence
+                      : null;
+                  const nextText = applyQuickCommentSentence(composerText, sentence, lastAuto, 240);
+                  setComposerText(nextText);
+                  setAutoQuickPick(nextText.trim() === sentence.trim() ? { tag, sentence } : null);
+                  inputRef.current?.focus();
+                }}
+                className="mb-2"
+                chipRadiusClass="rounded-lg"
+                chipBgClass="bg-[#F5F5F7]"
+              />
+            )}
 
-          <form onSubmit={handleSubmitComposer} className="flex items-center gap-2">
+          <form onSubmit={handleSubmitComposer} className="flex items-end gap-2">
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
                 ? `回复 ${replyTarget.replyToNickname}`
                 : `评论 ${player.nickname}`}
             </label>
-            <input
+            <textarea
               ref={inputRef}
               id="hupu-comment-composer"
-              type="text"
+              rows={1}
               value={composerText}
               onFocus={() => {
                 if (!currentUser) {
@@ -1279,19 +1303,32 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   return;
                 }
                 setComposerFocused(true);
-                const fresh = sampleHotCommentTags({ count: 8, stars: displayMyStars });
-                seenTagsRef.current = new Set(fresh);
-                setQuickTags(fresh);
+                if (!composerText.trim()) {
+                  const fresh = sampleHotCommentTags({ count: 6, stars: displayMyStars });
+                  seenTagsRef.current = new Set(fresh);
+                  setQuickTags(fresh);
+                }
               }}
               onBlur={() => setComposerFocused(false)}
-              onChange={(e) => setComposerText(e.target.value)}
+              onChange={(e) => {
+                setComposerText(e.target.value);
+                if (autoQuickPick && e.target.value.trim() !== autoQuickPick.sentence) {
+                  setAutoQuickPick(null);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleSubmitComposer(e);
+                }
+              }}
               placeholder={
                 replyTarget
                   ? `回复 @${replyTarget.replyToNickname}...`
                   : getCommentInputPlaceholder(player.id, currentDate)
               }
               maxLength={240}
-              className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none"
+              className="flex-1 min-w-0 min-h-[36px] max-h-[88px] py-2 px-3.5 rounded-[18px] bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none overflow-y-auto focus:outline-none"
             />
 
             <button
@@ -1328,6 +1365,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         player={player}
         players={players}
         comments={comments}
+        styleTitle={styleTitle}
         currentDate={currentDate}
         onClose={() => setPosterOpen(false)}
         onToast={onToast}
