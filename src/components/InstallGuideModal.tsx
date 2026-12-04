@@ -9,8 +9,10 @@ import {
   PlusSquare,
   Share,
 } from 'lucide-react';
+import iosShareGuideImg from '../assets/images/ios-share-guide.png';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
+  IOS_SHARE_ILLUSTRATION_ID,
   getInstallGuideContent,
   type GuideStepIcon,
   type InstallEnvironment,
@@ -27,6 +29,10 @@ interface InstallGuideModalProps {
 }
 
 const APP_ICON_URL = `${import.meta.env.BASE_URL}apple-touch-icon.png?v=2`;
+
+const GUIDE_ILLUSTRATIONS: Record<string, string> = {
+  [IOS_SHARE_ILLUSTRATION_ID]: iosShareGuideImg,
+};
 
 const StepIconBadge: React.FC<{ icon: GuideStepIcon }> = ({ icon }) => {
   switch (icon) {
@@ -62,7 +68,8 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({
 
   const guide = getInstallGuideContent(env, isInstallable);
   const illustrationUrl = guide.illustrationSrc
-    ? `${import.meta.env.BASE_URL}${guide.illustrationSrc.replace(/^\/+/, '')}`
+    ? (GUIDE_ILLUSTRATIONS[guide.illustrationSrc] ??
+      `${import.meta.env.BASE_URL}${guide.illustrationSrc.replace(/^\/+/, '')}`)
     : null;
 
   const handleCopyUrl = async () => {

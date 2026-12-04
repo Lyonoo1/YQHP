@@ -160,7 +160,7 @@ export function isPwaInstallEligible(params: {
   return env.isMobile;
 }
 
-const IOS_SHARE_ILLUSTRATION_PATH = 'assets/aistudio/image_9eadd7c4.png';
+export const IOS_SHARE_ILLUSTRATION_ID = 'ios-share-guide';
 const IOS_SHARE_ILLUSTRATION_CAPTION = '苹果「共享」弹窗示意（点「更多」展开后选「添加到主屏幕」）';
 
 export function getInstallGuideContent(
@@ -209,7 +209,7 @@ export function getInstallGuideContent(
         ],
         tip: '如果右上角没有浏览器选项，可点下方「复制网址」后粘贴到 Safari 浏览器打开',
         showCopyLink: true,
-        illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+        illustrationSrc: IOS_SHARE_ILLUSTRATION_ID,
         illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
       };
     }
@@ -267,7 +267,7 @@ export function getInstallGuideContent(
         ],
         tip: null,
         showCopyLink: false,
-        illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+        illustrationSrc: IOS_SHARE_ILLUSTRATION_ID,
         illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
       };
     }
@@ -302,7 +302,7 @@ export function getInstallGuideContent(
       ],
       tip: '若当前浏览器无此选项，点下方「复制网址」粘贴到系统自带 Safari 浏览器打开即可添加',
       showCopyLink: true,
-      illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+      illustrationSrc: IOS_SHARE_ILLUSTRATION_ID,
       illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
     };
   }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   INSTALL_BANNER_DISMISS_COOLDOWN_MS,
   INSTALL_BANNER_DISMISS_KEY,
+  IOS_SHARE_ILLUSTRATION_ID,
   detectInstallEnvironment,
   getInstallGuideContent,
   isInstallBannerDismissed,
@@ -105,7 +106,8 @@ test('getInstallGuideContent uses rigorous Apple 共享 wording and universal An
   assert.match(iosWechatGuide.steps[0].detail, /在默认浏览器中打开/);
   assert.match(iosWechatGuide.steps[1].title, /共享/);
   assert.doesNotMatch(JSON.stringify(iosWechatGuide), /分享/);
-  assert.equal(iosWechatGuide.illustrationSrc, 'assets/aistudio/image_9eadd7c4.png');
+  assert.equal(iosWechatGuide.illustrationSrc, IOS_SHARE_ILLUSTRATION_ID);
+  assert.doesNotMatch(iosWechatGuide.illustrationSrc ?? '', /aistudio/);
 
   const iosSafariGuide = getInstallGuideContent(
     detectInstallEnvironment({
@@ -118,7 +120,7 @@ test('getInstallGuideContent uses rigorous Apple 共享 wording and universal An
   assert.match(iosSafariGuide.steps[0].title, /共享/);
   assert.match(iosSafariGuide.steps[1].title, /添加到主屏幕/);
   assert.doesNotMatch(JSON.stringify(iosSafariGuide), /分享/);
-  assert.equal(iosSafariGuide.illustrationSrc, 'assets/aistudio/image_9eadd7c4.png');
+  assert.equal(iosSafariGuide.illustrationSrc, IOS_SHARE_ILLUSTRATION_ID);
 
   const androidNativeGuide = getInstallGuideContent(
     detectInstallEnvironment({
