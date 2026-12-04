@@ -412,6 +412,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
 
   const backdropStyle: React.CSSProperties = {
+    margin: 0,
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'opacity' : 'auto',

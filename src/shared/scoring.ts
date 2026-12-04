@@ -2068,6 +2068,103 @@ export function formatRoomScheduleLabel(iso?: string, now: Date = new Date()): s
   return `${mdStr} ${timeStr}`;
 }
 
+export interface RecentEndedRoomMeta {
+  badgeLabel: string;
+  endedTimeLabel: string;
+  isFresh: boolean;
+  isSameShanghaiDay: boolean;
+}
+
+export function formatRecentEndedRoomMeta(
+  iso?: string,
+  now: Date = new Date(),
+  isMostRecent = true,
+): RecentEndedRoomMeta {
+  if (!iso) {
+    return {
+      badgeLabel: isMostRecent ? '最近一场' : '近期完赛',
+      endedTimeLabel: '近期完赛',
+      isFresh: false,
+      isSameShanghaiDay: false,
+    };
+  }
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) {
+    return {
+      badgeLabel: isMostRecent ? '最近一场' : '近期完赛',
+      endedTimeLabel: '近期完赛',
+      isFresh: false,
+      isSameShanghaiDay: false,
+    };
+  }
+
+  const target = new Date(ts);
+  const todayKey = getShanghaiDateKey(now);
+  const yesterdayKey = getShanghaiDateKey(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+  const targetKey = getShanghaiDateKey(target);
+
+  const diffMs = Math.max(0, now.getTime() - ts);
+  const diffMins = Math.floor(diffMs / 60_000);
+  const diffHours = Math.floor(diffMs / 3_600_000);
+
+  const timeParts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(target);
+  const rawHourNum = Number(timeParts.find((p) => p.type === 'hour')?.value ?? '0');
+  const hourNum = rawHourNum === 24 ? 0 : rawHourNum;
+  const minuteStr = timeParts.find((p) => p.type === 'minute')?.value ?? '00';
+  const hourStr = String(hourNum).padStart(2, '0');
+  const hhmm = `${hourStr}:${minuteStr}`;
+
+  const isSameShanghaiDay = targetKey === todayKey;
+  const isYesterday = targetKey === yesterdayKey;
+  const isYesterdayEvening = isYesterday && hourNum >= 18;
+  const isFresh = diffMs < 3 * 60 * 60 * 1000;
+
+  let badgeLabel: string;
+  if (isSameShanghaiDay) {
+    badgeLabel = isMostRecent ? '最近一场' : '今日完赛';
+  } else if (isYesterdayEvening) {
+    badgeLabel = '昨晚那场';
+  } else if (isYesterday) {
+    badgeLabel = '昨日那场';
+  } else {
+    badgeLabel = isMostRecent ? '最近一场' : '近期完赛';
+  }
+
+  let endedTimeLabel: string;
+  if (diffMins < 5) {
+    endedTimeLabel = '刚刚完赛';
+  } else if (diffMins < 60) {
+    endedTimeLabel = `${diffMins}分钟前完赛`;
+  } else if (isSameShanghaiDay && diffHours < 4) {
+    endedTimeLabel = `${diffHours}小时前完赛`;
+  } else if (isSameShanghaiDay) {
+    endedTimeLabel = `今天 ${hhmm} 完赛`;
+  } else if (isYesterdayEvening) {
+    endedTimeLabel = `昨晚 ${hhmm} 完赛`;
+  } else if (isYesterday) {
+    endedTimeLabel = `昨天 ${hhmm} 完赛`;
+  } else {
+    const mdStr = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      month: 'numeric',
+      day: 'numeric',
+    }).format(target);
+    endedTimeLabel = `${mdStr} ${hhmm} 完赛`;
+  }
+
+  return {
+    badgeLabel,
+    endedTimeLabel,
+    isFresh,
+    isSameShanghaiDay,
+  };
+}
+
 export function buildDiningInviteLink(baseUrl: string, token: string): string {
   const cleanBase = baseUrl.split('?')[0].split('#')[0];
   const search = new URLSearchParams();
