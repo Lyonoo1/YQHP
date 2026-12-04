@@ -165,20 +165,20 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
       ariaLabel={`${player.nickname} 园区评分海报`}
       onClose={onClose}
       zIndexClass="z-[60]"
-      panelClassName="w-full max-w-[440px] max-h-[92dvh] bg-[#F5F5F7] rounded-t-[20px] sm:rounded-[20px] px-4 pt-2 pb-5 shadow-2xl flex flex-col overflow-hidden"
+      panelClassName="w-full max-w-[440px] max-h-[92dvh] bg-[#F5F5F7] rounded-t-[20px] sm:rounded-[20px] px-3.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl flex flex-col overflow-hidden"
     >
       <div
         data-sheet-drag-zone="true"
-        className="flex items-center justify-between mb-3 shrink-0"
+        className="flex items-center justify-between mb-1.5 shrink-0"
       >
-        <h2 className="text-[16px] font-bold text-[#141518]">球星评分海报</h2>
+        <h2 className="text-[15px] font-bold text-[#141518]">球星评分海报</h2>
         <div className="flex items-center shrink-0">
           <button
             type="button"
             data-testid="poster-shuffle-bg"
             onClick={handleShuffleTheme}
             aria-label={`随机切换海报背景，当前：${activeTheme.label}`}
-            className="h-9 px-3 rounded-full bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-95 inline-flex items-center gap-1.5 text-xs font-medium transition-all shadow-xs"
+            className="h-8 px-2.5 rounded-full bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-95 inline-flex items-center gap-1.5 text-xs font-medium transition-all shadow-xs"
           >
             <Shuffle className="w-3.5 h-3.5 text-[#86868B]" aria-hidden="true" />
             <span>换背景</span>
@@ -188,12 +188,12 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
 
       <div
         data-sheet-no-drag="true"
-        className="flex-1 overflow-y-auto app-scroll flex items-center justify-center p-2"
+        className="flex-1 overflow-y-auto app-scroll flex items-center justify-center px-2 py-1.5"
       >
         {generating && !posterUrl ? (
           <div
             style={{ backgroundColor: activeTheme.placeholderBg }}
-            className="w-full aspect-[750/980] max-h-[58dvh] rounded-xl flex flex-col items-center justify-center gap-2 text-xs text-white/80 shadow-xs"
+            className="w-full aspect-[750/980] max-h-[66dvh] rounded-xl flex flex-col items-center justify-center gap-2 text-xs text-white/80 shadow-xs"
           >
             <div className="w-6 h-6 rounded-full border-2 border-white border-t-transparent animate-spin" />
             <span>正在生成高清海报...</span>
@@ -202,21 +202,21 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
           <img
             src={posterUrl}
             alt={`${player.nickname}园区评分海报（${activeTheme.label}）`}
-            className={`w-auto max-w-full max-h-[60dvh] rounded-xl shadow-[0_8px_28px_rgba(15,23,42,0.16)] object-contain poster-longpress transition-shadow duration-300 ${
+            className={`w-auto max-w-full max-h-[68dvh] rounded-xl shadow-[0_8px_28px_rgba(15,23,42,0.16)] object-contain poster-longpress transition-shadow duration-300 ${
               highlightPoster ? 'ring-2 ring-[#C60100]/80 ring-offset-2 ring-offset-[#F5F5F7]' : ''
             }`}
           />
         ) : null}
       </div>
 
-      <div className="mt-3.5 shrink-0">
-        <div className={uiCopy.secondaryAction ? 'flex items-center gap-2.5' : ''}>
+      <div className="mt-1.5 shrink-0">
+        <div className={uiCopy.secondaryAction ? 'flex items-center gap-2' : ''}>
           {uiCopy.secondaryAction && uiCopy.secondaryLabel ? (
             <button
               type="button"
               onClick={() => handlePosterAction(uiCopy.secondaryAction!)}
               disabled={!posterAsset || saving}
-              className="flex-none px-4 h-11 rounded-xl bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-[0.99] text-sm font-medium inline-flex items-center justify-center gap-1.5 shadow-xs border border-black/[0.06] disabled:opacity-50 transition-all"
+              className="flex-none px-3.5 h-9 rounded-[10px] bg-white text-[#1D1D1F] hover:bg-[#ECEEF2] active:scale-[0.99] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 shadow-xs border border-black/[0.06] disabled:opacity-50 transition-all"
             >
               {renderActionIcon(uiCopy.secondaryAction)}
               {uiCopy.secondaryLabel}
@@ -226,9 +226,9 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
             type="button"
             onClick={() => handlePosterAction(uiCopy.primaryAction)}
             disabled={!posterAsset || saving}
-            className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-11 rounded-xl bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
+            className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-9 rounded-[10px] bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-3.5 h-3.5" />
             {saving ? '正在处理...' : uiCopy.primaryLabel}
           </button>
         </div>
