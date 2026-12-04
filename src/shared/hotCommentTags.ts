@@ -575,3 +575,48 @@ export function derivePlayerStyleTitle(
   // 常规中段分数（例如 6.7 分）不展示称号，与虎扑图3完全一致
   return null;
 }
+
+/**
+ * 为评分列表卡片生成副标题元信息项：
+ * 优先提炼星级分布口碑信号（口碑两极 / XX%五星 / XX%一星），搭配热评数与亮了数；
+ * 无信号且无评论时优雅回退为「本周待评」或「暂无热评」。
+ */
+export function derivePlayerCardMeta(
+  player: Pick<PlayerSummary, 'ratingCount' | 'commentCount' | 'totalLikes' | 'starDistribution'>,
+): string[] {
+  let sentimentTag: string | null = null;
+
+  if (player.ratingCount >= 2 && player.starDistribution.length > 0) {
+    const countByStar = new Map<number, number>();
+    for (const item of player.starDistribution) {
+      countByStar.set(item.stars, item.count);
+    }
+    const c5 = countByStar.get(5) ?? 0;
+    const c4 = countByStar.get(4) ?? 0;
+    const c2 = countByStar.get(2) ?? 0;
+    const c1 = countByStar.get(1) ?? 0;
+
+    const fivePct = Math.round((c5 / player.ratingCount) * 100);
+    const highPct = Math.round(((c5 + c4) / player.ratingCount) * 100);
+    const lowPct = Math.round(((c1 + c2) / player.ratingCount) * 100);
+    const onePct = Math.round((c1 / player.ratingCount) * 100);
+
+    if (player.ratingCount >= 3 && highPct >= 30 && lowPct >= 30) {
+      sentimentTag = '口碑两极';
+    } else if (fivePct >= 60) {
+      sentimentTag = `${fivePct}%五星`;
+    } else if (onePct >= 50) {
+      sentimentTag = `${onePct}%一星`;
+    }
+  }
+
+  const items: string[] = [];
+  if (sentimentTag) items.push(sentimentTag);
+  if (player.commentCount > 0) items.push(`${player.commentCount}热评`);
+  if (player.totalLikes > 0) items.push(`${player.totalLikes}亮`);
+
+  if (items.length === 0) {
+    return [player.ratingCount === 0 ? '本周待评' : '暂无热评'];
+  }
+  return items;
+}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  derivePlayerCardMeta,
   derivePlayerStyleTitle,
   getHotCommentTagBank,
   getUnratedCardPrompt,
@@ -112,4 +113,80 @@ test('derivePlayerStyleTitle mirrors Hupu selective badge logic (not every playe
   });
   assert.ok(roast);
   assert.equal(roast.tone, 'roast');
+});
+
+test('derivePlayerCardMeta surfaces sentiment signals with hot comments and likes', () => {
+  assert.deepEqual(
+    derivePlayerCardMeta({
+      ratingCount: 8,
+      commentCount: 4,
+      totalLikes: 6,
+      starDistribution: [
+        { stars: 5, count: 6, percent: 75 },
+        { stars: 4, count: 2, percent: 25 },
+        { stars: 3, count: 0, percent: 0 },
+        { stars: 2, count: 0, percent: 0 },
+        { stars: 1, count: 0, percent: 0 },
+      ],
+    }),
+    ['75%五星', '4热评', '6亮'],
+  );
+
+  assert.deepEqual(
+    derivePlayerCardMeta({
+      ratingCount: 6,
+      commentCount: 5,
+      totalLikes: 3,
+      starDistribution: [
+        { stars: 5, count: 2, percent: 33.3 },
+        { stars: 4, count: 1, percent: 16.7 },
+        { stars: 3, count: 0, percent: 0 },
+        { stars: 2, count: 1, percent: 16.7 },
+        { stars: 1, count: 2, percent: 33.3 },
+      ],
+    }),
+    ['口碑两极', '5热评', '3亮'],
+  );
+
+  assert.deepEqual(
+    derivePlayerCardMeta({
+      ratingCount: 4,
+      commentCount: 2,
+      totalLikes: 0,
+      starDistribution: [
+        { stars: 5, count: 0, percent: 0 },
+        { stars: 4, count: 0, percent: 0 },
+        { stars: 3, count: 1, percent: 25 },
+        { stars: 2, count: 1, percent: 25 },
+        { stars: 1, count: 2, percent: 50 },
+      ],
+    }),
+    ['50%一星', '2热评'],
+  );
+
+  assert.deepEqual(
+    derivePlayerCardMeta({
+      ratingCount: 1,
+      commentCount: 0,
+      totalLikes: 0,
+      starDistribution: [
+        { stars: 5, count: 1, percent: 100 },
+        { stars: 4, count: 0, percent: 0 },
+        { stars: 3, count: 0, percent: 0 },
+        { stars: 2, count: 0, percent: 0 },
+        { stars: 1, count: 0, percent: 0 },
+      ],
+    }),
+    ['暂无热评'],
+  );
+
+  assert.deepEqual(
+    derivePlayerCardMeta({
+      ratingCount: 0,
+      commentCount: 0,
+      totalLikes: 0,
+      starDistribution: [],
+    }),
+    ['本周待评'],
+  );
 });

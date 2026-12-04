@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { derivePlayerStyleTitle, getUnratedCardPrompt } from '../shared/hotCommentTags';
-import { isRosterUser, starsToHupuScore } from '../shared/scoring';
+import {
+  derivePlayerCardMeta,
+  derivePlayerStyleTitle,
+  getUnratedCardPrompt,
+} from '../shared/hotCommentTags';
+import { isRosterUser } from '../shared/scoring';
 import type { CommentRecord, PlayerSummary } from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
@@ -153,6 +157,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             const unratedPrompt = hasNoComments
               ? getUnratedCardPrompt(player.id, currentDate)
               : null;
+            const metaItems = derivePlayerCardMeta(player);
 
             return (
               <article
@@ -205,12 +210,13 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         </span>
                       </div>
 
-                      <p className="mt-[5px] text-[11.5px] font-normal text-[#86868B] leading-[1.35] tabular-nums truncate max-w-full">
-                        {isSelfCard
-                          ? `我的主页 · ${player.commentCount}热评`
-                          : displayMyStars !== null
-                            ? `已评${starsToHupuScore(displayMyStars)}分 · ${player.commentCount}热评`
-                            : `${player.commentCount}热评 · 热度${player.heatScore}`}
+                      <p className="mt-[5px] flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11.5px] font-normal text-[#86868B] leading-[1.35] tabular-nums max-w-full">
+                        {metaItems.map((item, idx) => (
+                          <React.Fragment key={item}>
+                            {idx > 0 && <span aria-hidden="true">·</span>}
+                            <span className="whitespace-nowrap">{item}</span>
+                          </React.Fragment>
+                        ))}
                       </p>
 
                       {styleTitle && (
@@ -252,7 +258,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                       </span>
                       <span className="mt-[3px] text-[10.5px] font-normal text-[#86868B] leading-none tabular-nums whitespace-nowrap">
-                        {player.ratingCount}人评分
+                        {player.ratingCount}次评分
                       </span>
                     </div>
                   </div>
