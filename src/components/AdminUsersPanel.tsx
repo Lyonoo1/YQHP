@@ -19,6 +19,10 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  isUploadedAvatarPreset,
+  normalizeUploadedAvatarPreset,
+} from '../shared/avatarRules';
+import {
   AVATAR_BG_PALETTE,
   CUSTOM_AVATAR_PRESETS,
   DEFAULT_INITIAL_PASSWORD,
@@ -117,7 +121,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [account, setAccount] = useState('');
   const [jerseyNumber, setJerseyNumber] = useState('');
   const [avatarBg, setAvatarBg] = useState(AVATAR_BG_PALETTE[0].hex);
-  const [avatarPreset, setAvatarPreset] = useState<AnyAvatarPresetId | ''>('');
+  const [avatarPreset, setAvatarPreset] = useState<string>('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('player');
@@ -207,10 +211,11 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setJerseyNumber(target.jerseyNumber);
     setAvatarBg(target.avatarBg ?? getDefaultAvatarBgHex(target.nickname, target.jerseyNumber));
     setAvatarPreset(
-      target.role === 'spectator'
-        ? normalizeAnyAvatarPreset(target.avatarPreset) ??
-            getDefaultSpectatorAvatarPreset(target.id || target.nickname)
-        : normalizeCustomAvatarPreset(target.avatarPreset) ?? '',
+      normalizeUploadedAvatarPreset(target.avatarPreset) ??
+        (target.role === 'spectator'
+          ? normalizeAnyAvatarPreset(target.avatarPreset) ??
+              getDefaultSpectatorAvatarPreset(target.id || target.nickname)
+          : normalizeCustomAvatarPreset(target.avatarPreset) ?? ''),
     );
     setPassword('');
     setShowPassword(false);
@@ -315,9 +320,11 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
           avatarPreset: editingUser.hiddenFromRoster
             ? undefined
-            : effectiveRole === 'spectator'
-              ? avatarPreset || getDefaultSpectatorAvatarPreset(editingUser.id || nickname)
-              : normalizeCustomAvatarPreset(avatarPreset) ?? '',
+            : isUploadedAvatarPreset(avatarPreset)
+              ? avatarPreset
+              : effectiveRole === 'spectator'
+                ? avatarPreset || getDefaultSpectatorAvatarPreset(editingUser.id || nickname)
+                : normalizeCustomAvatarPreset(avatarPreset) ?? '',
           password: password.length > 0 ? password : undefined,
           role: canChangeRole ? role : undefined,
           canCreateDining:
@@ -792,15 +799,24 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                           type="button"
                           onClick={() => setAvatarPreset('')}
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                            !normalizeCustomAvatarPreset(avatarPreset)
+                            !normalizeCustomAvatarPreset(avatarPreset) &&
+                            !isUploadedAvatarPreset(avatarPreset)
                               ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
                               : 'border-[#DCE0E6] bg-white text-[#6B7280] hover:text-[#141518]'
                           }`}
                         >
-                          {!normalizeCustomAvatarPreset(avatarPreset) ? '当前：默认球衣号' : '恢复默认球衣号'}
+                          {!normalizeCustomAvatarPreset(avatarPreset) &&
+                          !isUploadedAvatarPreset(avatarPreset)
+                            ? '当前：默认球衣号'
+                            : '恢复默认球衣号'}
                         </button>
                       )}
                     </div>
+                    {isUploadedAvatarPreset(avatarPreset) && (
+                      <p className="text-[11px] text-[#6B7280] mb-2">
+                        该用户当前使用自定义上传头像；如无需修改请保留，或选择下方样式覆盖。
+                      </p>
+                    )}
                     <div
                       className="grid grid-cols-3 gap-2.5 p-0.5"
                       role="radiogroup"
@@ -885,7 +901,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </div>
                   )}
 
-                  {!normalizeCustomAvatarPreset(avatarPreset) && (
+                  {!normalizeCustomAvatarPreset(avatarPreset) &&
+                    !isUploadedAvatarPreset(avatarPreset) && (
                   <div>
                     <span className="block text-xs font-semibold text-[#4B5563] mb-2">
                       头像背景色

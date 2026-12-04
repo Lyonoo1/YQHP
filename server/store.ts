@@ -9,6 +9,11 @@ import {
   type VerifiedSessionPayload,
 } from './session';
 import { aiStore } from './aiStore';
+import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
+import {
+  isUploadedAvatarPreset,
+  normalizeUploadedAvatarPreset,
+} from '../src/shared/avatarRules';
 import {
   ANONYMOUS_DISPLAY_NAME,
   BENCH_DEFAULT_PER_TEAM,
@@ -162,6 +167,8 @@ function resolveUserAvatarPreset(
   user?: Pick<StoredUser, 'id' | 'nickname' | 'role' | 'avatarPreset' | 'hiddenFromRoster'> | null,
 ): string | undefined {
   if (!user || user.hiddenFromRoster) return undefined;
+  const uploaded = normalizeUploadedAvatarPreset(user.avatarPreset);
+  if (uploaded) return uploaded;
   if (user.role === 'spectator') {
     return (
       normalizeAnyAvatarPreset(user.avatarPreset) ??
@@ -1533,6 +1540,7 @@ export class ParkHupuStore {
   private readonly dataDir: string;
   private readonly dbFile: string;
   private readonly archivesDir: string;
+  private readonly avatarFiles: AvatarFileStore;
   private readonly configuredAdminAccount: string;
   private readonly configuredAdminPassword: string;
   private readonly asyncPersistence: boolean;
@@ -1554,6 +1562,7 @@ export class ParkHupuStore {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DATA_DIR;
     this.dbFile = path.join(this.dataDir, 'park-hupu-db.json');
     this.archivesDir = path.join(this.dataDir, 'archives');
+    this.avatarFiles = new AvatarFileStore(path.join(this.dataDir, 'avatars'));
     this.asyncPersistence = Boolean(options?.asyncPersistence);
     const rawAdminAccount = options?.adminAccount ?? process.env.ADMIN_ACCOUNT ?? 'yadmin';
     const cleanAdminAccount = rawAdminAccount.trim();
@@ -2334,7 +2343,9 @@ export class ParkHupuStore {
 
     stored.role = 'player';
     stored.jerseyNumber = this.nextJerseyNumber();
-    stored.avatarPreset = undefined;
+    stored.avatarPreset = isUploadedAvatarPreset(stored.avatarPreset)
+      ? normalizeUploadedAvatarPreset(stored.avatarPreset)
+      : undefined;
     this.syncUserDisplayReferences(stored);
     this.saveToDisk();
     return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }) };
@@ -2428,6 +2439,54 @@ export class ParkHupuStore {
     }
   }
 
+  private cleanupUnusedUploadedAvatar(previousPreset?: string): void {
+    const normalized = normalizeUploadedAvatarPreset(previousPreset);
+    if (!normalized) return;
+    const stillReferenced = this.db.users.some(
+      (u) => normalizeUploadedAvatarPreset(u.avatarPreset) === normalized,
+    );
+    if (!stillReferenced) {
+      this.avatarFiles.remove(normalized);
+    }
+  }
+
+  public readUploadedAvatar(filename: string) {
+    return this.avatarFiles.read(filename);
+  }
+
+  public uploadUserAvatar(
+    user: PublicPlayer,
+    imageBuffer: Buffer,
+  ):
+    | { ok: true; user: PublicPlayer; avatar: StoredAvatarResult }
+    | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness();
+    const stored = this.db.users.find((u) => u.id === user.id);
+    if (!stored) {
+      return { ok: false, status: 404, error: '用户不存在' };
+    }
+    if (stored.hiddenFromRoster) {
+      return { ok: false, status: 403, error: '系统超级管理员使用专属徽章，暂不支持自定义上传头像' };
+    }
+
+    const saved = this.avatarFiles.save(imageBuffer);
+    if (!saved.ok) {
+      return saved;
+    }
+
+    const previousPreset = stored.avatarPreset;
+    stored.avatarPreset = saved.avatar.preset;
+    this.syncUserDisplayReferences(stored);
+    this.saveToDisk();
+    this.cleanupUnusedUploadedAvatar(previousPreset);
+
+    return {
+      ok: true,
+      user: toPublicPlayer(stored, { includeSelfMeta: true }),
+      avatar: saved.avatar,
+    };
+  }
+
   public updateProfile(
     user: PublicPlayer,
     input: {
@@ -2446,7 +2505,25 @@ export class ParkHupuStore {
       return { ok: false, error: '用户不存在' };
     }
 
-    const check = validateProfileUpdateInput(input, this.db.users, stored.id);
+    const keepingOwnUploadedAvatar =
+      input.avatarPreset !== undefined &&
+      isUploadedAvatarPreset(input.avatarPreset) &&
+      normalizeUploadedAvatarPreset(input.avatarPreset) ===
+        normalizeUploadedAvatarPreset(stored.avatarPreset);
+
+    if (
+      input.avatarPreset !== undefined &&
+      isUploadedAvatarPreset(input.avatarPreset) &&
+      !keepingOwnUploadedAvatar
+    ) {
+      return { ok: false, error: '请通过头像上传入口更换自定义头像' };
+    }
+
+    const check = validateProfileUpdateInput(
+      keepingOwnUploadedAvatar ? { ...input, avatarPreset: undefined } : input,
+      this.db.users,
+      stored.id,
+    );
     if (!check.valid) {
       return { ok: false, error: check.error ?? '资料格式有误' };
     }
@@ -2458,6 +2535,8 @@ export class ParkHupuStore {
         return { ok: false, error: '当前密码不正确，无法修改密码' };
       }
     }
+
+    const previousAvatarPreset = stored.avatarPreset;
 
     if (input.nickname !== undefined) {
       stored.nickname = input.nickname.trim().replace(/\s+/g, ' ');
@@ -2481,7 +2560,7 @@ export class ParkHupuStore {
     if (input.avatarBg !== undefined) {
       stored.avatarBg = input.avatarBg.trim() === '' ? undefined : normalizeAvatarBg(input.avatarBg);
     }
-    if (input.avatarPreset !== undefined) {
+    if (input.avatarPreset !== undefined && !keepingOwnUploadedAvatar) {
       if (stored.role === 'spectator') {
         stored.avatarPreset =
           input.avatarPreset.trim() === ''
@@ -2498,6 +2577,9 @@ export class ParkHupuStore {
     this.syncUserDisplayReferences(stored);
 
     this.saveToDisk();
+    if (previousAvatarPreset !== stored.avatarPreset) {
+      this.cleanupUnusedUploadedAvatar(previousAvatarPreset);
+    }
     return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }), token: rotatedToken };
   }
 
@@ -5350,9 +5432,9 @@ export class ParkHupuStore {
           nickname: target.nickname,
           jerseyNumber: formatJerseyNumber(target.jerseyNumber),
           avatarBg: target.avatarBg,
+          avatarPreset: resolveUserAvatarPreset(target),
           ...(target.role === 'spectator'
             ? {
-                avatarPreset: resolveUserAvatarPreset(target),
                 isSpectator: true,
               }
             : {}),
@@ -5523,8 +5605,23 @@ export class ParkHupuStore {
       }
     }
 
+    const keepingTargetUploadedAvatar =
+      input.avatarPreset !== undefined &&
+      isUploadedAvatarPreset(input.avatarPreset) &&
+      normalizeUploadedAvatarPreset(input.avatarPreset) ===
+        normalizeUploadedAvatarPreset(target.avatarPreset);
+
+    if (
+      input.avatarPreset !== undefined &&
+      isUploadedAvatarPreset(input.avatarPreset) &&
+      !keepingTargetUploadedAvatar
+    ) {
+      return { ok: false, status: 400, error: '不支持直接指定其他用户的自定义上传头像' };
+    }
+
     const validationInput = {
       ...input,
+      avatarPreset: keepingTargetUploadedAvatar ? undefined : input.avatarPreset,
       jerseyNumber:
         effectiveNextRole === 'spectator' || input.jerseyNumber === '--'
           ? undefined
@@ -5536,6 +5633,8 @@ export class ParkHupuStore {
     if (!check.valid) {
       return { ok: false, status: 400, error: check.error ?? '资料格式有误' };
     }
+
+    const previousAvatarPreset = target.avatarPreset;
 
     if (input.nickname !== undefined) {
       target.nickname = input.nickname.trim().replace(/\s+/g, ' ');
@@ -5552,12 +5651,12 @@ export class ParkHupuStore {
     if (effectiveNextRole === 'spectator') {
       target.jerseyNumber = '--';
       target.canCreateDining = false;
-      if (input.avatarPreset !== undefined) {
+      if (input.avatarPreset !== undefined && !keepingTargetUploadedAvatar) {
         target.avatarPreset =
           input.avatarPreset.trim() === ''
             ? getDefaultSpectatorAvatarPreset(target.id || target.nickname)
             : normalizeAnyAvatarPreset(input.avatarPreset);
-      } else if (!normalizeAnyAvatarPreset(target.avatarPreset)) {
+      } else if (!isUploadedAvatarPreset(target.avatarPreset) && !normalizeAnyAvatarPreset(target.avatarPreset)) {
         target.avatarPreset = getDefaultSpectatorAvatarPreset(target.id || target.nickname);
       }
 
@@ -5591,12 +5690,12 @@ export class ParkHupuStore {
         this.db.rooms = nextRooms;
       }
     } else {
-      if (input.avatarPreset !== undefined) {
+      if (input.avatarPreset !== undefined && !keepingTargetUploadedAvatar) {
         target.avatarPreset =
           input.avatarPreset.trim() === ''
             ? undefined
             : normalizeCustomAvatarPreset(input.avatarPreset);
-      } else if (changingRole) {
+      } else if (changingRole && !isUploadedAvatarPreset(target.avatarPreset)) {
         target.avatarPreset = normalizeCustomAvatarPreset(target.avatarPreset);
       }
       if (input.jerseyNumber !== undefined && input.jerseyNumber !== '--') {
@@ -5624,6 +5723,9 @@ export class ParkHupuStore {
 
     this.syncUserDisplayReferences(target);
     this.saveToDisk();
+    if (previousAvatarPreset !== target.avatarPreset) {
+      this.cleanupUnusedUploadedAvatar(previousAvatarPreset);
+    }
 
     return {
       ok: true,
@@ -5802,6 +5904,7 @@ export class ParkHupuStore {
     this.onlinePresence.delete(`user:${target.id}`);
 
     this.saveToDisk();
+    this.cleanupUnusedUploadedAvatar(target.avatarPreset);
     return {
       ok: true,
       deletedUserId: target.id,

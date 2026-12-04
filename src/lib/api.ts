@@ -199,6 +199,54 @@ export const api = {
     return res;
   },
 
+  async uploadAvatar(blob: Blob): Promise<BootstrapResponse> {
+    const endpoint = `${BASE_PATH}/api/auth/avatar`;
+    const headers: Record<string, string> = {
+      'Content-Type': blob.type || 'image/jpeg',
+      'X-Client-Id': CLIENT_ID,
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (inMemoryToken) {
+      headers.Authorization = `Bearer ${inMemoryToken}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: blob,
+    });
+    syncRefreshedSessionToken(res);
+
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        if (res.ok) {
+          throw new Error('服务响应格式异常，请稍后重试');
+        }
+      }
+    }
+    if (!res.ok) {
+      const errMsg =
+        data &&
+        typeof data === 'object' &&
+        'error' in data &&
+        typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : res.status === 413
+            ? '头像大小超出安全限制（最大 2MB），请更换较小图片'
+            : '头像上传失败，请稍后重试';
+      throw new Error(errMsg);
+    }
+    if (data === null || typeof data !== 'object') {
+      throw new Error('服务响应数据为空，请稍后重试');
+    }
+    return data as BootstrapResponse;
+  },
+
   getPlayerActivity(playerId: string): Promise<PublicUserActivityResponse> {
     return request<PublicUserActivityResponse>(
       `/api/players/${encodeURIComponent(playerId)}/activity`,

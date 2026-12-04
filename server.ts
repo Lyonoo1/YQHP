@@ -19,8 +19,15 @@ import { AiSuggestionService } from './server/aiSuggestions';
 import { extractChunkWebSearchHit, shouldAllowChatWebSearch } from './server/aiWebSearch';
 import { DailyCommentPromptService } from './server/dailyCommentPrompts';
 import { store } from './server/store';
+import { AvatarUploadRateLimiter } from './server/avatarStore';
 import { TempPosterStore } from './server/tempPosterStore';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
+import {
+  AVATAR_ALLOWED_MIME_TYPES,
+  AVATAR_MAX_BYTES,
+  UPLOADED_AVATAR_FILENAME_RE,
+  formatAvatarFileSize,
+} from './src/shared/avatarRules';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import type {
   AiCallStatus,
@@ -256,6 +263,25 @@ async function startServer() {
     res.send(pngBuffer);
   });
 
+  // Uploaded user avatar serving (registered before attachUser so <img> fetches do not inflate online presence)
+  router.get('/api/avatars/:filename', (req: Request, res: Response) => {
+    const filename = String(req.params.filename ?? '').trim().toLowerCase();
+    if (!UPLOADED_AVATAR_FILENAME_RE.test(filename)) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    const avatar = store.readUploadedAvatar(filename);
+    if (!avatar) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    res.setHeader('Content-Type', avatar.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.send(avatar.buffer);
+  });
+
   // Lightweight gzip compression for JSON API responses >= 1KB (preserves Express ETag / 304)
   router.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
@@ -317,9 +343,14 @@ async function startServer() {
 
   const loginRateLimiter = new LoginRateLimiter();
   const registerRateLimiter = new RegisterRateLimiter({ maxPerWindow: 10, windowMs: 60 * 60 * 1000 });
+  const avatarUploadRateLimiter = new AvatarUploadRateLimiter({
+    maxPerWindow: 15,
+    windowMs: 10 * 60 * 1000,
+  });
   setInterval(() => {
     loginRateLimiter.prune();
     registerRateLimiter.prune();
+    avatarUploadRateLimiter.prune();
   }, 5 * 60_000).unref();
 
   // Auth routes
@@ -478,6 +509,60 @@ async function startServer() {
     }
     res.json(payload);
   });
+
+  // Custom avatar upload (authenticated, rate-limited, strict magic-byte/size/dimension validation)
+  const avatarRawParser = express.raw({
+    type: [...AVATAR_ALLOWED_MIME_TYPES],
+    limit: AVATAR_MAX_BYTES,
+  });
+
+  router.post(
+    '/api/auth/avatar',
+    requireAuth,
+    (req: AuthedRequest, res: Response, next: NextFunction) => {
+      avatarRawParser(req, res, (err?: unknown) => {
+        if (err) {
+          const code =
+            err && typeof err === 'object' && 'type' in err
+              ? String((err as { type?: unknown }).type)
+              : '';
+          if (code === 'entity.too.large') {
+            res.status(413).json({
+              error: `头像大小不能超过 ${formatAvatarFileSize(AVATAR_MAX_BYTES)}，请压缩或更换图片后重试`,
+            });
+            return;
+          }
+          res.status(400).json({ error: '头像文件读取失败，请重新选择有效图片' });
+          return;
+        }
+        next();
+      });
+    },
+    (req: AuthedRequest, res: Response) => {
+      const rateKey = `avatar:${req.user!.id}`;
+      const limitCheck = avatarUploadRateLimiter.checkAndRecord(rateKey);
+      if (!limitCheck.allowed) {
+        res.setHeader('Retry-After', String(limitCheck.retryAfterSeconds));
+        res.status(429).json({
+          error: `头像更换过于频繁，请 ${limitCheck.retryAfterSeconds} 秒后再试`,
+        });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP 格式的有效图片' });
+        return;
+      }
+
+      const result = store.uploadUserAvatar(req.user!, req.body);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      res.status(201).json(store.getBootstrap(result.user));
+    },
+  );
 
   // Admin account management routes (Auth + Admin RBAC required)
   router.get('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {

@@ -1,4 +1,5 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { extractUploadedAvatarFilename } from '../shared/avatarRules';
 import {
   formatJerseyNumber,
   getDefaultSpectatorAvatarPreset,
@@ -26,7 +27,13 @@ export const CUSTOM_AVATAR_IMAGE_MAP: Record<CustomAvatarPresetId, string> = {
   street_shiba: streetShibaAvatar,
 };
 
+const AVATAR_BASE_PATH = (import.meta.env?.BASE_URL ?? '/').replace(/\/$/, '');
+
 export function getCustomAvatarImageSrc(preset?: string): string | undefined {
+  const uploadedFilename = extractUploadedAvatarFilename(preset);
+  if (uploadedFilename) {
+    return `${AVATAR_BASE_PATH}/api/avatars/${uploadedFilename}`;
+  }
   const normalized = normalizeCustomAvatarPreset(preset);
   return normalized ? CUSTOM_AVATAR_IMAGE_MAP[normalized] : undefined;
 }
@@ -468,6 +475,7 @@ interface PlayerAvatarProps {
   jerseyNumber: string;
   avatarBg?: string;
   avatarPreset?: string;
+  previewImageSrc?: string;
   role?: UserRole;
   isSystemAdmin?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg';
@@ -479,12 +487,18 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   jerseyNumber,
   avatarBg,
   avatarPreset,
+  previewImageSrc,
   role,
   isSystemAdmin,
   size = 'md',
   shape = 'rounded',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedImageSrc = previewImageSrc || getCustomAvatarImageSrc(avatarPreset);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedImageSrc]);
 
   if (isSystemAdmin || (role === 'super_admin' && jerseyNumber === '--')) {
     return <SuperAdminAvatar size={size} shape={shape === 'circle' ? 'circle' : 'rounded'} />;
@@ -492,7 +506,6 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
 
   const displayJersey = formatJerseyNumber(jerseyNumber);
   const isSpectatorAvatar = role === 'spectator' || displayJersey === '--';
-  const customPreset = normalizeCustomAvatarPreset(avatarPreset);
   const normalizedBg = avatarBg?.trim().toUpperCase();
   const palette =
     (normalizedBg && AVATAR_BG_CLASS_MAP[normalizedBg]) ||
@@ -516,17 +529,16 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
             ? `w-14 h-14 ${radius} text-2xl`
             : `w-11 h-11 ${radius} text-lg`;
 
-  if (customPreset) {
-    const customSrc = CUSTOM_AVATAR_IMAGE_MAP[customPreset];
+  if (resolvedImageSrc) {
     const fallbackChar = nickname.trim().slice(0, 1).toUpperCase() || '球';
     return (
       <div
         className={`${dims} relative shrink-0 select-none overflow-hidden bg-[#1D2432] shadow-xs ring-1 ring-black/[0.06]`}
         aria-hidden="true"
       >
-        {!imgFailed && customSrc ? (
+        {!imgFailed ? (
           <img
-            src={customSrc}
+            src={resolvedImageSrc}
             alt={nickname || '球手头像'}
             onError={() => setImgFailed(true)}
             referrerPolicy="no-referrer"
