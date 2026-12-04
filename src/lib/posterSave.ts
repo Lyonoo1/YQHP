@@ -206,75 +206,20 @@ export function getPosterSaveUiCopy(params: {
   const { env, canShareFile } = params;
   const strategy = resolvePosterSaveStrategy({ env, canShareFile });
 
-  if (strategy === 'native-share') {
-    return {
-      primaryAction: 'share',
-      primaryLabel: '转发 / 保存海报',
-      secondaryAction: null,
-      secondaryLabel: null,
-      hint: env.isIOS
-        ? '点击调起系统转发给微信好友，也可点「存储图像」存照片'
-        : '点击调起系统转发或保存海报',
-    };
-  }
-
-  if (strategy === 'wechat-preview') {
-    return {
-      primaryAction: 'share',
-      primaryLabel: '转发 / 保存海报',
-      secondaryAction: null,
-      secondaryLabel: null,
-      hint: '点击调起微信大图，可直接转发给好友或保存到手机',
-    };
-  }
-
-  if (strategy === 'long-press') {
-    return {
-      primaryAction: 'share',
-      primaryLabel: '转发 / 保存海报',
-      secondaryAction: null,
-      secondaryLabel: null,
-      hint: env.isIOS
-        ? '请长按上方海报 → 选择「共享」转发或「存储到“照片”」'
-        : '请长按上方海报转发或保存到相册',
-    };
-  }
-
-  if (env.isAndroid) {
-    if (canShareFile) {
-      return {
-        primaryAction: 'share',
-        primaryLabel: '转发海报',
-        secondaryAction: 'download',
-        secondaryLabel: '保存相册',
-        hint: '点击「转发海报」调起系统分享给好友，或一键保存到相册',
-      };
-    }
-    return {
-      primaryAction: 'download',
-      primaryLabel: '保存到相册',
-      secondaryAction: null,
-      secondaryLabel: null,
-      hint: '点击一键保存到手机相册，也可长按海报保存',
-    };
-  }
-
-  if (canShareFile) {
-    return {
-      primaryAction: 'download',
-      primaryLabel: '保存图片',
-      secondaryAction: 'share',
-      secondaryLabel: '转发',
-      hint: null,
-    };
-  }
+  const primaryAction: PosterActionType =
+    strategy === 'native-share' ||
+    strategy === 'wechat-preview' ||
+    strategy === 'long-press' ||
+    (env.isAndroid && canShareFile)
+      ? 'share'
+      : 'download';
 
   return {
-    primaryAction: 'download',
+    primaryAction,
     primaryLabel: '保存图片',
     secondaryAction: null,
     secondaryLabel: null,
-    hint: null,
+    hint: '长按保存图片即可',
   };
 }
 
@@ -402,8 +347,14 @@ export async function sharePosterImage(
         };
       }
     } catch {
-      // Fall through to long-press guidance
+      // Fall through to fallback below
     }
+  }
+
+  // On Android system browsers and Desktop, if native share is unavailable or rejected
+  // by a customized ROM, seamlessly fall back to direct Blob download instead of long-press.
+  if (!env.isIOS && !env.isInAppWebView) {
+    return downloadPosterImage(asset, env);
   }
 
   return {

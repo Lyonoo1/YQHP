@@ -151,16 +151,16 @@ test('dataUrlToBlob and preparePosterAsset synchronously decode base64 PNG data 
   }
 });
 
-test('getPosterSaveUiCopy returns forwarding-first copy on iOS/WeChat/Android HTTPS and explains HTTP limitation', () => {
+test('getPosterSaveUiCopy uses unified button label and hint while keeping platform actions', () => {
   const iosHttps = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
     isSecureContext: true,
   });
   const iosHttpsCopy = getPosterSaveUiCopy({ env: iosHttps, canShareFile: true });
   assert.equal(iosHttpsCopy.primaryAction, 'share');
-  assert.equal(iosHttpsCopy.primaryLabel, '转发 / 保存海报');
+  assert.equal(iosHttpsCopy.primaryLabel, '保存图片');
   assert.equal(iosHttpsCopy.secondaryAction, null);
-  assert.ok(iosHttpsCopy.hint?.includes('转发'));
+  assert.equal(iosHttpsCopy.hint, '长按保存图片即可');
 
   const iosHttp = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
@@ -168,7 +168,8 @@ test('getPosterSaveUiCopy returns forwarding-first copy on iOS/WeChat/Android HT
   });
   const iosFallbackCopy = getPosterSaveUiCopy({ env: iosHttp, canShareFile: false });
   assert.equal(iosFallbackCopy.primaryAction, 'share');
-  assert.ok(iosFallbackCopy.hint?.includes('共享'));
+  assert.equal(iosFallbackCopy.primaryLabel, '保存图片');
+  assert.equal(iosFallbackCopy.hint, '长按保存图片即可');
   assert.ok(getLongPressGuidanceMessage(iosHttp).includes('共享'));
 
   const wechatEnv = detectPosterEnvironment({
@@ -177,8 +178,8 @@ test('getPosterSaveUiCopy returns forwarding-first copy on iOS/WeChat/Android HT
   });
   const wechatCopy = getPosterSaveUiCopy({ env: wechatEnv, canShareFile: false });
   assert.equal(wechatCopy.primaryAction, 'share');
-  assert.equal(wechatCopy.primaryLabel, '转发 / 保存海报');
-  assert.ok(wechatCopy.hint?.includes('微信大图'));
+  assert.equal(wechatCopy.primaryLabel, '保存图片');
+  assert.equal(wechatCopy.hint, '长按保存图片即可');
 
   const androidHttps = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/128.0.0.0 Mobile Safari/537.36',
@@ -186,25 +187,20 @@ test('getPosterSaveUiCopy returns forwarding-first copy on iOS/WeChat/Android HT
   });
   const androidCopy = getPosterSaveUiCopy({ env: androidHttps, canShareFile: true });
   assert.equal(androidCopy.primaryAction, 'share');
-  assert.equal(androidCopy.primaryLabel, '转发海报');
-  assert.equal(androidCopy.secondaryAction, 'download');
-  assert.equal(androidCopy.secondaryLabel, '保存相册');
+  assert.equal(androidCopy.primaryLabel, '保存图片');
+  assert.equal(androidCopy.secondaryAction, null);
+  assert.equal(androidCopy.hint, '长按保存图片即可');
 
   const desktopEnv = detectPosterEnvironment({
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/128.0.0.0 Safari/537.36',
     platform: 'MacIntel',
     maxTouchPoints: 0,
   });
-  const desktopNoShare = getPosterSaveUiCopy({ env: desktopEnv, canShareFile: false });
-  assert.equal(desktopNoShare.primaryAction, 'download');
-  assert.equal(desktopNoShare.primaryLabel, '保存图片');
-  assert.equal(desktopNoShare.secondaryAction, null);
-  assert.equal(desktopNoShare.hint, null);
-
-  const desktopWithShare = getPosterSaveUiCopy({ env: desktopEnv, canShareFile: true });
-  assert.equal(desktopWithShare.primaryAction, 'download');
-  assert.equal(desktopWithShare.secondaryAction, 'share');
-  assert.equal(desktopWithShare.secondaryLabel, '转发');
+  const desktopCopy = getPosterSaveUiCopy({ env: desktopEnv, canShareFile: false });
+  assert.equal(desktopCopy.primaryAction, 'download');
+  assert.equal(desktopCopy.primaryLabel, '保存图片');
+  assert.equal(desktopCopy.secondaryAction, null);
+  assert.equal(desktopCopy.hint, '长按保存图片即可');
 });
 
 test('sharePosterImage invokes WeixinJSBridge imagePreview in WeChat and caches uploaded URL', async () => {
@@ -256,3 +252,57 @@ test('sharePosterImage invokes WeixinJSBridge imagePreview in WeChat and caches 
     }
   }
 });
+
+test('sharePosterImage invokes navigator.share({ files }) on both iOS and Android and handles cancel silently', async () => {
+  const asset = preparePosterAsset(SAMPLE_PNG_DATA_URL, '园区评分-库里-2026-12-04');
+  const sharedPayloads: Array<{ files?: File[] }> = [];
+  let shouldAbort = false;
+
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      canShare: (data: { files?: File[] }) => Boolean(data.files && data.files.length > 0),
+      share: async (data: { files?: File[] }) => {
+        if (shouldAbort) {
+          const err = new Error('User cancelled');
+          err.name = 'AbortError';
+          throw err;
+        }
+        sharedPayloads.push(data);
+      },
+    },
+  });
+
+  try {
+    const iosEnv = detectPosterEnvironment({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
+      isSecureContext: true,
+    });
+    const androidEnv = detectPosterEnvironment({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/128.0.0.0 Mobile Safari/537.36',
+      isSecureContext: true,
+    });
+
+    const iosRes = await sharePosterImage(asset, iosEnv);
+    assert.equal(iosRes.method, 'native-share');
+    assert.equal(iosRes.shouldHighlightPoster, false);
+
+    const androidRes = await sharePosterImage(asset, androidEnv);
+    assert.equal(androidRes.method, 'native-share');
+    assert.equal(androidRes.shouldHighlightPoster, false);
+    assert.equal(sharedPayloads.length, 2);
+    assert.equal(sharedPayloads[0].files?.[0]?.name, '园区评分-库里-2026-12-04.png');
+
+    shouldAbort = true;
+    const cancelRes = await sharePosterImage(asset, iosEnv);
+    assert.equal(cancelRes.method, 'cancelled');
+    assert.equal(cancelRes.message, null);
+    assert.equal(cancelRes.shouldHighlightPoster, false);
+  } finally {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  }
+});
+

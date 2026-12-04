@@ -188,7 +188,7 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
 
       <div
         data-sheet-no-drag="true"
-        className="flex-1 overflow-y-auto app-scroll flex items-center justify-center py-1"
+        className="flex-1 overflow-y-auto app-scroll flex items-center justify-center p-2"
       >
         {generating && !posterUrl ? (
           <div
@@ -228,8 +228,8 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
             disabled={!posterAsset || saving}
             className={`${uiCopy.secondaryAction ? 'flex-1' : 'w-full'} h-11 rounded-xl bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all`}
           >
-            {renderActionIcon(uiCopy.primaryAction)}
-            {saving && uiCopy.primaryAction === 'share' ? '正在调起转发...' : uiCopy.primaryLabel}
+            <Download className="w-4 h-4" />
+            {saving ? '正在处理...' : uiCopy.primaryLabel}
           </button>
         </div>
         {uiCopy.hint ? (
