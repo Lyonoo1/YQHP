@@ -21,6 +21,7 @@ export interface AiLocalChatMessage {
   errorMessage?: string;
   presetTag?: string;
   webSearched?: boolean;
+  webSearchSourceCount?: number;
   createdAt: string;
 }
 

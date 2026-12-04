@@ -3,7 +3,11 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { prepareMarkdownForRender, sanitizeMarkdownHref } from '../shared/markdown';
+import {
+  prepareMarkdownForRender,
+  remarkHtmlBrToBreak,
+  sanitizeMarkdownHref,
+} from '../shared/markdown';
 
 interface AiMarkdownMessageProps {
   content: string;
@@ -329,7 +333,7 @@ export const AiMarkdownMessage: React.FC<AiMarkdownMessageProps> = ({
       data-sheet-no-drag="true"
       className="space-y-2.5 text-[14.5px] leading-[1.74] text-[#1F2937] break-words select-text cursor-text min-w-0 max-w-full"
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkHtmlBrToBreak]} components={components}>
         {prepared}
       </ReactMarkdown>
     </div>

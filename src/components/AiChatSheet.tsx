@@ -948,14 +948,35 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           onWebSearch: (info) => {
             if (!info.used || smoothStateRef.current.assistantId !== assistantId) return;
             setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, webSearched: true } : m)),
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      webSearched: true,
+                      ...(typeof info.sourceCount === 'number' && info.sourceCount > 0
+                        ? { webSearchSourceCount: info.sourceCount }
+                        : {}),
+                    }
+                  : m,
+              ),
             );
           },
           onDone: (meta) => {
             if (smoothStateRef.current.assistantId !== assistantId) return;
             if (meta.webSearched) {
               setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, webSearched: true } : m)),
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        webSearched: true,
+                        ...(typeof meta.webSearchSourceCount === 'number' &&
+                        meta.webSearchSourceCount > 0
+                          ? { webSearchSourceCount: meta.webSearchSourceCount }
+                          : {}),
+                      }
+                    : m,
+                ),
               );
             }
             smoothStateRef.current.networkDone = true;
@@ -1582,15 +1603,26 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
 
                 return (
                   <article key={msg.id} className="w-full flex flex-col items-start gap-1.5">
-                    {/* Quiet Unboxed Sender Label + Optional Web Search Indicator */}
+                    {/* Quiet Unboxed Sender Label + Subtle Online Search Badge */}
                     <div className="flex items-center gap-1.5 pl-1">
                       <span className="text-[11px] font-semibold tracking-wide text-[#8C939F]">
                         园区 AI 球探
                       </span>
                       {msg.webSearched && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-[4px] bg-[#EFF6FF] text-[#2563EB] text-[10px] font-medium leading-tight">
-                          <Globe className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                          <span>已联网</span>
+                        <span className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-full bg-[#EFF6FF]/95 border border-[#BFDBFE]/80 text-[#2563EB] text-[10px] font-medium leading-none">
+                          <Globe
+                            className={`w-2.5 h-2.5 shrink-0 ${
+                              isThisStreaming && !msg.content ? 'animate-pulse' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isThisStreaming && !msg.content
+                              ? '联网检索中'
+                              : msg.webSearchSourceCount && msg.webSearchSourceCount > 0
+                                ? `已联网 · ${msg.webSearchSourceCount}源`
+                                : '已联网'}
+                          </span>
                         </span>
                       )}
                     </div>
@@ -1680,7 +1712,13 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                         />
                       ) : isThisStreaming ? (
                         <p className="text-[13.5px] font-medium ai-waiting-shimmer py-0.5">
-                          {enableThinking ? '正在结合园区实时数据深度分析...' : '正在组织球探回复...'}
+                          {msg.webSearched
+                            ? enableThinking
+                              ? '正在联网检索并深度分析...'
+                              : '正在联网检索并整理回复...'
+                            : enableThinking
+                              ? '正在结合园区实时数据深度分析...'
+                              : '正在组织球探回复...'}
                         </p>
                       ) : null}
                     </div>
@@ -1688,12 +1726,28 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                     {/* Quiet Action Row Directly Below AI Bubble: Retry + Copy */}
                     {!isThisStreaming && msg.status !== 'error' && msg.content && (
                       <div className="w-full max-w-[95%] px-1 flex items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
-                        <span>
-                          {msg.status === 'aborted'
-                            ? '已停止生成'
-                            : msg.webSearched
-                              ? '已联网 · 基于园区实时数据'
-                              : '基于园区实时数据'}
+                        <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                          {msg.status === 'aborted' ? (
+                            '已停止生成'
+                          ) : msg.webSearched ? (
+                            <>
+                              <Globe
+                                className="w-3 h-3 text-[#2563EB]/80 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="text-[#2563EB]/90 font-medium shrink-0">
+                                {msg.webSearchSourceCount && msg.webSearchSourceCount > 0
+                                  ? `已联网 · ${msg.webSearchSourceCount}源`
+                                  : '已联网'}
+                              </span>
+                              <span aria-hidden="true" className="text-[#D1D5DB]">
+                                ·
+                              </span>
+                              <span className="truncate">结合园区实时数据</span>
+                            </>
+                          ) : (
+                            '基于园区实时数据'
+                          )}
                         </span>
                         <div className="flex items-center gap-0.5">
                           <button

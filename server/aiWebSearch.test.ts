@@ -210,4 +210,24 @@ test('extractChunkWebSearchHit detects DashScope search_info, web_search, annota
     }),
     { hit: true, sourceCount: 1 },
   );
+
+  assert.deepEqual(
+    extractChunkWebSearchHit({
+      usage: {
+        prompt_tokens: 120,
+        completion_tokens: 80,
+        plugins: { web_search: { count: 3 } },
+      },
+    }),
+    { hit: true, sourceCount: 3 },
+  );
+
+  assert.deepEqual(
+    extractChunkWebSearchHit({
+      usage: {
+        search_count: 2,
+      },
+    }),
+    { hit: true, sourceCount: 2 },
+  );
 });

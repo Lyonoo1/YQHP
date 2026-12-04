@@ -160,5 +160,59 @@ export function extractChunkWebSearchHit(chunk: unknown): ChunkWebSearchHit {
     }
   }
 
+  // 4. Usage metadata extensions (some OpenAI-compatible gateways report web search in usage)
+  if (root.usage && typeof root.usage === 'object') {
+    const usageRec = root.usage as Record<string, unknown>;
+    const usageSearchCount = readSearchResultsCount(usageRec.search_info);
+    if (usageSearchCount !== null && usageSearchCount > 0) {
+      return { hit: true, sourceCount: usageSearchCount };
+    }
+    if (typeof usageRec.search_count === 'number' && usageRec.search_count > 0) {
+      return { hit: true, sourceCount: Math.trunc(usageRec.search_count) };
+    }
+    if (usageRec.web_search === true) {
+      return { hit: true };
+    }
+    if (typeof usageRec.web_search === 'number' && usageRec.web_search > 0) {
+      return { hit: true, sourceCount: Math.trunc(usageRec.web_search) };
+    }
+    if (usageRec.web_search && typeof usageRec.web_search === 'object') {
+      const wsObj = usageRec.web_search as Record<string, unknown>;
+      const count =
+        typeof wsObj.count === 'number' && wsObj.count > 0
+          ? Math.trunc(wsObj.count)
+          : readSearchResultsCount(wsObj);
+      if (count !== null && count > 0) {
+        return { hit: true, sourceCount: count };
+      }
+      if (wsObj.used === true) {
+        return { hit: true };
+      }
+    }
+    if (usageRec.plugins && typeof usageRec.plugins === 'object') {
+      const pluginsObj = usageRec.plugins as Record<string, unknown>;
+      const pluginWs = pluginsObj.web_search ?? pluginsObj.search;
+      if (pluginWs === true) {
+        return { hit: true };
+      }
+      if (typeof pluginWs === 'number' && pluginWs > 0) {
+        return { hit: true, sourceCount: Math.trunc(pluginWs) };
+      }
+      if (pluginWs && typeof pluginWs === 'object') {
+        const pRec = pluginWs as Record<string, unknown>;
+        const pCount =
+          typeof pRec.count === 'number' && pRec.count > 0
+            ? Math.trunc(pRec.count)
+            : readSearchResultsCount(pRec);
+        if (pCount !== null && pCount > 0) {
+          return { hit: true, sourceCount: pCount };
+        }
+        if (pRec.used === true || pRec.invoked === true) {
+          return { hit: true };
+        }
+      }
+    }
+  }
+
   return { hit: false };
 }

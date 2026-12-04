@@ -829,6 +829,7 @@ export async function streamAiChat(params: {
     durationMs?: number;
     ttftMs?: number;
     webSearched?: boolean;
+    webSearchSourceCount?: number;
   }) => void;
   onError: (message: string) => void;
 }): Promise<void> {
@@ -912,6 +913,10 @@ export async function streamAiChat(params: {
         durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : undefined,
         ttftMs: typeof parsed.ttftMs === 'number' ? parsed.ttftMs : undefined,
         webSearched: typeof parsed.webSearched === 'boolean' ? parsed.webSearched : undefined,
+        webSearchSourceCount:
+          typeof parsed.webSearchSourceCount === 'number'
+            ? parsed.webSearchSourceCount
+            : undefined,
       });
     } else if (eventName === 'error') {
       receivedTerminal = true;

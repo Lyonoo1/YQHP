@@ -103,7 +103,14 @@ export function stabilizeStreamingMarkdown(content: string): string {
   const head = lastNewline >= 0 ? out.slice(0, lastNewline + 1) : '';
   let tail = lastNewline >= 0 ? out.slice(lastNewline + 1) : out;
 
-  // Don't touch horizontal rule candidates like "---" or table rows
+  // Hide an incomplete trailing "<b" / "<br" / "<br/" tag mid-stream before ">" arrives
+  const backticksOnTail = tail.match(/`/g);
+  const inOpenInlineCode = Boolean(backticksOnTail && backticksOnTail.length % 2 === 1);
+  if (!inOpenInlineCode && /<(?:b|br|br\s*\/?)$/i.test(tail)) {
+    tail = tail.replace(/<(?:b|br|br\s*\/?)$/i, '');
+  }
+
+  // Don't touch horizontal rule candidates like "---" or table rows for bold/code stripping
   if (!/^\s*([-*_]{3,}|\|)/.test(tail)) {
     // If trailing line ends with an odd number of "**", hide only a dangling trailing "**"
     const boldTokens = tail.match(/\*\*/g);
@@ -119,6 +126,85 @@ export function stabilizeStreamingMarkdown(content: string): string {
 
   out = head + tail;
   return out;
+}
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+const PURE_HTML_BR_RE = /^\s*(?:<br\s*\/?>\s*)+$/i;
+const INLINE_HTML_BR_SPLIT_RE = /(<br\s*\/?>)/gi;
+const SINGLE_HTML_BR_RE = /^<br\s*\/?>$/i;
+
+function pushBoundedBreaks(target: MdastNode[], count: number): void {
+  let trailingBreaks = 0;
+  for (let i = target.length - 1; i >= 0 && target[i]?.type === 'break'; i -= 1) {
+    trailingBreaks += 1;
+  }
+  const toAdd = Math.max(0, Math.min(count, 2 - trailingBreaks));
+  for (let i = 0; i < toAdd; i += 1) {
+    target.push({ type: 'break' });
+  }
+}
+
+function transformHtmlBrInTree(node: MdastNode): void {
+  if (!node || node.type === 'code' || node.type === 'inlineCode') return;
+  if (!Array.isArray(node.children) || node.children.length === 0) return;
+
+  const nextChildren: MdastNode[] = [];
+
+  for (const child of node.children) {
+    if (child.type === 'html' && typeof child.value === 'string' && PURE_HTML_BR_RE.test(child.value)) {
+      const matches = child.value.match(/<br\s*\/?>/gi);
+      pushBoundedBreaks(nextChildren, matches ? matches.length : 1);
+      continue;
+    }
+
+    if (
+      child.type === 'text' &&
+      typeof child.value === 'string' &&
+      /<br\s*\/?>/i.test(child.value)
+    ) {
+      const parts = child.value.split(INLINE_HTML_BR_SPLIT_RE);
+      for (const part of parts) {
+        if (!part) continue;
+        if (SINGLE_HTML_BR_RE.test(part)) {
+          pushBoundedBreaks(nextChildren, 1);
+        } else {
+          nextChildren.push({ type: 'text', value: part });
+        }
+      }
+      continue;
+    }
+
+    transformHtmlBrInTree(child);
+    nextChildren.push(child);
+  }
+
+  // Trim leading/trailing empty breaks inside table cells so rows stay crisp
+  if (node.type === 'tableCell') {
+    while (nextChildren.length > 0 && nextChildren[0]?.type === 'break') {
+      nextChildren.shift();
+    }
+    while (nextChildren.length > 0 && nextChildren[nextChildren.length - 1]?.type === 'break') {
+      nextChildren.pop();
+    }
+  }
+
+  node.children = nextChildren;
+}
+
+/**
+ * Safe remark plugin that converts literal HTML `<br>` / `<br/>` / `<br />` tags
+ * (commonly emitted by LLMs inside Markdown table cells) into standard MDAST `break` nodes
+ * without enabling arbitrary raw HTML rendering (`rehype-raw`).
+ */
+export function remarkHtmlBrToBreak() {
+  return (tree: MdastNode) => {
+    transformHtmlBrInTree(tree);
+  };
 }
 
 /**

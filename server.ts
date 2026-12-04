@@ -1370,7 +1370,7 @@ async function startServer() {
           ? {
               enable_search: true,
               search_options: {
-                forced_search: false,
+                forced_search: webSearchDecision.reason === 'external_intent',
                 search_strategy: 'turbo',
                 enable_source: true,
               },
@@ -1477,7 +1477,19 @@ async function startServer() {
         throw new Error('模型流式通道初始化失败');
       }
 
+      const webSearchEnabled = Boolean(activeParams.enable_search);
       let webSearchHit = false;
+      let webSearchSourceCount: number | undefined;
+
+      // DashScope OpenAI-compatible mode performs live web search when enable_search=true
+      // without emitting search_info in SSE chunks. Notify the client as soon as the upstream
+      // stream accepts enable_search so the UI can show the subtle online badge accurately.
+      if (webSearchEnabled) {
+        writeEvent('web_search', {
+          used: true,
+          mode: webSearchDecision.reason === 'external_intent' ? 'forced' : 'auto',
+        });
+      }
 
       for await (const chunk of stream) {
         if (clientClosed || abortController.signal.aborted) {
@@ -1489,10 +1501,14 @@ async function startServer() {
           const searchHit = extractChunkWebSearchHit(chunk);
           if (searchHit.hit) {
             webSearchHit = true;
+            if (typeof searchHit.sourceCount === 'number' && searchHit.sourceCount > 0) {
+              webSearchSourceCount = searchHit.sourceCount;
+            }
             writeEvent('web_search', {
               used: true,
-              ...(typeof searchHit.sourceCount === 'number'
-                ? { sourceCount: searchHit.sourceCount }
+              mode: 'hit',
+              ...(typeof webSearchSourceCount === 'number'
+                ? { sourceCount: webSearchSourceCount }
                 : {}),
             });
           }
@@ -1545,7 +1561,10 @@ async function startServer() {
             status: callStatus,
             durationMs: Date.now() - startedAtMs,
             ttftMs,
-            webSearched: webSearchHit,
+            webSearched: webSearchHit || webSearchEnabled,
+            ...(typeof webSearchSourceCount === 'number'
+              ? { webSearchSourceCount }
+              : {}),
           });
         }
       }
