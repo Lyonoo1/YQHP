@@ -585,6 +585,10 @@ export default function App() {
 
   const handleInstallAction = useCallback(async () => {
     if (pwaInstall.isInstallable) {
+      if (import.meta.env.DEV && pwaInstall.devMockMode === 'android-native') {
+        setInstallGuideOpen(true);
+        return;
+      }
       const outcome = await pwaInstall.promptNativeInstall();
       if (outcome === 'accepted') {
         showToast('正在添加到手机桌面，请稍候查看桌面图标');
@@ -999,6 +1003,15 @@ export default function App() {
                   showInstallEntry={pwaInstall.canShowProfileEntry}
                   isInstallable={pwaInstall.isInstallable}
                   onOpenInstallGuide={() => void handleInstallAction()}
+                  devInstallMockMode={pwaInstall.devMockMode}
+                  onSelectDevInstallMock={(mode) => {
+                    pwaInstall.setDevMockMode(mode);
+                    if (mode === 'off') {
+                      showToast('已恢复真实浏览器环境判定');
+                    } else {
+                      setInstallGuideOpen(true);
+                    }
+                  }}
                 />
               )}
             </>
@@ -1236,7 +1249,13 @@ export default function App() {
           open={installGuideOpen}
           env={pwaInstall.env}
           isInstallable={pwaInstall.isInstallable}
-          onNativeInstall={pwaInstall.promptNativeInstall}
+          onNativeInstall={async () => {
+            if (import.meta.env.DEV && pwaInstall.devMockMode === 'android-native') {
+              showToast('[模拟效果] 安卓 Chrome/Edge 将直接弹出系统「安装应用」确认框');
+              return 'accepted';
+            }
+            return pwaInstall.promptNativeInstall();
+          }}
           onClose={() => setInstallGuideOpen(false)}
           onToast={showToast}
         />

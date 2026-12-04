@@ -179,8 +179,8 @@ test('getPosterSaveUiCopy uses unified 保存图片 button with share action on 
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
     isSecureContext: false,
   });
-  assert.ok(getLongPressGuidanceMessage(iosHttp).includes('HTTPS'));
-  assert.ok(getLongPressGuidanceMessage(iosHttps, 'iframe-blocked').includes('内嵌预览'));
+  assert.equal(getLongPressGuidanceMessage(iosHttp), '长按图片进行保存');
+  assert.equal(getLongPressGuidanceMessage(iosHttps, 'iframe-blocked'), '长按图片进行保存');
 });
 
 test('sharePosterImage invokes WeixinJSBridge imagePreview in WeChat and caches uploaded URL', async () => {
@@ -320,7 +320,7 @@ test('sharePosterImage reports iframe-blocked guidance on iOS when navigator.sha
     const res = await sharePosterImage(asset, iosIframeEnv);
     assert.equal(res.method, 'long-press');
     assert.equal(res.shouldHighlightPoster, true);
-    assert.ok(res.message?.includes('内嵌预览'));
+    assert.equal(res.message, '长按图片进行保存');
   } finally {
     if (originalNavigator) {
       Object.defineProperty(globalThis, 'navigator', originalNavigator);

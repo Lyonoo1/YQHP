@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import type { DevInstallMockMode } from '../lib/usePWAInstall';
 import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
   AiPublicStatus,
@@ -42,6 +43,8 @@ interface ProfileViewProps {
   showInstallEntry?: boolean;
   isInstallable?: boolean;
   onOpenInstallGuide?: () => void;
+  devInstallMockMode?: DevInstallMockMode;
+  onSelectDevInstallMock?: (mode: DevInstallMockMode) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -60,6 +63,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   showInstallEntry = false,
   isInstallable = false,
   onOpenInstallGuide,
+  devInstallMockMode = 'off',
+  onSelectDevInstallMock,
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
@@ -478,6 +483,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </button>
           </div>
+
+          {onSelectDevInstallMock && (
+            <div className="pt-2.5 border-t border-dashed border-[#E5E7EB] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-semibold text-[#374151]">
+                  模拟「添加到桌面」机型提示
+                </span>
+                <span className="text-[10.5px] text-[#6B7280]">切换后立即生效</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { key: 'ios-safari', label: '苹果 Safari' },
+                    { key: 'ios-wechat', label: '苹果微信' },
+                    { key: 'android-native', label: '安卓一键' },
+                    { key: 'android-browser', label: '安卓浏览器' },
+                    { key: 'android-wechat', label: '安卓微信' },
+                    { key: 'off', label: '恢复真实' },
+                  ] as const
+                ).map((item) => {
+                  const active = devInstallMockMode === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => onSelectDevInstallMock(item.key)}
+                      className={`h-8 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+                        active
+                          ? 'bg-[#C60100] text-white shadow-xs'
+                          : 'bg-[#F5F6F8] text-[#374151] hover:bg-[#EAECEF]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

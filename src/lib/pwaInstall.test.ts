@@ -93,7 +93,7 @@ test('detectInstallEnvironment classifies Android Chrome, WeChat, Huawei, Xiaomi
   assert.equal(vivo.browser, 'vivo');
 });
 
-test('getInstallGuideContent tailors concise steps for WeChat, iOS Safari, and Android browsers', () => {
+test('getInstallGuideContent uses rigorous Apple 共享 wording and universal Android browser guide', () => {
   const iosWechatGuide = getInstallGuideContent(
     detectInstallEnvironment({
       userAgent: 'iPhone MicroMessenger/8.0',
@@ -102,7 +102,10 @@ test('getInstallGuideContent tailors concise steps for WeChat, iOS Safari, and A
   );
   assert.equal(iosWechatGuide.showCopyLink, true);
   assert.equal(iosWechatGuide.steps.length, 2);
-  assert.match(iosWechatGuide.steps[0].detail, /默认浏览器/);
+  assert.match(iosWechatGuide.steps[0].detail, /在默认浏览器中打开/);
+  assert.match(iosWechatGuide.steps[1].title, /共享/);
+  assert.doesNotMatch(JSON.stringify(iosWechatGuide), /分享/);
+  assert.equal(iosWechatGuide.illustrationSrc, 'assets/aistudio/image_9eadd7c4.png');
 
   const iosSafariGuide = getInstallGuideContent(
     detectInstallEnvironment({
@@ -112,7 +115,10 @@ test('getInstallGuideContent tailors concise steps for WeChat, iOS Safari, and A
   );
   assert.equal(iosSafariGuide.showCopyLink, false);
   assert.equal(iosSafariGuide.steps.length, 2);
+  assert.match(iosSafariGuide.steps[0].title, /共享/);
   assert.match(iosSafariGuide.steps[1].title, /添加到主屏幕/);
+  assert.doesNotMatch(JSON.stringify(iosSafariGuide), /分享/);
+  assert.equal(iosSafariGuide.illustrationSrc, 'assets/aistudio/image_9eadd7c4.png');
 
   const androidNativeGuide = getInstallGuideContent(
     detectInstallEnvironment({
@@ -123,16 +129,18 @@ test('getInstallGuideContent tailors concise steps for WeChat, iOS Safari, and A
   );
   assert.equal(androidNativeGuide.steps.length, 1);
   assert.match(androidNativeGuide.steps[0].title, /一键添加/);
+  assert.equal(androidNativeGuide.illustrationSrc, null);
 
-  const huaweiGuide = getInstallGuideContent(
+  const universalAndroidGuide = getInstallGuideContent(
     detectInstallEnvironment({
       userAgent: 'Mozilla/5.0 (Linux; Android 12; HarmonyOS) HuaweiBrowser/14.0',
       isStandalone: false,
     }),
     false,
   );
-  assert.equal(huaweiGuide.badgeLabel, '华为 / 鸿蒙浏览器');
-  assert.match(huaweiGuide.tip ?? '', /创建桌面快捷方式/);
+  assert.equal(universalAndroidGuide.badgeLabel, '安卓 · 浏览器');
+  assert.match(universalAndroidGuide.tip ?? '', /创建桌面快捷方式/);
+  assert.equal(universalAndroidGuide.illustrationSrc, null);
 });
 
 test('install banner dismissal respects 7-day cooldown window', () => {
@@ -180,6 +188,22 @@ test('isPwaInstallEligible enforces uninstalled state and PWA install criteria',
     false,
   );
 
+  const iosWechatHttpEnv = detectInstallEnvironment({
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 MicroMessenger/8.0.50',
+    isStandalone: true, // WeChat WebView may falsely report standalone/minimal-ui
+  });
+  assert.equal(iosWechatHttpEnv.isStandalone, false);
+  assert.equal(
+    isPwaInstallEligible({
+      env: iosWechatHttpEnv,
+      hasDeferredPrompt: false,
+      isSecureContext: false,
+      hasManifest: false,
+    }),
+    true,
+  );
+
   const iosSafariEnv = detectInstallEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1',
     isStandalone: false,
@@ -188,19 +212,10 @@ test('isPwaInstallEligible enforces uninstalled state and PWA install criteria',
     isPwaInstallEligible({
       env: iosSafariEnv,
       hasDeferredPrompt: false,
-      isSecureContext: true,
-      hasManifest: true,
-    }),
-    true,
-  );
-  assert.equal(
-    isPwaInstallEligible({
-      env: iosSafariEnv,
-      hasDeferredPrompt: false,
       isSecureContext: false,
       hasManifest: true,
     }),
-    false,
+    true,
   );
 
   const standaloneEnv = detectInstallEnvironment({

@@ -199,22 +199,10 @@ export function canNativeShareFile(file: File | null): boolean {
 }
 
 export function getLongPressGuidanceMessage(
-  env: PosterEnvironment,
-  reason?: 'iframe-blocked' | 'insecure-http',
+  _env: PosterEnvironment,
+  _reason?: 'iframe-blocked' | 'insecure-http',
 ): string {
-  if (env.isWeChat) {
-    return '请长按上方海报，选择「发送给朋友」或「保存到手机」';
-  }
-  if (env.isIOS) {
-    if (reason === 'iframe-blocked') {
-      return '当前内嵌预览限制了苹果原生共享，请在新窗口打开，或长按上方海报选择「共享」';
-    }
-    if (reason === 'insecure-http' || !env.isSecureContext) {
-      return 'HTTPS 环境下可直接调起苹果原生共享，当前请长按上方海报选择「共享」或「存储到“照片”」';
-    }
-    return '请长按上方海报，选择「共享」转发或「存储到“照片”」';
-  }
-  return '请长按上方海报转发或保存到相册';
+  return '长按图片进行保存';
 }
 
 export function getPosterSaveUiCopy(params: {

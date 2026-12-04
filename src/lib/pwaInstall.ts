@@ -54,6 +54,8 @@ export interface InstallGuideContent {
   steps: InstallGuideStep[];
   tip: string | null;
   showCopyLink: boolean;
+  illustrationSrc: string | null;
+  illustrationCaption: string | null;
 }
 
 export const INSTALL_BANNER_DISMISS_KEY = 'yqhp_a2hs_banner_dismissed_at_v1';
@@ -63,9 +65,7 @@ export function detectIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const matchStandalone =
     typeof window.matchMedia === 'function' &&
-    (window.matchMedia('(display-mode: standalone)').matches ||
-      window.matchMedia('(display-mode: fullscreen)').matches ||
-      window.matchMedia('(display-mode: minimal-ui)').matches);
+    window.matchMedia('(display-mode: standalone)').matches;
   const navStandalone = (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
   return Boolean(matchStandalone || navStandalone);
 }
@@ -80,7 +80,7 @@ export function detectInstallEnvironment(
   const maxTouchPoints =
     input?.maxTouchPoints ??
     (typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0);
-  const isStandalone = input?.isStandalone ?? detectIsStandalone();
+  const rawStandalone = input?.isStandalone ?? detectIsStandalone();
 
   const isIOS =
     /iphone|ipad|ipod/i.test(ua) || (platformStr === 'MacIntel' && maxTouchPoints > 1);
@@ -125,6 +125,8 @@ export function detectInstallEnvironment(
 
   const isInApp = browser === 'wechat' || browser === 'qq' || browser === 'in-app';
   const isMobile = platform === 'ios' || platform === 'android';
+  // 微信/QQ 等内置 WebView 有时会误报 standalone/minimal-ui，在应用内打开绝不视为已安装到桌面
+  const isStandalone = isInApp ? false : rawStandalone;
 
   return {
     platform,
@@ -141,11 +143,10 @@ export function hasWebAppManifest(): boolean {
 }
 
 /**
- * 判定当前环境是否处于“未安装且符合 PWA 安装条件”：
- * 1. 已处于 standalone / fullscreen / minimal-ui 安装态 → 始终返回 false；
- * 2. 浏览器主动触发了 beforeinstallprompt（安卓/桌面 Chrome、Edge、三星等）→ 明确符合 PWA 安装条件；
- * 3. 不支持 beforeinstallprompt 的移动端浏览器（iOS Safari、微信/QQ、华为/小米/OPPO/vivo 等）
- *    → 仅在安全上下文（HTTPS/localhost）且存在 Web App Manifest 时返回 true。
+ * 判定当前环境是否应展示「添加到桌面」引导：
+ * 1. 已从桌面图标以独立窗口（standalone）打开 → 始终隐藏；
+ * 2. 浏览器主动触发了 beforeinstallprompt（安卓/桌面 Chrome、Edge、三星等）→ 显示一键添加；
+ * 3. 手机端浏览器（iOS Safari、微信/QQ 内置、华为/小米/OPPO/vivo 等，兼容 HTTP 与 HTTPS）→ 显示对应机型轻量引导。
  */
 export function isPwaInstallEligible(params: {
   env: InstallEnvironment;
@@ -153,11 +154,14 @@ export function isPwaInstallEligible(params: {
   isSecureContext: boolean;
   hasManifest: boolean;
 }): boolean {
-  const { env, hasDeferredPrompt, isSecureContext, hasManifest } = params;
+  const { env, hasDeferredPrompt } = params;
   if (env.isStandalone) return false;
   if (hasDeferredPrompt) return true;
-  return env.isMobile && isSecureContext && hasManifest;
+  return env.isMobile;
 }
+
+const IOS_SHARE_ILLUSTRATION_PATH = 'assets/aistudio/image_9eadd7c4.png';
+const IOS_SHARE_ILLUSTRATION_CAPTION = '苹果「共享」弹窗示意（点「更多」展开后选「添加到主屏幕」）';
 
 export function getInstallGuideContent(
   env: InstallEnvironment,
@@ -175,47 +179,70 @@ export function getInstallGuideContent(
           : '应用内打开';
 
     if (env.platform === 'ios') {
+      const openBrowserDetail =
+        env.browser === 'wechat'
+          ? '点击右上角「···」，选择「在默认浏览器中打开」'
+          : env.browser === 'qq'
+            ? '点击右上角「···」，选择「用浏览器打开」'
+            : '点击右上角「···」，选择「在 Safari 中打开」或「在浏览器打开」';
+
       return {
         badgeLabel: `iPhone · ${appLabel}`,
         headline,
         subtitle,
-        bannerText: '添加到桌面，摆脱微信上下遮挡',
+        bannerText:
+          env.browser === 'wechat'
+            ? '添加到桌面，摆脱微信上下遮挡'
+            : '添加到桌面，全屏看评分无遮挡',
         steps: [
           {
             icon: 'more-horizontal',
-            title: '在 Safari 中打开',
-            detail: '点击右上角「···」，选择「在默认浏览器中打开」',
+            title: '在 Safari 浏览器中打开',
+            detail: openBrowserDetail,
           },
           {
             icon: 'safari-share',
-            title: '添加到主屏幕',
-            detail: '在 Safari 底部点「分享」图标，选择「添加到主屏幕」',
+            title: '点「共享」→「添加到主屏幕」',
+            detail:
+              '在 Safari 底部点「共享」（或先点「···」→「共享」），展开「更多」并选择「添加到主屏幕」→「添加」',
           },
         ],
-        tip: '如果右上角没有浏览器选项，可点下方「复制网址」后粘贴到 Safari 打开',
+        tip: '如果右上角没有浏览器选项，可点下方「复制网址」后粘贴到 Safari 浏览器打开',
         showCopyLink: true,
+        illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+        illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
       };
     }
+
+    const androidOpenDetail =
+      env.browser === 'qq'
+        ? '点击右上角「···」，选择「用浏览器打开」'
+        : '点击右上角「···」，选择「在浏览器打开」';
 
     return {
       badgeLabel: `安卓 · ${appLabel}`,
       headline,
       subtitle,
-      bannerText: '添加到桌面，摆脱微信上下遮挡',
+      bannerText:
+        env.browser === 'wechat'
+          ? '添加到桌面，摆脱微信上下遮挡'
+          : '添加到桌面，全屏看评分无遮挡',
       steps: [
         {
           icon: 'more-horizontal',
           title: '在系统浏览器打开',
-          detail: '点击右上角「···」，选择「在浏览器打开」',
+          detail: androidOpenDetail,
         },
         {
           icon: 'add-home',
-          title: '添加到桌面',
-          detail: '打开后点浏览器菜单，选择「添加到主屏幕 / 添加到桌面」',
+          title: '添加到桌面 / 主屏幕',
+          detail: '打开后点击浏览器菜单（⋮ 或 ≡），选择「添加到主屏幕」或「添加到桌面」',
         },
       ],
-      tip: '如在手机桌面未看到图标，请在系统设置中允许浏览器「创建桌面快捷方式」',
+      tip: '若添加后桌面未出现图标，请在手机「设置 → 应用权限」中允许浏览器「创建桌面快捷方式」',
       showCopyLink: true,
+      illustrationSrc: null,
+      illustrationCaption: null,
     };
   }
 
@@ -229,17 +256,19 @@ export function getInstallGuideContent(
         steps: [
           {
             icon: 'safari-share',
-            title: '点击底部「分享」按钮',
-            detail: '在 Safari 底部工具栏中间找到带向上箭头的分享图标',
+            title: '点击底部「共享」图标',
+            detail: '点击 Safari 底部工具栏的「共享」（方框向上箭头）；若未直接显示，先点右下角「···」再点「共享」',
           },
           {
             icon: 'add-home',
-            title: '选择「添加到主屏幕」',
-            detail: '向上轻滑菜单点击「添加到主屏幕」，再点右上角「添加」',
+            title: '展开「更多」→「添加到主屏幕」',
+            detail: '在共享弹窗中点「更多」展开（旧版直接向下滑动），点击「添加到主屏幕」→ 右上角「添加」',
           },
         ],
         tip: null,
         showCopyLink: false,
+        illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+        illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
       };
     }
 
@@ -252,7 +281,7 @@ export function getInstallGuideContent(
             ? '夸克'
             : env.browser === 'uc'
               ? 'UC 浏览器'
-              : '第三方浏览器';
+              : '浏览器';
 
     return {
       badgeLabel: `iPhone · ${iosBrowserLabel}`,
@@ -262,23 +291,25 @@ export function getInstallGuideContent(
       steps: [
         {
           icon: 'safari-share',
-          title: '点击浏览器「分享」按钮',
-          detail: '在地址栏右侧或底部菜单中找到「分享」图标',
+          title: '点击「共享」图标',
+          detail: '在地址栏右侧或底部菜单中找到「共享」（方框向上箭头）图标',
         },
         {
           icon: 'add-home',
           title: '选择「添加到主屏幕」',
-          detail: '在系统菜单中点「添加到主屏幕」即可生成桌面图标',
+          detail: '在共享弹窗中展开「更多」（或向下滑动），点击「添加到主屏幕」→ 右上角「添加」',
         },
       ],
-      tip: '若当前浏览器不支持添加，点下方「复制网址」到系统自带 Safari 打开即可',
+      tip: '若当前浏览器无此选项，点下方「复制网址」粘贴到系统自带 Safari 浏览器打开即可添加',
       showCopyLink: true,
+      illustrationSrc: IOS_SHARE_ILLUSTRATION_PATH,
+      illustrationCaption: IOS_SHARE_ILLUSTRATION_CAPTION,
     };
   }
 
   if (env.platform === 'android') {
     const androidTip =
-      '若添加后桌面未出现图标，请在手机「设置 → 应用权限」中开启浏览器的「创建桌面快捷方式」';
+      '若添加后桌面未出现图标，请在手机「设置 → 应用权限」中允许浏览器「创建桌面快捷方式」';
 
     if (hasNativePrompt) {
       return {
@@ -290,18 +321,19 @@ export function getInstallGuideContent(
           {
             icon: 'add-home',
             title: '点击下方「一键添加到桌面」',
-            detail: '在弹出的系统确认窗中点击「安装 / 添加」即可完成',
+            detail: '在弹出的系统确认窗中点击「安装」或「添加」，即可在桌面生成图标',
           },
         ],
         tip: androidTip,
         showCopyLink: false,
+        illustrationSrc: null,
+        illustrationCaption: null,
       };
     }
 
-    if (env.browser === 'chrome' || env.browser === 'edge') {
-      const name = env.browser === 'chrome' ? 'Chrome' : 'Edge';
+    if (env.browser === 'chrome') {
       return {
-        badgeLabel: `安卓 · ${name}`,
+        badgeLabel: '安卓 · Chrome',
         headline,
         subtitle,
         bannerText: '添加到桌面，全屏看评分无遮挡',
@@ -309,50 +341,117 @@ export function getInstallGuideContent(
           {
             icon: 'more-vertical',
             title: '点击右上角「⋮」菜单',
-            detail: `在 ${name} 右上角（或底部工具栏）打开更多菜单`,
+            detail: '点击 Chrome 地址栏右侧的「⋮」更多菜单',
           },
           {
             icon: 'add-home',
             title: '点击「添加到主屏幕」',
-            detail: '选择「添加到主屏幕」或「安装应用」，确认后即出现在桌面',
+            detail: '选择「添加到主屏幕」（或「安装应用」），确认「添加 / 安装」即可',
           },
         ],
         tip: androidTip,
         showCopyLink: false,
+        illustrationSrc: null,
+        illustrationCaption: null,
       };
     }
 
-    const brandLabelMap: Partial<Record<BrowserKind, string>> = {
-      huawei: '华为 / 鸿蒙浏览器',
-      xiaomi: '小米浏览器',
-      oppo: 'OPPO 浏览器',
-      vivo: 'vivo 浏览器',
-      samsung: '三星浏览器',
-      quark: '夸克浏览器',
-      uc: 'UC 浏览器',
-      firefox: 'Firefox',
-    };
-    const brandLabel = brandLabelMap[env.browser] ?? '安卓浏览器';
+    if (env.browser === 'edge') {
+      return {
+        badgeLabel: '安卓 · Edge',
+        headline,
+        subtitle,
+        bannerText: '添加到桌面，全屏看评分无遮挡',
+        steps: [
+          {
+            icon: 'menu',
+            title: '点击底部「≡」菜单',
+            detail: '点击 Edge 底部工具栏右侧的「≡」更多菜单',
+          },
+          {
+            icon: 'add-home',
+            title: '点击「添加到手机」',
+            detail: '选择「添加到手机」（或「添加到主屏幕」），按提示确认即可',
+          },
+        ],
+        tip: androidTip,
+        showCopyLink: false,
+        illustrationSrc: null,
+        illustrationCaption: null,
+      };
+    }
+
+    if (env.browser === 'samsung') {
+      return {
+        badgeLabel: '安卓 · 三星浏览器',
+        headline,
+        subtitle,
+        bannerText: '添加到桌面，全屏看评分无遮挡',
+        steps: [
+          {
+            icon: 'menu',
+            title: '点击底部「≡」菜单',
+            detail: '点击浏览器底部工具栏右侧的「≡」更多菜单',
+          },
+          {
+            icon: 'add-home',
+            title: '将页面添加至主屏幕',
+            detail: '点击「将页面添加至」→「主屏幕」→「添加」即可',
+          },
+        ],
+        tip: androidTip,
+        showCopyLink: false,
+        illustrationSrc: null,
+        illustrationCaption: null,
+      };
+    }
+
+    if (env.browser === 'firefox') {
+      return {
+        badgeLabel: '安卓 · Firefox',
+        headline,
+        subtitle,
+        bannerText: '添加到桌面，全屏看评分无遮挡',
+        steps: [
+          {
+            icon: 'more-vertical',
+            title: '点击地址栏旁「⋮」菜单',
+            detail: '打开 Firefox 浏览器更多菜单',
+          },
+          {
+            icon: 'add-home',
+            title: '点击「添加到主屏幕」',
+            detail: '选择「添加到主屏幕」（或「安装」）并点击「添加」',
+          },
+        ],
+        tip: androidTip,
+        showCopyLink: false,
+        illustrationSrc: null,
+        illustrationCaption: null,
+      };
+    }
 
     return {
-      badgeLabel: brandLabel,
+      badgeLabel: '安卓 · 浏览器',
       headline,
       subtitle,
       bannerText: '添加到桌面，全屏看评分无遮挡',
       steps: [
         {
           icon: 'menu',
-          title: '打开浏览器底部菜单',
-          detail: '点击底部「≡」或「···」更多菜单按钮',
+          title: '打开浏览器更多菜单',
+          detail: '点击浏览器底部「≡」或右上角「⋮ / ···」菜单按钮',
         },
         {
           icon: 'add-home',
           title: '添加到桌面 / 主屏幕',
-          detail: '在菜单或「工具箱 / 添加书签」中选择「添加到桌面」或「发送到桌面」',
+          detail: '在菜单或「工具箱 / 添加书签」中找到「添加到桌面」「添加到主屏幕」或「发送到桌面」并确认',
         },
       ],
       tip: androidTip,
       showCopyLink: false,
+      illustrationSrc: null,
+      illustrationCaption: null,
     };
   }
 
@@ -370,6 +469,8 @@ export function getInstallGuideContent(
     ],
     tip: null,
     showCopyLink: false,
+    illustrationSrc: null,
+    illustrationCaption: null,
   };
 }
 
