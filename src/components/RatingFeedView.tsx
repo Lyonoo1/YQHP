@@ -65,14 +65,19 @@ const SingleLineMetaRow: React.FC<{ items: PlayerCardMetaItem[] }> = ({ items })
     if (!container || !measure) return;
 
     const recalc = () => {
-      const maxWidth = container.clientWidth;
+      const containerRect = container.getBoundingClientRect();
+      const maxWidth = containerRect.width || container.clientWidth;
       if (maxWidth <= 0) return;
 
+      const measureRect = measure.getBoundingClientRect();
       const children = measure.children;
       let fitCount = 0;
       for (let i = 0; i < children.length; i += 1) {
         const el = children[i] as HTMLElement;
-        if (el.offsetLeft + el.offsetWidth <= maxWidth + 0.5) {
+        const rect = el.getBoundingClientRect();
+        const rightEdge =
+          rect.width > 0 ? rect.right - measureRect.left : el.offsetLeft + el.offsetWidth;
+        if (rightEdge <= maxWidth + 0.5) {
           fitCount = i + 1;
         } else {
           break;
@@ -95,16 +100,19 @@ const SingleLineMetaRow: React.FC<{ items: PlayerCardMetaItem[] }> = ({ items })
   return (
     <div
       ref={containerRef}
-      className="relative mt-[5px] w-full min-w-0 overflow-hidden text-[11.5px] font-normal text-[#86868B] leading-[1.35] tabular-nums"
+      className="relative w-full min-w-0 overflow-hidden text-[11.5px] font-normal text-[#86868B] leading-[1.3] tabular-nums"
     >
       {/* 隐形全量测量层：精确测量每一项（含前置分隔符）的真实渲染宽度 */}
       <div
         ref={measureRef}
         aria-hidden="true"
-        className="invisible pointer-events-none select-none absolute left-0 top-0 inline-flex items-center whitespace-nowrap"
+        className="invisible pointer-events-none select-none absolute left-0 top-0 inline-flex flex-nowrap items-center whitespace-nowrap"
       >
         {items.map((item, idx) => (
-          <span key={`m-${idx}-${item.text}`} className="inline-flex items-center whitespace-nowrap">
+          <span
+            key={`m-${idx}-${item.text}`}
+            className="inline-flex shrink-0 items-center whitespace-nowrap"
+          >
             {idx > 0 && <span className="mx-1">·</span>}
             <span className={META_TONE_CLASSES[item.tone ?? 'default']}>{item.text}</span>
           </span>
@@ -112,9 +120,12 @@ const SingleLineMetaRow: React.FC<{ items: PlayerCardMetaItem[] }> = ({ items })
       </div>
 
       {/* 实际可见单行 */}
-      <p className="flex items-center whitespace-nowrap min-w-0">
+      <p className="flex flex-nowrap items-center whitespace-nowrap min-w-0">
         {displayedItems.map((item, idx) => (
-          <span key={`${idx}-${item.text}`} className="inline-flex items-center whitespace-nowrap">
+          <span
+            key={`${idx}-${item.text}`}
+            className="inline-flex shrink-0 items-center whitespace-nowrap"
+          >
             {idx > 0 && (
               <span aria-hidden="true" className="mx-1 text-[#86868B]">
                 ·
@@ -302,15 +313,15 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         }`}
                         className="flex items-baseline gap-1.5 min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-[#C60100] rounded-sm"
                       >
-                        <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate leading-[1.35]">
+                        <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate leading-[1.25]">
                           {player.nickname}
                         </span>
-                        <span className="text-[11px] font-normal text-[#AEAEB2] tabular-nums shrink-0">
+                        <span className="text-[11px] font-normal text-[#AEAEB2] tabular-nums whitespace-nowrap shrink-0">
                           #{player.jerseyNumber}
                         </span>
                       </button>
 
-                      <div className="shrink-0">
+                      <div className="shrink-0 -my-[1px]">
                         {!isSelfCard ? (
                           <HupuInlineStarRater
                             value={displayMyStars}
@@ -331,12 +342,12 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
 
                     {/* Row 2: Single-Line Dynamic Meta + Style Title | Normal-Weight Score + Count */}
                     <div className="mt-[2px] flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 flex flex-col items-start">
+                      <div className="min-w-0 flex-1 flex flex-col items-start -mt-[4px]">
                         <SingleLineMetaRow items={metaItems} />
 
                         {styleTitle && (
                           <span
-                            className={`mt-[5px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none shrink-0 ${
+                            className={`mt-[4px] inline-flex items-center px-1.5 py-[2.5px] rounded-[3px] text-[10.5px] font-medium leading-none whitespace-nowrap shrink-0 ${
                               STYLE_TITLE_TONE_CLASSES[styleTitle.tone]
                             }`}
                           >
@@ -345,9 +356,9 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         )}
                       </div>
 
-                      <div className="mt-[2px] flex flex-col items-end shrink-0 pointer-events-none select-none">
+                      <div className="flex flex-col items-end shrink-0 pointer-events-none select-none">
                         <span
-                          className={`text-[22px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums ${
+                          className={`text-[22px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums whitespace-nowrap ${
                             player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
                           }`}
                         >
@@ -365,12 +376,12 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 {player.topComment ? (
                   <div className="mt-[10px] flex items-center justify-between gap-2.5">
                     <div className="min-w-0 flex-1 flex items-center">
-                      <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] px-[10px] rounded-[3px] bg-[#FDF6EE] text-left overflow-hidden transition-colors">
+                      <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-[#FDF6EE] text-left overflow-hidden transition-colors">
                         <svg
                           viewBox="0 0 24 18"
                           fill="none"
                           aria-hidden="true"
-                          className="pointer-events-none select-none absolute left-[4px] top-[1px] w-[15px] h-[11px] text-[#EDD8C5]"
+                          className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#EDD8C5]"
                         >
                           <path
                             d="M9.7 2.2C6.8 3.2 4.9 5.5 4.4 8.6C5.1 8.2 5.9 8 6.7 8C8.9 8 10.6 9.7 10.6 11.9C10.6 14.2 8.8 16 6.4 16C3.6 16 1.5 13.7 1.5 10.4C1.5 5.6 4.4 2.1 8.8 0.8L9.7 2.2ZM21.3 2.2C18.4 3.2 16.5 5.5 16 8.6C16.7 8.2 17.5 8 18.3 8C20.5 8 22.2 9.7 22.2 11.9C22.2 14.2 20.4 16 18 16C15.2 16 13.1 13.7 13.1 10.4C13.1 5.6 16 2.1 20.4 0.8L21.3 2.2Z"
