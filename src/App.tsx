@@ -1000,9 +1000,6 @@ export default function App() {
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
-                  showInstallEntry={pwaInstall.canShowProfileEntry}
-                  isInstallable={pwaInstall.isInstallable}
-                  onOpenInstallGuide={() => void handleInstallAction()}
                   devInstallMockMode={pwaInstall.devMockMode}
                   onSelectDevInstallMock={(mode) => {
                     pwaInstall.setDevMockMode(mode);
