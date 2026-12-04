@@ -1,0 +1,577 @@
+import type { CommentRecord, PlayerSummary } from './types';
+
+export type TagMood = 'praise' | 'roast' | 'neutral';
+
+export interface PlayerStyleTitle {
+  label: string;
+  tone: 'elite' | 'roast' | 'hype';
+}
+
+// ============================================================================
+// 1. 1,000+ 去重篮球 / NBA / CBA / 虎扑 / 园区熟人局热词库
+//    采用紧凑词典 + 按需缓存解析，零网络请求、gzip 体积极小
+// ============================================================================
+
+const RAW_PRAISE_CORE =
+  '神准|三分雨|百步穿杨|无解干拔|后仰美如画|降维打击|园区MVP|关键先生|大心脏|末节之王|' +
+  '攻防一体|防守大闸|铁血防守|遮天蔽日|死亡缠绕|一防级别|护框神兽|篮板怪兽|二次进攻无敌|' +
+  '好传|上帝视角|手术刀传球|球场指挥官|控场大师|不看人传球|穿针引线|喂饼大师|团队大脑|' +
+  '体力怪|跑不死|永动机|拼命三郎|满场飞奔|不知疲倦|每球必争|球场铁人|全场领防|' +
+  '一步过人|脚踝终结者|欧洲步丝滑|变向如风|人球合一|节奏大师|突破犀利|拉杆帅呆|滞空拉满|' +
+  '中投靓仔|翻身跳投|勾手老大爷|梦幻脚步|背打无解|篮下终结稳|造犯规大师|罚球稳如狗|' +
+  '人类精华|超巨表现|统治级发挥|carry全场|一己之力|单核带队|救世主|绝杀之王|冷血杀手|' +
+  '手感发烫|投篮包极品|手起刀落|抬手就有|接球就投|底角狙击手|logo三分|迎射干拔|丝滑如德芙|' +
+  '外线炮台|高炮台|空间型内线|3D极品|冠军拼图|最佳第六人|板凳匪徒|微波炉射手|即插即用|' +
+  '球商拉满|大局观顶级|无私分享球|挡拆顺下稳|空切鬼魅|无球跑动教科书|战术核心|定海神针|' +
+  '今天太硬了|真男人|打服对手|尊重拉满|满级号炸鱼|园区天花板|今日最强|实至名归|毫无争议|' +
+  'CBA外援级|NBA名宿附体|国家队首发水平|野球场统治者|公园大爷克星|全明星表现|FMVP水准|' +
+  '抢断机器|鹰眼预判|切球干净|协防教科书|补防及时|单防锁死|禁飞区|火锅盛宴|排球大帽|' +
+  '卡位教科书|前场板收割机|摘板如探囊取物|篮板痴汉|内线支柱|一柱擎天|强硬2+1|对抗拉满|' +
+  '节奏感无敌|假动作逼真|晃飞防守人|急停稳准狠|抛投丝滑|小抛投无解|左手同样犀利|左右开弓|' +
+  '越到关键越稳|逆风翻盘功臣|连得8分带走|一波流发动机|快攻箭头|反击一条龙|追身大帽|' +
+  '情绪价值拉满|队友最爱|自带体系|球场润滑剂|老将风范|越老越妖|经验老道|稳如老狗|' +
+  '今天这状态没谁了|打球真好看|观赏性拉满|集锦制造机|十佳球预定|今日之星|妥妥满分|' +
+  '三分线外一步就能投|出手就是空心|篮筐今天像大海|防不住根本防不住|对面教练要叫暂停了|' +
+  '谁防谁头疼|包夹都没用|单防等于送分|这球商不去打职业可惜了|园区第一得分手|园区第一控卫|' +
+  '园区第一中锋|园区第一3D|园区最佳防守|园区最佳新秀|园区常青树|今日劳模|满分答卷|' +
+  '基本功扎实|三威胁教科书|试探步大师|拜佛晃飞|转身抹过|垫步强起|空中换手上篮|打板稳准|' +
+  '接锅侠|拆炸弹专家|压哨神仙球|高难度命中|顶人强投还进|丝毫不讲理|这就是巨星哨|硬解能力强|' +
+  '默默干脏活累活|掩护质量极高|扎实卡位|积极回防|不粘球不乱投|效率之王|命中率爆炸|正负值拉满';
+
+const RAW_ROAST_CORE =
+  '铁匠|打铁声响彻园区|寒冰射手|呼吸权警告|建议没收呼吸权|卧底实锤|对面第六人|最佳对手|' +
+  '手感冻成冰棍|今天没带瞄准镜|篮筐都要砸歪了|三不沾预警|空气球大师|打铁匠首席|钢铁厂厂长|' +
+  '粘球|球到手里就不见了|眼里只有篮筐|独狼本色|传球键抠掉了|拒绝分享球|单打一万年|低头闷冲|' +
+  '早退买水|下次带水|水费记账上|场边气氛组|折返跑专家|全场散步|眼神防守|步步目送|空气防守|' +
+  '失误大王|黄油手|传球给观众|给对面发快攻|运球砸脚|走步违例常客|进攻犯规专业户|犯规麻烦|' +
+  '体力条见底|打五分钟喘十分钟|双手叉腰|请求场边吸氧|心肺功能告急|下半场隐身|第四节消失|' +
+  '上篮过桥|空篮不进|五大囧预定|奥尼尔看了都摇头|今日冥场面|建议回炉重造|状态稀碎|手感冰凉|' +
+  '一顿操作猛如虎|运球十秒原地不动|假动作把自己晃晕|干拔打侧沿|后仰变后倒|拉杆变拉胯|' +
+  '篮板全靠目送|卡位全靠意念|防守全靠喊|进攻全靠蒙|蒙进一个吹一年|运气球之王|玻璃心预警|' +
+  '今天属于反向carry|对面MVP|给对面送温暖|慈善家|篮筐加了盖|今天和篮筐有仇|打板打到计分器|' +
+  '建议多传少投|建议下场歇歇|今天适合当裁判|今天适合拍视频|今天适合吃瓜|替补席守护神|' +
+  '名场面制造机|喜剧人本色|抽象派打法|行为艺术|整活大师|节目效果拉满|笑死全场|欢乐喜剧人|' +
+  '说好减肥结果更重了|弹跳高度一张纸|火柴盒弹跳|地板流天花板|颠投艺术家|推铅球投篮|' +
+  '开局猛如虎|五分钟后变病猫|热身投篮百分百|一打比赛全打铁|训练赛战神|正赛隐身侠|' +
+  '裁判今天针对我|这球绝对犯规了|嘴强王者|场边战术大师|理论派巨星|PPT篮球专家|键盘战神|' +
+  'CBA名宿级失误|波兰名宿附体|发边线球阴影|罚球三不沾|空位犹豫就打铁|强投反而蒙进|' +
+  '快攻三打一没进|无人防守上丢|扣篮被篮筐盖帽|被大爷背打教做人|防空气防得真好|漏人专业户';
+
+const RAW_NEUTRAL_CORE =
+  '中规中矩|功过相抵|正常发挥|及格线水准|有亮点有失误|神一场鬼一场|神经刀属性|看天吃饭|' +
+  '上限极高下限也低|薛定谔的手感|开盲盒型球手|节奏还在找|热身慢热型|下半场才醒|越打越好|' +
+  '数据体现不了作用|默默奉献型|蓝领气质|干脏活累活|存在感还可以|再果断一点就更好了|' +
+  '多投点别犹豫|有机会就出手|多跟队友打挡拆|多往内线造杀伤|注意保护体力|别上头稳着打|' +
+  '今天有点收着打|还没出全力|养生篮球|佛系打法|以球会友|重在参与|出汗第一|开心就好|' +
+  '球风很实用|不花哨但管用|老派打法|复古中投|团队型选手|百搭拼图|跟谁都能配|不占球权|' +
+  '防守很拼进攻随缘|进攻很猛防守随缘|攻强守弱|守强攻弱|偏科战神|特色鲜明|优缺点都很明显|' +
+  '今天运气差了点|好几个涮框而出|就差一点点|手感回暖中|下次肯定准|继续保持状态|期待下一场|' +
+  '园区老熟人|全勤标兵|约球必到|准时打卡|从不鸽人|约球房常客|赛后聚餐积极分子|夜宵队长|' +
+  '护膝装备拉满|球鞋今天很帅|穿搭全场最佳|造型十分球技看天|装备党领袖|仪式感拉满|' +
+  '对抗很有劲|身体素质真好|胳膊真长|速度真快|第一步不慢|弹速可以|核心力量稳|下盘很扎|' +
+  '情绪很稳定|球品极佳|打球干净|从不恶意犯规|主动承认犯规|园区模范球手|气质这块拿捏了|' +
+  '今天被重点照顾了|对面一直包夹你|没拿到多少球权|战术地位有待提高|球权再多点能爆|' +
+  '适合打半场|适合打全场|3v3节奏大师|5v5体系球员|单挑很强|打配合更强|挡拆好搭档';
+
+// NBA / CBA / 虎扑经典球星模版词条（园区熟人局高频热词）
+const PLAYER_ARCHETYPES_PRAISE = [
+  '库里', '杜兰特', '詹姆斯', '科比', '乔丹', '欧文', '约基奇', '东契奇', '字母哥', '伦纳德',
+  '巴特勒', '哈登', '保罗', '利拉德', '布克', '塔图姆', '华子', '亚历山大', '文班亚马', '浓眉',
+  '汤普森', '麦迪', '艾弗森', '韦德', '邓肯', '奥尼尔', '加内特', '诺维茨基', '纳什', '吉诺比利',
+  '帕克', '罗德曼', '卡鲁索', '霍勒迪', '怀特', '布伦森', '哈利伯顿', '莫兰特', '福克斯', '申京',
+  '阿门', '小卡', '追梦', '大梦', '大鸟', '魔术师', '姚明', '易建联', '郭艾伦', '赵继伟',
+  '胡明轩', '胡金秋', '赵睿', '徐杰', '张镇麟', '朱芳雨', '孙悦', '林书豪', '吴前', '孙铭徽',
+  '原帅', '阿不都', '曾凡博', '杨瀚森', '崔永熙', '廖三宁', '林葳', '丁彦雨航', '王治郅', '巴特尔',
+  '刘炜', '周鹏', '任骏飞', '翟晓川', '方硕', '韩德君', '李晓旭', '姜伟泽', '齐麟', '张宁',
+];
+
+const PLAYER_ARCHETYPES_ROAST = [
+  '威少(铁版)', '普尔', '西蒙斯', '麦基', '尼克杨', '追梦(脾气版)', '戈贝尔(黄油手)',
+  '库兹马', '狄龙', '格林(神经刀)', '贝弗利', '兰德尔', '哈里斯', '范弗里特(铁)',
+  '王哲林', '周琦(发球版)', '郭艾伦(上头版)', '胡明轩(抽风版)', '张镇麟(抱头版)',
+  '范子铭', '杜润旺(漏人版)', '高诗岩(打铁版)', '程帅澎(犯规版)', '付豪(眼神防)',
+];
+
+// 场景 × 真实自然表达（非机械拼接，确保每一条读起来都是顺口地道的虎扑/球场热词）
+const PRAISE_SCENARIO_PAIRS: Array<[string[], string[]]> = [
+  [
+    ['三分', '中投', '干拔', '后仰', '上篮', '抛投', '突破', '背打', '罚球', '快攻', '空切', '底角'],
+    ['稳如老狗', '丝滑无比', '根本防不住', '抬手就有', '今天拉满了', '真叫一个准', '教科书级别', '梦回巅峰'],
+  ],
+  [
+    ['首节', '次节', '末节', '加时', '关键时刻', '逆风局', '胶着时刻', '决胜球'],
+    ['直接接管', '真靠得住', '一锤定音', '硬解拉满', '稳住军心', '带队起飞', '冷血收割', '毫无手软'],
+  ],
+  [
+    ['单防', '协防', '护框', '补防', '抢断', '卡位', '追防', '联防'],
+    ['铜墙铁壁', '密不透风', '意识顶级', '教科书示范', '让对手怀疑人生', '积极性拉满'],
+  ],
+  [
+    ['传球', '挡拆', '分球', '策应', '组织', '视野'],
+    ['太有灵性了', '像长了后眼', '喂到嘴边', '盘活全队', '大师级水准', '流畅得不像野球'],
+  ],
+];
+
+const ROAST_SCENARIO_PAIRS: Array<[string[], string[]]> = [
+  [
+    ['三分', '中投', '上篮', '空位', '罚球', '补篮', '快攻', '绝杀'],
+    ['铁得离谱', '全靠砸筐', '差点砸穿篮板', '看得队友沉默', '建议加练1000个', '今天真没带准星'],
+  ],
+  [
+    ['防守', '回防', '卡位', '换防', '补防', '站位'],
+    ['纯眼神参与', '慢了半拍', '给对面开高速', '主打一个礼貌', '漏得干干净净', '在场边呼吸新鲜空气'],
+  ],
+  [
+    ['运球', '传球', '出球', '单打', '假动作', '脚步'],
+    ['有点抽象', '把自己晃晕了', '太粘球了哥', '给对面送礼', '节目效果爆炸', '五大囧素材+1'],
+  ],
+  [
+    ['体能', '心肺', '体格', '速度', '弹跳'],
+    ['五分钟报警', '已经开始叉腰', '急需功能饮料', '主打地板流', '重在参与出汗'],
+  ],
+];
+
+const NEUTRAL_SCENARIO_PAIRS: Array<[string[], string[]]> = [
+  [
+    ['上半场', '下半场', '开局', '中段', '收官阶段', '关键回合'],
+    ['中规中矩', '有好球也有失误', '慢慢找回感觉', '节奏还能更稳', '可以再果断些', '看得出很想赢'],
+  ],
+  [
+    ['今天', '这场', '本周', '刚才那局', '这波配合', '整体表现'],
+    ['功过相抵', '给个及格分', '及格线之上', '差一口气封神', '比上次有进步', '稳定输出型', '主打一个开心', '约球氛围拉满'],
+  ],
+  [
+    ['半场3v3', '全场5v5', '半场4v4', '单挑局', '约球局', '夜场球'],
+    ['打得很舒服', '节奏很对味', '对抗强度够', '球品没得说', '默契越来越好', '下次继续约'],
+  ],
+];
+
+// 虎扑社区 & 园区熟人高频短梗
+const RAW_HUPU_MEMES_PRAISE =
+  'JRs给打满分|这表现给10分都嫌少|虎扑评分必须9.8起步|评论区全体起立|把尊重打在公屏上|' +
+  '给老哥磕一个|今天你是园区老大|请收下我的膝盖|打完这场身价暴涨|顶薪续约别放走|' +
+  '园区全明星票王|谁赞成谁反对|这就是实力|硬实力说话|不服来单挑|球场大魔王|' +
+  '手递手配合丝滑|高位策应一绝|底线反跑漂亮|借掩护干拔太帅|强侧转移弱侧绝了|球场空间拉满|' +
+  '今天准得像开了挂|物理外挂实锤|篮筐跟你有默契|怎么扔怎么有|随便扔都进|神仙球频出|' +
+  '防守端一夫当关|进攻端万夫莫开|攻防两把抓|场上最亮眼的仔|今天主角剧本|MVP实锤|' +
+  '稳健得像十年老将|关键球不手软|越关键越敢打|大场面不脚软|心理素质过硬|真核表现|' +
+  '这球风我太爱了|看着就赏心悦目|野球场清流|又准又稳又无私|下场我要跟你一队|' +
+  '谁选到你谁赢一半|分组自带胜率加成|园区胜率保障|赢球密码|自带冠军基因|带飞全场|' +
+  '今天把对面打服了|对面换了三个人防不住|点名军训全场|错位单打太轻松|大打小太稳|小打大太快|' +
+  '脚步干净利落|护球稳如泰山|视野开阔得很|一传发动快攻绝了|长传精确制导|四分卫长传|' +
+  '补篮意识真好|冲抢前场板太猛|二次进攻打得对面绝望|篮下脚步魔术师|小勾手无敌|' +
+  '今天是来体验生活的吧|园区小库里名不虚传|园区小约老师|园区小欧文|园区小杜兰特|园区小卡|' +
+  'CBA顶薪水平|可以直接打村BA决赛|野球场雇佣兵|降维打击太残忍|给对面留点面子吧';
+
+const RAW_HUPU_MEMES_ROAST =
+  'JRs给你留0.5分|这表现只能给呼吸权|评论区已经开始开会了|赛后会议主角|今晚开会第一项|' +
+  '今天把篮筐砸得砰砰响|物业要来找你修篮筐了|篮筐：我到底做错了什么|打铁声传到隔壁小区|' +
+  '今天是来给对面当卧底的|对面请你喝奶茶了吧|对面全队给你点赞|敌方MVP实锤|' +
+  '球传出来啊哥|队友在底角站到感冒了|视野只剩篮筐方圆两米|单打上头警告|别顶着三个人投了|' +
+  '这球进了我当场吃球|果然没进哈哈哈|意料之中的打铁|稳稳砸在篮脖子上|打板角度太刁钻|' +
+  '今天适合去约饭不适合打球|打球一小时吹牛两小时|赛前放狠话赛后买矿泉水|水费AA你先付|' +
+  '防守一步被过干净|给对面铺了红地毯|目送对面轻松上篮|礼貌防守代言人|社交距离防守|' +
+  '今天体感温度零下十度|手感凉透了|暖手宝都救不了这手感|冰火两重天的冰|' +
+  '开场三分钟申请下场|替补席VIP席位|板凳坐穿警告|体能分配有问题|一加速就断电|' +
+  '失误比得分还多|助攻全送给对面了|黄油手今天涂了双层|接球像接烫手山芋|球自己跑了|' +
+  '上篮放枪名场面|空篮不进真离谱|篮下终结随缘|近在咫尺偏偏不进|篮筐今天加了盖子|' +
+  '别跟裁判较劲了|自己手感不好别怪风大|园区风速背锅|球气太足背锅|灯光太亮背锅|鞋底打滑背锅|' +
+  '下次早点来热身|别迟到一上来就铁|今天主打陪伴|友情出演本场比赛|喜剧效果满分|' +
+  '打得很好下次别这么打了|抽象派代表作|笑得我腹肌疼|今晚群里素材有了|截图发群里了';
+
+const RAW_HUPU_MEMES_NEUTRAL =
+  '中游水平稳扎稳打|有高光也有下饭|整体对得起票价|再稳一点就能上8分|差个关键球就9分了|' +
+  '上半场铁下半场准|上半场准下半场累|高开低走有点可惜|低开高走越打越顺|慢热型选手|' +
+  '球权给够能砍高分|无球跑位很勤快|防守态度值得肯定|拼劲十足值得点赞|态度10分命中率再练|' +
+  '跟强哥配合不错|打挡拆很有默契|适合当二当家|最佳僚机|靠谱的团队拼图|不拖后腿|' +
+  '今天出汗到位了|打完正好去夜宵|球场老朋友|每周必见|氛围担当|情绪价值给满|' +
+  '球风偏稳健|不抢戏不瞎打|该传传该投投|选择很合理|就是差了点运气|好几个球差一圈|' +
+  '体能保持得不错|瘦了点速度更快了|最近练球见效了|投篮姿势顺眼多了|运球稳了不少|' +
+  '下场咱们再分一队|下次换个场地打|半场打得很胶着|这局强度拉满|打得过瘾|期待周中再约|' +
+  '评分给个友情分|熟人局手下留情|给个及格分鼓励下|先给个中等分看下场|潜力股继续加油|' +
+  '防守可以进攻再大胆点|空位别犹豫直接拔|篮下强硬一点|多要球别客气|放开抡就完事了';
+
+// 未评/暂无热评卡片底部随机热词引导池（用户 Q3 明确要求：随机热词提示、多搞一些）
+const RAW_UNRATED_CARD_PROMPTS =
+  '今天这场打得咋样？点击抢占今日首评|还没有人给TA定调，来打第一个分|' +
+  '是园区MVP还是呼吸权警告？点这里开评|手感滚烫还是铁声一片？留句锐评|' +
+  '球评席虚位以待，点击一秒打分评论|别光看数据，来给TA写条虎扑风锐评|' +
+  '今晚赛后会议还没开，点这里发第一言|是神射手还是卧底？你来给个公道分|' +
+  '今天这场高光还是下饭？点击点评一下|熟人局不留情面，点这里送上首条神评|' +
+  '首评位空着呢，来夸一句或者调侃一句|这波表现值几分？点我直接打分写评|' +
+  'CBA外援级还是散步养生局？快来定级|给TA贴个今日球风标签，点击开写|' +
+  '刚打完趁热评！点这里打出你的真实分|今天谁防TA谁头疼？快来留下战报|' +
+  '还没开张呢，来给老熟人送上第一条评论|是真硬解还是真打铁？点这里说句公道话|' +
+  '园区虎扑首评沙发，点击直接评论打分|别藏着了，快来说说TA今天最秀的一球|' +
+  '这周首条热评归你了，点击写下锐评|赛后评分还没动静，你来点燃评论区|' +
+  '今天这状态值不值满分？点这里打个分|是关键先生还是快乐喜剧人？点击评价|' +
+  '来给TA盖个章，点击弹出评分评论框|球风到底有多硬？点这里留下你的评价|' +
+  '刚下场汗还没干，快来给TA锐评两句|熟人互评不客气，点这里抢先开麦|' +
+  '今天是降维打击还是状态迷失？点我评价|给TA写句能让全群笑喷的赛后评语|' +
+  '首评自带流量，点击打分并写下看法|还没人打分呢，你来当今天第一个裁判|' +
+  '到底准不准、粘不粘球？点这里揭秘|用一句话总结TA今天的球场表现|' +
+  '是隐身侠还是大心脏？点这里投出一票|快来聊聊TA今天那记最离谱的球|' +
+  '打完球不点评等于白打，点击抢沙发|来给老铁打个友情分或者真实分|' +
+  '今天该吹爆还是该开会？点这里表态|还没有锐评，点击直接评分并留言|' +
+  '今天攻防在线吗？点击写下你的观察|来给TA送上本周第一条亮回复|' +
+  '场上表现有目共睹，点这里打个公道分|是带飞队友还是反向carry？点击开评|' +
+  '热乎的赛后评分位，点这里一秒上分|说说TA今天最让你印象深刻的一回合|' +
+  '园区名宿认证窗口，点击开始打分|今天适合夸上天还是罚买水？点我评|' +
+  '还没人亮灯呢，来写下第一条金句|点这里直接打星+写评，一步到位|' +
+  '今天投篮包在线吗？点这里评一评|防守大闸还是眼神防守？点击打分|' +
+  '快给TA今天的体能和手感打个分|评论区第一把交椅等你来坐，点击点评|' +
+  '这球风像NBA哪位球星？点这里说说|今天值不值得吹一波？点我写首评|' +
+  '赛后复盘时间到，点这里给TA打分|来一句精辟短评，抢占热评头把交椅|' +
+  '还没收到评语，快去给老熟人捧个场|点这里开启今日锐评，匿名实名都行';
+
+interface TagBank {
+  all: string[];
+  praise: string[];
+  roast: string[];
+  neutral: string[];
+  unratedPrompts: string[];
+}
+
+let cachedBank: TagBank | null = null;
+
+function splitClean(raw: string): string[] {
+  return raw
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function buildTagBank(): TagBank {
+  if (cachedBank) return cachedBank;
+
+  const praiseSet = new Set<string>();
+  const roastSet = new Set<string>();
+  const neutralSet = new Set<string>();
+
+  for (const t of splitClean(RAW_PRAISE_CORE)) praiseSet.add(t);
+  for (const t of splitClean(RAW_HUPU_MEMES_PRAISE)) praiseSet.add(t);
+  for (const name of PLAYER_ARCHETYPES_PRAISE) {
+    praiseSet.add(`园区${name}`);
+    praiseSet.add(`今天打得像${name}`);
+    praiseSet.add(`${name}附体`);
+  }
+  for (const [subjects, predicates] of PRAISE_SCENARIO_PAIRS) {
+    for (const s of subjects) {
+      for (const p of predicates) {
+        praiseSet.add(`${s}${p}`);
+      }
+    }
+  }
+
+  for (const t of splitClean(RAW_ROAST_CORE)) roastSet.add(t);
+  for (const t of splitClean(RAW_HUPU_MEMES_ROAST)) roastSet.add(t);
+  for (const name of PLAYER_ARCHETYPES_ROAST) {
+    roastSet.add(`园区${name}`);
+    roastSet.add(`今天致敬${name}`);
+  }
+  for (const [subjects, predicates] of ROAST_SCENARIO_PAIRS) {
+    for (const s of subjects) {
+      for (const p of predicates) {
+        roastSet.add(`${s}${p}`);
+      }
+    }
+  }
+
+  for (const t of splitClean(RAW_NEUTRAL_CORE)) neutralSet.add(t);
+  for (const t of splitClean(RAW_HUPU_MEMES_NEUTRAL)) neutralSet.add(t);
+  for (const [subjects, predicates] of NEUTRAL_SCENARIO_PAIRS) {
+    for (const s of subjects) {
+      for (const p of predicates) {
+        neutralSet.add(`${s}${p}`);
+      }
+    }
+  }
+
+  // Ensure cross-bucket uniqueness (praise > roast > neutral priority)
+  for (const t of praiseSet) {
+    roastSet.delete(t);
+    neutralSet.delete(t);
+  }
+  for (const t of roastSet) {
+    neutralSet.delete(t);
+  }
+
+  const praise = Array.from(praiseSet);
+  const roast = Array.from(roastSet);
+  const neutral = Array.from(neutralSet);
+  const all = [...praise, ...roast, ...neutral];
+  const unratedPrompts = Array.from(new Set(splitClean(RAW_UNRATED_CARD_PROMPTS)));
+
+  cachedBank = { all, praise, roast, neutral, unratedPrompts };
+  return cachedBank;
+}
+
+export function getHotCommentTagBank(): TagBank {
+  return buildTagBank();
+}
+
+function sampleFromPool(
+  pool: string[],
+  count: number,
+  exclude: Set<string>,
+  rng: () => number,
+): string[] {
+  if (count <= 0 || pool.length === 0) return [];
+  const candidates = pool.filter((item) => !exclude.has(item));
+  const source = candidates.length >= count ? candidates : pool;
+  const copy = [...source];
+  const take = Math.min(count, copy.length);
+  const picked: string[] = [];
+  // O(k) partial Fisher-Yates shuffle
+  for (let i = 0; i < take; i++) {
+    const j = i + Math.floor(rng() * (copy.length - i));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+    picked.push(copy[i]);
+    exclude.add(copy[i]);
+  }
+  return picked;
+}
+
+/**
+ * 从 1,000+ 热词库中随机抽取指定数量不重复标签：
+ * - 若传入当前所选星级（0–5），则按分数微调约半数标签的情绪倾向（高分偏花式吹捧、低分偏善意玩梗），另一半保持全库随机惊喜。
+ * - 支持传入上一批标签以尽量避免连续重复。
+ */
+export function sampleHotCommentTags(options?: {
+  count?: number;
+  stars?: number | null;
+  exclude?: Iterable<string>;
+  rng?: () => number;
+}): string[] {
+  const bank = buildTagBank();
+  const count = Math.max(1, Math.min(20, options?.count ?? 8));
+  const rng = options?.rng ?? Math.random;
+  const exclude = new Set<string>(options?.exclude ?? []);
+  const stars = options?.stars;
+
+  let result: string[] = [];
+  if (typeof stars === 'number' && Number.isFinite(stars)) {
+    const hupuScore = Math.round(stars * 2);
+    if (hupuScore >= 8) {
+      const moodCount = Math.ceil(count * 0.62);
+      result = [
+        ...sampleFromPool(bank.praise, moodCount, exclude, rng),
+        ...sampleFromPool(bank.all, count - moodCount, exclude, rng),
+      ];
+    } else if (hupuScore <= 4) {
+      const moodCount = Math.ceil(count * 0.62);
+      result = [
+        ...sampleFromPool(bank.roast, moodCount, exclude, rng),
+        ...sampleFromPool(bank.all, count - moodCount, exclude, rng),
+      ];
+    } else {
+      const neutralCount = Math.ceil(count * 0.5);
+      result = [
+        ...sampleFromPool(bank.neutral, neutralCount, exclude, rng),
+        ...sampleFromPool(bank.all, count - neutralCount, exclude, rng),
+      ];
+    }
+  } else {
+    result = sampleFromPool(bank.all, count, exclude, rng);
+  }
+
+  // Light final shuffle so mood-biased & wild tags interleave naturally
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = result[i];
+    result[i] = result[j];
+    result[j] = tmp;
+  }
+  return result;
+}
+
+/**
+ * 为暂无评论/未评分球员卡片生成稳定的随机热词引导语（每个球员不同，且随日期/刷新保持自然多样性）
+ */
+export function getUnratedCardPrompt(playerId: string, seedSalt = ''): string {
+  const { unratedPrompts } = buildTagBank();
+  const seed = `${playerId}::${seedSalt}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return unratedPrompts[hash % unratedPrompts.length] ?? '还没有锐评，点击直接评分评论';
+}
+
+// ============================================================================
+// 2. 虎扑一致逻辑的动态球风称号（NBA / CBA / 虎扑热词）
+//    核心原则：不是每个球手都有！仅对表现突出、低分梗点或热议球手颁发
+// ============================================================================
+
+const ELITE_TITLES = [
+  '神射手',
+  '园区MVP',
+  '人类精华',
+  '关键先生',
+  '降维打击',
+  '超巨表现',
+  'CBA外援级',
+  '攻防一体',
+  '大心脏',
+  '全明星级',
+] as const;
+
+const HIGH_STANDOUT_TITLES = [
+  '核心大腿',
+  '稳定输出',
+  '外线杀手',
+  '全能战士',
+  '最佳第六人',
+  '球场指挥官',
+  '大场面先生',
+  '3D极品',
+] as const;
+
+const ROAST_TITLES = [
+  '呼吸权警告',
+  '打铁匠',
+  '寒冰射手',
+  '对面第六人',
+  'CBA名宿级',
+  '喜剧人本色',
+] as const;
+
+const HYPE_TITLES = ['话题焦点', '园区顶流', '热议主角'] as const;
+
+const KEYWORD_TITLE_RULES: Array<{
+  pattern: RegExp;
+  minScore?: number;
+  maxScore?: number;
+  titles: readonly string[];
+  tone: PlayerStyleTitle['tone'];
+}> = [
+  {
+    pattern: /神准|三分|神射手|库里|汤普森|干拔|炮台|狙击|投篮/,
+    minScore: 7.8,
+    titles: ['神射手', '园区库里', '外线炮台'],
+    tone: 'elite',
+  },
+  {
+    pattern: /防守|大闸|铁血|盖帽|大帽|抢断|锁死|护框|联防|禁飞区/,
+    minScore: 7.5,
+    titles: ['防守大闸', 'DPOY级', '外线铁闸'],
+    tone: 'elite',
+  },
+  {
+    pattern: /好传|视野|组织|助攻|传球|约基奇|保罗|指挥官|控场|喂饼/,
+    minScore: 7.5,
+    titles: ['球场指挥官', '园区约基奇', '控场大师'],
+    tone: 'elite',
+  },
+  {
+    pattern: /篮板|内线|前场板|卡位|罗德曼|樱木|禁区/,
+    minScore: 7.5,
+    titles: ['篮板怪兽', '禁区霸主', '篮板痴汉'],
+    tone: 'elite',
+  },
+  {
+    pattern: /绝杀|关键|大心脏|末节|救世主|硬解|翻盘/,
+    minScore: 8.0,
+    titles: ['关键先生', '末节之王', '大心脏'],
+    tone: 'elite',
+  },
+  {
+    pattern: /体力|跑不死|铁人|永动机|拼命|冲抢/,
+    minScore: 7.5,
+    titles: ['体力怪', '拼命三郎'],
+    tone: 'elite',
+  },
+  {
+    pattern: /铁匠|打铁|呼吸权|卧底|寒冰|三不沾|犯罪|拉胯|粘球|买水/,
+    maxScore: 5.8,
+    titles: ['打铁匠', '呼吸权警告', '寒冰射手', '对面第六人'],
+    tone: 'roast',
+  },
+];
+
+function deterministicPick<T>(items: readonly T[], seed: string): T {
+  let hash = 5381;
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) + hash + seed.charCodeAt(i)) >>> 0;
+  }
+  return items[hash % items.length];
+}
+
+/**
+ * 严格遵循虎扑逻辑：
+ * - 未达到最低评分样本（<2次评分）或中庸常规发挥（4.9–8.2分且无鲜明热评特征/极高热议度）不颁发称号（返回 null）；
+ * - 突出高分、鲜明球风热评、低分名场面或高热议球手才展示对应 NBA/CBA/虎扑风称号。
+ */
+export function derivePlayerStyleTitle(
+  player: Pick<
+    PlayerSummary,
+    'id' | 'averageScore' | 'ratingCount' | 'commentCount' | 'heatScore' | 'topComment'
+  >,
+  comments?: Pick<CommentRecord, 'content'>[],
+): PlayerStyleTitle | null {
+  if (player.averageScore === null || player.ratingCount < 2) {
+    return null;
+  }
+
+  const score = player.averageScore;
+  const seed = `${player.id}-${Math.floor(score * 2)}`;
+
+  // 1. 优先结合球手热评关键词（如有人夸神准/大闸/组织/绝杀或吐槽打铁/呼吸权）
+  const combinedText = [
+    player.topComment?.content ?? '',
+    ...(comments ? comments.slice(0, 6).map((c) => c.content) : []),
+  ]
+    .join(' ')
+    .trim();
+
+  if (combinedText) {
+    for (const rule of KEYWORD_TITLE_RULES) {
+      if (rule.minScore !== undefined && score < rule.minScore) continue;
+      if (rule.maxScore !== undefined && score > rule.maxScore) continue;
+      if (rule.pattern.test(combinedText)) {
+        return {
+          label: deterministicPick(rule.titles, seed),
+          tone: rule.tone,
+        };
+      }
+    }
+  }
+
+  // 2. 高分封神档（>= 9.0 且 >= 2人评）
+  if (score >= 9.0) {
+    return {
+      label: deterministicPick(ELITE_TITLES, seed),
+      tone: 'elite',
+    };
+  }
+
+  // 3. 亮眼主力档（>= 8.3 且 >= 3人评）
+  if (score >= 8.3 && player.ratingCount >= 3) {
+    return {
+      label: deterministicPick(HIGH_STANDOUT_TITLES, seed),
+      tone: 'elite',
+    };
+  }
+
+  // 4. 低分调侃档（<= 4.8 且 >= 2人评）
+  if (score <= 4.8) {
+    return {
+      label: deterministicPick(ROAST_TITLES, seed),
+      tone: 'roast',
+    };
+  }
+
+  // 5. 高热议焦点档（中游分数但评论极多）
+  if (player.commentCount >= 6 && player.ratingCount >= 3) {
+    return {
+      label: deterministicPick(HYPE_TITLES, seed),
+      tone: 'hype',
+    };
+  }
+
+  // 常规中段分数（例如 6.7 分）不展示称号，与虎扑图3完全一致
+  return null;
+}

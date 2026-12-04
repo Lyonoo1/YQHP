@@ -88,6 +88,43 @@ export const SPECTATOR_AVATAR_PRESETS: SpectatorAvatarPresetOption[] = [
   { id: 'drink', label: '场边冰饮' },
 ];
 
+export type CustomAvatarPresetId =
+  | 'crow_plane'
+  | 'black_mamba'
+  | 'three_splash'
+  | 'slam_dunk'
+  | 'hupu_flame'
+  | 'street_shiba';
+
+export interface CustomAvatarPresetOption {
+  id: CustomAvatarPresetId;
+  label: string;
+  subtitle: string;
+}
+
+export const CUSTOM_AVATAR_PRESETS: CustomAvatarPresetOption[] = [
+  { id: 'crow_plane', label: '乌鸦坐飞机', subtitle: '经典名场面' },
+  { id: 'black_mamba', label: '黑曼巴魂', subtitle: '紫金球场传奇' },
+  { id: 'three_splash', label: '三分水花', subtitle: '空心火焰射手' },
+  { id: 'slam_dunk', label: '灌篮燃魂', subtitle: '红发十号热血' },
+  { id: 'hupu_flame', label: '虎扑圣火', subtitle: '红黑王者徽章' },
+  { id: 'street_shiba', label: '野球柴神', subtitle: '街球潮酷汪' },
+];
+
+export type AnyAvatarPresetId = SpectatorAvatarPresetId | CustomAvatarPresetId;
+
+export function isValidCustomAvatarPreset(preset: string): boolean {
+  const lower = preset.trim().toLowerCase();
+  return CUSTOM_AVATAR_PRESETS.some((p) => p.id === lower);
+}
+
+export function normalizeCustomAvatarPreset(preset?: string): CustomAvatarPresetId | undefined {
+  if (!preset) return undefined;
+  const lower = preset.trim().toLowerCase();
+  const match = CUSTOM_AVATAR_PRESETS.find((p) => p.id === lower);
+  return match?.id;
+}
+
 export function isValidSpectatorAvatarPreset(preset: string): boolean {
   const lower = preset.trim().toLowerCase();
   return SPECTATOR_AVATAR_PRESETS.some((p) => p.id === lower);
@@ -98,6 +135,14 @@ export function normalizeSpectatorAvatarPreset(preset?: string): SpectatorAvatar
   const lower = preset.trim().toLowerCase();
   const match = SPECTATOR_AVATAR_PRESETS.find((p) => p.id === lower);
   return match?.id;
+}
+
+export function isValidAnyAvatarPreset(preset: string): boolean {
+  return isValidSpectatorAvatarPreset(preset) || isValidCustomAvatarPreset(preset);
+}
+
+export function normalizeAnyAvatarPreset(preset?: string): AnyAvatarPresetId | undefined {
+  return normalizeCustomAvatarPreset(preset) ?? normalizeSpectatorAvatarPreset(preset);
 }
 
 export function getDefaultSpectatorAvatarPreset(seed: string): SpectatorAvatarPresetId {
@@ -179,8 +224,8 @@ export function validateProfileUpdateInput(
   }
 
   if (input.avatarPreset !== undefined && input.avatarPreset.trim() !== '') {
-    if (!isValidSpectatorAvatarPreset(input.avatarPreset)) {
-      return { valid: false, error: '请选择有效的游客头像样式' };
+    if (!isValidAnyAvatarPreset(input.avatarPreset)) {
+      return { valid: false, error: '请选择有效的头像样式' };
     }
   }
 
@@ -722,8 +767,8 @@ export function validateAdminCreateUserInput(
   }
 
   if (input.avatarPreset !== undefined && input.avatarPreset.trim() !== '') {
-    if (!isValidSpectatorAvatarPreset(input.avatarPreset)) {
-      return { valid: false, error: '请选择有效的游客头像样式' };
+    if (!isValidAnyAvatarPreset(input.avatarPreset)) {
+      return { valid: false, error: '请选择有效的头像样式' };
     }
   }
 
@@ -870,7 +915,7 @@ export function computePlayerSummary(
   const starDistribution: StarBreakdown[] = [5, 4, 3, 2, 1].map((stars) => ({
     stars,
     count: countsByStar[stars],
-    percent: ratingCount > 0 ? Math.round((countsByStar[stars] / ratingCount) * 100) : 0,
+    percent: ratingCount > 0 ? Math.round((countsByStar[stars] / ratingCount) * 1000) / 10 : 0,
   }));
 
   let totalLikes = 0;
@@ -992,6 +1037,32 @@ export function sortPlayerComments(
     return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
   return list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/**
+ * 亮回复筛选规则：
+ * - 若有评论获得点亮（likes > 0），取点亮数最高的最多 maxLikedCount 条（默认 3 条），同赞按时间最新优先；
+ * - 若所有评论均无人点赞，则默认取最新的最多 defaultUnlikedCount 条（默认 2 条）作为亮回复。
+ */
+export function selectBrightComments(
+  comments: CommentRecord[] | null | undefined,
+  maxLikedCount = 3,
+  defaultUnlikedCount = 2,
+): CommentRecord[] {
+  const list = Array.isArray(comments) ? [...comments] : [];
+  if (list.length === 0) return [];
+  const liked = list.filter((c) => c.likedBy.length > 0);
+  if (liked.length > 0) {
+    return sortPlayerComments(liked, 'bright').slice(0, Math.max(1, maxLikedCount));
+  }
+  return sortPlayerComments(list, 'latest').slice(0, Math.max(1, defaultUnlikedCount));
+}
+
+/**
+ * 计算折叠状态下剩余未展示的嵌套回复条数（例如总计 2 条、已展示 1 条，返回 1）。
+ */
+export function getRemainingReplyCount(totalReplies: number, visibleCount = 1): number {
+  return Math.max(0, totalReplies - Math.max(0, visibleCount));
 }
 
 export function createEmptyRoomSlots(
@@ -1304,8 +1375,107 @@ export function updateRoomModeAndBench(
 
   return {
     ok: true,
-    room: nextRoom,
+    room: sanitizeRoomCaptains(nextRoom),
   };
+}
+
+export type RoomCaptainSide = 'red' | 'blue';
+
+export function getRoomCaptainId(
+  room: Pick<MatchRoom, 'mode' | 'redCaptainId' | 'blueCaptainId' | 'roomKind'>,
+  side: RoomCaptainSide,
+): string | null {
+  if (isDiningRoom(room) || room.mode !== 'full_5v5') return null;
+  const raw = side === 'red' ? room.redCaptainId : room.blueCaptainId;
+  return typeof raw === 'string' && raw.trim() ? raw : null;
+}
+
+export function isMemberOnRoomSide(
+  room: MatchRoom,
+  side: RoomCaptainSide,
+  userId: string,
+): boolean {
+  if (!userId || isDiningRoom(room)) return false;
+  const starters = side === 'red' ? room.redTeam : room.blueTeam;
+  if (starters.some((slot) => slot?.userId === userId)) {
+    return true;
+  }
+  return room.bench.some((member) => member.userId === userId && member.benchTeam === side);
+}
+
+export function sanitizeRoomCaptains(room: MatchRoom): MatchRoom {
+  const is5v5 = !isDiningRoom(room) && room.mode === 'full_5v5';
+  const nextRed =
+    is5v5 && typeof room.redCaptainId === 'string' && isMemberOnRoomSide(room, 'red', room.redCaptainId)
+      ? room.redCaptainId
+      : undefined;
+  const nextBlue =
+    is5v5 && typeof room.blueCaptainId === 'string' && isMemberOnRoomSide(room, 'blue', room.blueCaptainId)
+      ? room.blueCaptainId
+      : undefined;
+
+  if (room.redCaptainId === nextRed && room.blueCaptainId === nextBlue) {
+    return room;
+  }
+
+  const nextRoom: MatchRoom = { ...room };
+  if (nextRed) {
+    nextRoom.redCaptainId = nextRed;
+  } else {
+    delete nextRoom.redCaptainId;
+  }
+  if (nextBlue) {
+    nextRoom.blueCaptainId = nextBlue;
+  } else {
+    delete nextRoom.blueCaptainId;
+  }
+  return nextRoom;
+}
+
+export function setRoomCaptainInRoom(
+  room: MatchRoom,
+  side: RoomCaptainSide,
+  targetUserId: string | null,
+): { ok: true; room: MatchRoom; assignedUserId: string | null } | { ok: false; error: string } {
+  if (isDiningRoom(room) || room.mode !== 'full_5v5') {
+    return { ok: false, error: '仅 5v5 全场球局支持设置队长' };
+  }
+  if (room.status === 'ended') {
+    return { ok: false, error: '已结束的球局无法修改队长' };
+  }
+
+  const cleanUserId = typeof targetUserId === 'string' ? targetUserId.trim() : '';
+  const nextRoom: MatchRoom = { ...room };
+
+  if (!cleanUserId) {
+    if (side === 'red') {
+      delete nextRoom.redCaptainId;
+    } else {
+      delete nextRoom.blueCaptainId;
+    }
+    return { ok: true, room: sanitizeRoomCaptains(nextRoom), assignedUserId: null };
+  }
+
+  if (!isMemberOnRoomSide(room, side, cleanUserId)) {
+    const sideLabel = side === 'red' ? '红队' : '蓝队';
+    return { ok: false, error: `只能将当前在${sideLabel}的球手设为${sideLabel}队长` };
+  }
+
+  if (side === 'red') {
+    nextRoom.redCaptainId = cleanUserId;
+  } else {
+    nextRoom.blueCaptainId = cleanUserId;
+  }
+  return { ok: true, room: sanitizeRoomCaptains(nextRoom), assignedUserId: cleanUserId };
+}
+
+export function canManageRoomCaptain(
+  actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
+  room: Pick<MatchRoom, 'creatorId' | 'status' | 'mode' | 'roomKind'>,
+): boolean {
+  if (!actor || isDiningRoom(room)) return false;
+  if (room.mode !== 'full_5v5' || room.status === 'ended') return false;
+  return canManageRoom(actor, room);
 }
 
 export function removeMemberFromRoom(room: MatchRoom, userId: string): MatchRoom {
@@ -1319,13 +1489,13 @@ export function removeMemberFromRoom(room: MatchRoom, userId: string): MatchRoom
   const nextExtraTeams = Array.isArray(room.extraTeams)
     ? room.extraTeams.map((team) => team.map((slot) => (slot?.userId === userId ? null : slot)))
     : undefined;
-  return {
+  return sanitizeRoomCaptains({
     ...room,
     redTeam: room.redTeam.map((slot) => (slot?.userId === userId ? null : slot)),
     blueTeam: room.blueTeam.map((slot) => (slot?.userId === userId ? null : slot)),
     ...(nextExtraTeams ? { extraTeams: nextExtraTeams } : {}),
     bench: room.bench.filter((m) => m.userId !== userId),
-  };
+  });
 }
 
 export interface LeaveRoomTransferResult {
@@ -1432,8 +1602,16 @@ export function joinRoomSlot(
   if (room.status === 'playing' || room.status === 'ended') {
     return { ok: false, error: '房间已开打，暂不支持加入或换位' };
   }
+  const prevRedCaptainId = room.redCaptainId;
+  const prevBlueCaptainId = room.blueCaptainId;
   const cleaned = removeMemberFromRoom(room, member.userId);
   const nextInvites = (cleaned.invites ?? []).filter((inv) => inv.inviteeId !== member.userId);
+  const withPreservedCaptains = (candidate: MatchRoom): MatchRoom =>
+    sanitizeRoomCaptains({
+      ...candidate,
+      ...(prevRedCaptainId ? { redCaptainId: prevRedCaptainId } : {}),
+      ...(prevBlueCaptainId ? { blueCaptainId: prevBlueCaptainId } : {}),
+    });
 
   if (isBenchTeamSlot(targetTeam)) {
     if (cleaned.benchLimit <= 0) {
@@ -1478,11 +1656,11 @@ export function joinRoomSlot(
 
     return {
       ok: true,
-      room: {
+      room: withPreservedCaptains({
         ...cleaned,
         bench: [...cleaned.bench, benchMember],
         invites: nextInvites,
-      },
+      }),
     };
   }
 
@@ -1517,10 +1695,16 @@ export function joinRoomSlot(
   teamSlots[chosenIndex] = starterMember;
 
   if (teamIdx === 0) {
-    return { ok: true, room: { ...cleaned, redTeam: teamSlots, invites: nextInvites } };
+    return {
+      ok: true,
+      room: withPreservedCaptains({ ...cleaned, redTeam: teamSlots, invites: nextInvites }),
+    };
   }
   if (teamIdx === 1) {
-    return { ok: true, room: { ...cleaned, blueTeam: teamSlots, invites: nextInvites } };
+    return {
+      ok: true,
+      room: withPreservedCaptains({ ...cleaned, blueTeam: teamSlots, invites: nextInvites }),
+    };
   }
   const extraCount = Math.max(0, teamCount - ROOM_TEAM_COUNT_DEFAULT);
   const nextExtraTeams = Array.from({ length: extraCount }, (_, idx) => {
@@ -1534,7 +1718,7 @@ export function joinRoomSlot(
   });
   return {
     ok: true,
-    room: { ...cleaned, extraTeams: nextExtraTeams, invites: nextInvites },
+    room: withPreservedCaptains({ ...cleaned, extraTeams: nextExtraTeams, invites: nextInvites }),
   };
 }
 

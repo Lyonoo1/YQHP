@@ -14,6 +14,7 @@ import type {
   BootstrapResponse,
   DiningCostMode,
   DiningInviteResolveResponse,
+  NotificationsReadPatchResponse,
   PlayerPatchResponse,
   PublicPlayer,
   PublicUserActivityResponse,
@@ -322,9 +323,21 @@ export const api = {
 
   markNotificationsRead(options: {
     notificationId?: string;
+    notificationIds?: string[];
     all?: boolean;
   }): Promise<BootstrapResponse> {
     return request('/api/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
+  },
+
+  markNotificationsReadCompact(options: {
+    notificationId?: string;
+    notificationIds?: string[];
+    all?: boolean;
+  }): Promise<NotificationsReadPatchResponse> {
+    return request<NotificationsReadPatchResponse>('/api/notifications/read?compact=1', {
       method: 'POST',
       body: JSON.stringify(options),
     });
@@ -366,6 +379,17 @@ export const api = {
         method: 'DELETE',
       },
     );
+  },
+
+  setRoomCaptain(
+    roomId: string,
+    side: 'red' | 'blue',
+    userId: string | null,
+  ): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/captain`, {
+      method: 'PATCH',
+      body: JSON.stringify({ side, userId }),
+    });
   },
 
   updateRoom(

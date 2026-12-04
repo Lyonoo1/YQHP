@@ -148,3 +148,86 @@ test('markNotificationsRead enforces strict recipient ownership and deleteCommen
     cleanup();
   }
 });
+
+test('markNotificationsRead supports batch notificationIds with strict ownership and accurate unread decrement', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const u1 = store.register({ nickname: '被评王', account: 'BT01', password: 'password123' });
+    const u2 = store.register({ nickname: '球友甲', account: 'BT02', password: 'password123' });
+    const u3 = store.register({ nickname: '球友乙', account: 'BT03', password: 'password123' });
+    assert.equal(u1.ok && u2.ok && u3.ok, true);
+    if (!u1.ok || !u2.ok || !u3.ok) return;
+
+    store.ratePlayer(u2.user, u1.user.id, 5, '太稳了');
+    store.ratePlayer(u3.user, u1.user.id, 4, '防守在线');
+    // u1 also gets a notification on u2 so u2 has an unread notification of their own
+    store.ratePlayer(u1.user, u2.user.id, 5);
+
+    let u1Boot = store.getBootstrap(u1.user);
+    const u2Boot = store.getBootstrap(u2.user);
+    assert.equal(u1Boot.unreadNotificationCount, 4);
+    assert.equal(u2Boot.unreadNotificationCount, 1);
+
+    const u1Ids = (u1Boot.notifications ?? []).map((n) => n.id);
+    const u2ForeignId = u2Boot.notifications![0].id;
+
+    // Batch mark 2 of u1's notifications + attempt to include u2's notification ID
+    const batchRes = store.markNotificationsRead(u1.user, {
+      notificationIds: [u1Ids[0], u1Ids[1], u2ForeignId, 'non_existent_id'],
+    });
+    assert.equal(batchRes.ok, true);
+    if (!batchRes.ok) return;
+
+    assert.equal(batchRes.markedCount, 2);
+    assert.deepEqual(new Set(batchRes.markedIds), new Set([u1Ids[0], u1Ids[1]]));
+    assert.equal(batchRes.unreadNotificationCount, 2);
+
+    // u2's foreign notification MUST remain unread
+    const u2After = store.getBootstrap(u2.user);
+    assert.equal(u2After.unreadNotificationCount, 1);
+
+    // u1's bootstrap reflects 4 -> 2 accurately
+    u1Boot = store.getBootstrap(u1.user);
+    assert.equal(u1Boot.unreadNotificationCount, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Players can select crow_plane avatar preset in profile edit and switch back to classic jersey avatar', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const reg = store.register({ nickname: '乌鸦球手', account: 'CP01', password: 'password123' });
+    assert.equal(reg.ok, true);
+    if (!reg.ok) return;
+    assert.equal(reg.user.avatarPreset, undefined);
+
+    const setCrow = store.updateProfile(reg.user, { avatarPreset: 'crow_plane' });
+    assert.equal(setCrow.ok, true);
+    if (!setCrow.ok) return;
+    assert.equal(setCrow.user.avatarPreset, 'crow_plane');
+
+    const bootWithCrow = store.getBootstrap(setCrow.user);
+    const playerInList = bootWithCrow.players.find((p) => p.id === reg.user.id);
+    assert.equal(playerInList?.avatarPreset, 'crow_plane');
+
+    const setMamba = store.updateProfile(setCrow.user, { avatarPreset: 'black_mamba' });
+    assert.equal(setMamba.ok, true);
+    if (!setMamba.ok) return;
+    assert.equal(setMamba.user.avatarPreset, 'black_mamba');
+
+    const setShiba = store.updateProfile(setMamba.user, { avatarPreset: 'street_shiba' });
+    assert.equal(setShiba.ok, true);
+    if (!setShiba.ok) return;
+    assert.equal(setShiba.user.avatarPreset, 'street_shiba');
+
+    const clearCrow = store.updateProfile(setShiba.user, { avatarPreset: '' });
+    assert.equal(clearCrow.ok, true);
+    if (!clearCrow.ok) return;
+    assert.equal(clearCrow.user.avatarPreset, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+

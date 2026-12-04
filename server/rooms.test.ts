@@ -1474,3 +1474,100 @@ test('multi-team half-court 3v3/4v4 end-to-end: create, join, invite, resize, ki
     cleanup();
   }
 });
+
+test('ParkHupuStore.setRoomCaptain manages 5v5 red/blue captains, enforces permissions, auto-cleans on roster/mode changes, and archives to history', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const hostReg = store.register({ nickname: '队长房主', account: 'CAPH01', password: 'password123' });
+    const red2Reg = store.register({ nickname: '红队二号', account: 'CAPR02', password: 'password123' });
+    const blue1Reg = store.register({ nickname: '蓝队一号', account: 'CAPB01', password: 'password123' });
+    const blue2Reg = store.register({ nickname: '蓝队二号', account: 'CAPB02', password: 'password123' });
+    assert.equal(hostReg.ok && red2Reg.ok && blue1Reg.ok && blue2Reg.ok, true);
+    if (!hostReg.ok || !red2Reg.ok || !blue1Reg.ok || !blue2Reg.ok) return;
+
+    const futureIso = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+
+    // Non-5v5 room rejects captain setting
+    const room3v3 = store.createRoom(hostReg.user, {
+      title: '半场测试局',
+      courtNote: '东场',
+      mode: 'half_3v3',
+      scheduledAt: futureIso,
+    });
+    assert.equal(room3v3.ok, true);
+    if (!room3v3.ok) return;
+    const reject3v3 = store.setRoomCaptain(hostReg.user, room3v3.room.id, 'red', hostReg.user.id);
+    assert.equal(reject3v3.ok, false);
+
+    // 5v5 room supports red & blue captains
+    const room5v5 = store.createRoom(hostReg.user, {
+      title: '全场5v5队长测试',
+      courtNote: '西区全场',
+      mode: 'full_5v5',
+      benchLimit: 4,
+      scheduledAt: futureIso,
+    });
+    assert.equal(room5v5.ok, true);
+    if (!room5v5.ok) return;
+    const roomId = room5v5.room.id;
+
+    assert.equal(store.joinRoom(red2Reg.user, roomId, 'red', 1).ok, true);
+    assert.equal(store.joinRoom(blue1Reg.user, roomId, 'blue', 0).ok, true);
+    assert.equal(store.joinRoom(blue2Reg.user, roomId, 'bench_blue').ok, true);
+
+    // Non-host player is forbidden (403)
+    const forbidden = store.setRoomCaptain(red2Reg.user, roomId, 'red', red2Reg.user.id);
+    assert.equal(forbidden.ok, false);
+    if (!forbidden.ok) assert.equal(forbidden.status, 403);
+
+    // Cross-team assignment rejected
+    const wrongSide = store.setRoomCaptain(hostReg.user, roomId, 'red', blue1Reg.user.id);
+    assert.equal(wrongSide.ok, false);
+
+    // Set red starter & blue bench as captains
+    const setRed = store.setRoomCaptain(hostReg.user, roomId, 'red', red2Reg.user.id);
+    assert.equal(setRed.ok, true);
+    if (setRed.ok) assert.equal(setRed.room.redCaptainId, red2Reg.user.id);
+
+    const setBlue = store.setRoomCaptain(hostReg.user, roomId, 'blue', blue2Reg.user.id);
+    assert.equal(setBlue.ok, true);
+    if (setBlue.ok) assert.equal(setBlue.room.blueCaptainId, blue2Reg.user.id);
+
+    // Moving red captain to red bench preserves red captain
+    const moveSameSide = store.joinRoom(red2Reg.user, roomId, 'bench_red');
+    assert.equal(moveSameSide.ok, true);
+    if (moveSameSide.ok) assert.equal(moveSameSide.room.redCaptainId, red2Reg.user.id);
+
+    // Moving red captain to blue side clears red captain automatically
+    const moveOtherSide = store.joinRoom(red2Reg.user, roomId, 'blue', 1);
+    assert.equal(moveOtherSide.ok, true);
+    if (moveOtherSide.ok) {
+      assert.equal(moveOtherSide.room.redCaptainId, undefined);
+      assert.equal(moveOtherSide.room.blueCaptainId, blue2Reg.user.id);
+    }
+
+    // Re-assign red captain to host, then kick blue captain -> clears blue captain
+    assert.equal(store.setRoomCaptain(hostReg.user, roomId, 'red', hostReg.user.id).ok, true);
+    const kickedBlueCap = store.kickRoomMember(hostReg.user, roomId, blue2Reg.user.id);
+    assert.equal(kickedBlueCap.ok, true);
+    if (kickedBlueCap.ok) {
+      assert.equal(kickedBlueCap.room?.blueCaptainId, undefined);
+      assert.equal(kickedBlueCap.room?.redCaptainId, hostReg.user.id);
+    }
+
+    // Set blue captain to blue1, start match, still allow updating captain during playing, then archive
+    assert.equal(store.updateRoomStatus(hostReg.user, roomId, 'playing').ok, true);
+    const setDuringPlay = store.setRoomCaptain(hostReg.user, roomId, 'blue', blue1Reg.user.id);
+    assert.equal(setDuringPlay.ok, true);
+    if (setDuringPlay.ok) assert.equal(setDuringPlay.room.blueCaptainId, blue1Reg.user.id);
+
+    const ended = store.updateRoomStatus(hostReg.user, roomId, 'ended', { scoreRed: 68, scoreBlue: 62 });
+    assert.equal(ended.ok, true);
+    const historyEntry = store.getBootstrap(hostReg.user).roomHistory?.find((r) => r.id === roomId);
+    assert.equal(historyEntry?.redCaptainId, hostReg.user.id);
+    assert.equal(historyEntry?.blueCaptainId, blue1Reg.user.id);
+  } finally {
+    cleanup();
+  }
+});
+

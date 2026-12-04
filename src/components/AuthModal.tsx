@@ -179,7 +179,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         )}
 
         {mode === 'login' ? (
-          <form onSubmit={handleLogin} className="space-y-3.5 overflow-y-auto pr-0.5">
+          <form onSubmit={handleLogin} className="space-y-3.5 overflow-y-auto app-scroll pr-0.5">
             <div>
               <label
                 htmlFor="auth-login-account"
@@ -245,7 +245,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </form>
         ) : (
-          <form onSubmit={handleRegister} className="space-y-3.5 overflow-y-auto pr-0.5">
+          <form onSubmit={handleRegister} className="space-y-3.5 overflow-y-auto app-scroll pr-0.5">
             <div>
               <span className="block text-xs font-medium text-[#4B5563] mb-1.5">
                 注册身份

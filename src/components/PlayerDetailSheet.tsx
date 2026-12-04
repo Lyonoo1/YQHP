@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   EyeOff,
   Lightbulb,
-  Star,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
+import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
+import { sampleHotCommentTags } from '../shared/hotCommentTags';
 import {
   canDeleteComment,
+  getRemainingReplyCount,
+  selectBrightComments,
   sortPlayerComments,
   starsToHupuScore,
   type CommentSortMode,
@@ -25,13 +30,24 @@ import type {
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 import { PlayerAvatar } from './PlayerAvatar';
-import { HupuInlineStarRater, StarDisplay } from './StarRating';
+import { PlayerPosterModal } from './PlayerPosterModal';
+import { HupuInlineStarRater, PlumpStarSvg, StarDisplay } from './StarRating';
+
+export interface CommentFocusTarget {
+  commentId?: string;
+  replyId?: string;
+  seq: number;
+}
 
 interface PlayerDetailSheetProps {
   player: PlayerSummary;
   players: PlayerSummary[];
   comments: CommentRecord[];
   currentUser: PublicPlayer | null;
+  currentDate: string;
+  focusTarget?: CommentFocusTarget | null;
+  onFocusTargetHandled?: () => void;
+  onShareComment?: (player: PlayerSummary, comment: CommentRecord) => void;
   onClose: () => void;
   onRequireAuth: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
@@ -40,20 +56,37 @@ interface PlayerDetailSheetProps {
   onViewActivity: (playerId: string) => void;
 }
 
-const QUICK_COMMENT_TAGS = [
-  '神准',
-  '铁匠',
-  '防守大闸',
-  '好传',
-  '关键先生',
-  '粘球',
-  '体力怪',
-  '早退买水',
-] as const;
+/**
+ * 顶部「海报」按钮专属画幅裁切图标（对齐参考图3的带四角裁切线的画框风景图标）
+ */
+const PosterFrameIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    {/* Extended crop-frame lines */}
+    <path d="M5 2.5V19.5M2.5 5H19.5M19 4.5V21.5M4.5 19H21.5" />
+    {/* Sun dot */}
+    <circle cx="9.2" cy="9.2" r="1.4" fill="currentColor" stroke="none" />
+    {/* Twin peaks inside poster frame */}
+    <path d="M6.5 17.2L10.3 13.1L12.6 15.2L15.4 11.4L17.6 17.2H6.5Z" fill="currentColor" stroke="none" />
+  </svg>
+);
 
 function formatHupuTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
+  const date = new Date(ts);
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   const hh = String(date.getHours()).padStart(2, '0');
@@ -66,6 +99,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   players,
   comments,
   currentUser,
+  currentDate,
+  focusTarget,
+  onFocusTargetHandled,
+  onShareComment,
   onClose,
   onRequireAuth,
   onDataUpdate,
@@ -73,10 +110,68 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onToast,
   onViewActivity,
 }) => {
-  const [sortBy, setSortBy] = useState<CommentSortMode>('bright');
+  const [sortBy, setSortBy] = useState<CommentSortMode>('latest');
   const [submittingRate, setSubmittingRate] = useState(false);
   const [isEntered, setIsEntered] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const detailScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastHandledFocusSeqRef = useRef<number>(0);
+
+  // VisualViewport keyboard synchronization so iOS/Android browser keyboards never cover the sticky composer
+  const baselineHeightRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerHeight : 0,
+  );
+  const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
+    if (typeof window === 'undefined') {
+      return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
+    }
+    const vv = window.visualViewport;
+    return computeModalViewportLayout({
+      layoutHeight: window.innerHeight,
+      visualHeight: vv?.height ?? window.innerHeight,
+      visualOffsetTop: vv?.offsetTop ?? 0,
+      baselineHeight: window.innerHeight,
+    });
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    let rafId = 0;
+    const sync = () => {
+      rafId = 0;
+      const curH = window.innerHeight;
+      if (curH > baselineHeightRef.current) baselineHeightRef.current = curH;
+      const next = computeModalViewportLayout({
+        layoutHeight: curH,
+        visualHeight: vv?.height ?? curH,
+        visualOffsetTop: vv?.offsetTop ?? 0,
+        baselineHeight: baselineHeightRef.current,
+      });
+      setViewportLayout((prev) =>
+        prev.isKeyboardOpen === next.isKeyboardOpen &&
+        prev.shouldLockViewport === next.shouldLockViewport &&
+        prev.top === next.top &&
+        prev.height === next.height
+          ? prev
+          : next,
+      );
+    };
+    const schedule = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(sync);
+    };
+    sync();
+    vv?.addEventListener('resize', schedule);
+    vv?.addEventListener('scroll', schedule);
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      vv?.removeEventListener('resize', schedule);
+      vv?.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, []);
 
   useEffect(() => {
     let raf2 = 0;
@@ -114,6 +209,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [deletingComment, setDeletingComment] = useState(false);
   const [optimisticMyStars, setOptimisticMyStars] = useState<number | null>(null);
   const [optimisticLikes, setOptimisticLikes] = useState<Record<string, boolean>>({});
+  const [quickTags, setQuickTags] = useState<string[]>(() =>
+    sampleHotCommentTags({ count: 8, stars: player.myStars }),
+  );
+  const [shuffleSpin, setShuffleSpin] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const canModerateComments = canDeleteComment(currentUser);
@@ -127,6 +226,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setDeleteTarget(null);
     setOptimisticMyStars(null);
     setOptimisticLikes({});
+    setHighlightedId(null);
+    setQuickTags(sampleHotCommentTags({ count: 8, stars: player.myStars }));
   }, [player.id]);
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
@@ -135,6 +236,62 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     () => new Map(players.map((p) => [p.id, p])),
     [players],
   );
+
+  // Deep-link scroll & spotlight highlight when arriving from a notification ("查看详情")
+  useEffect(() => {
+    if (!focusTarget || focusTarget.seq <= 0) return;
+    if (lastHandledFocusSeqRef.current === focusTarget.seq) return;
+    lastHandledFocusSeqRef.current = focusTarget.seq;
+
+    const { commentId, replyId } = focusTarget;
+    if (!commentId && !replyId) {
+      onFocusTargetHandled?.();
+      return;
+    }
+
+    let resolvedComment = commentId ? comments.find((c) => c.id === commentId) : undefined;
+    if (!resolvedComment && replyId) {
+      resolvedComment = comments.find((c) => c.replies.some((r) => r.id === replyId));
+    }
+
+    if (!resolvedComment) {
+      onToast('原评论可能已被删除');
+      onFocusTargetHandled?.();
+      return;
+    }
+
+    const targetReplyExists = replyId
+      ? resolvedComment.replies.some((r) => r.id === replyId)
+      : false;
+    if (targetReplyExists) {
+      setExpandedThreads((prev) => ({ ...prev, [resolvedComment.id]: true }));
+    }
+
+    const targetNodeId = targetReplyExists && replyId ? replyId : resolvedComment.id;
+    const selector =
+      targetReplyExists && replyId
+        ? `[data-reply-id="${CSS.escape(replyId)}"]`
+        : `[data-comment-id="${CSS.escape(resolvedComment.id)}"]`;
+
+    let clearHighlightTimer: number | null = null;
+    const scrollTimer = window.setTimeout(() => {
+      const container = detailScrollRef.current;
+      const targetEl = container?.querySelector<HTMLElement>(selector);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedId(targetNodeId);
+        clearHighlightTimer = window.setTimeout(() => {
+          setHighlightedId((curr) => (curr === targetNodeId ? null : curr));
+        }, 2350);
+      }
+      onFocusTargetHandled?.();
+    }, 260);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      if (clearHighlightTimer !== null) window.clearTimeout(clearHighlightTimer);
+    };
+  }, [focusTarget, comments, onFocusTargetHandled, onToast]);
 
   const applyLikeOverride = (
     likedBy: string[],
@@ -170,7 +327,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     });
   }, [comments, optimisticLikes, currentUser?.id]);
 
-  const sortedComments = useMemo(
+  const brightComments = useMemo(
+    () => selectBrightComments(effectiveComments, 3, 2),
+    [effectiveComments],
+  );
+
+  const sortedAllComments = useMemo(
     () => sortPlayerComments(effectiveComments, sortBy),
     [effectiveComments, sortBy],
   );
@@ -192,7 +354,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setOptimisticMyStars(stars);
     setSubmittingRate(true);
     try {
-      // Ratings are strictly non-anonymous
       const nextData = onPlayerPatch
         ? await api.ratePlayerCompact(player.id, stars, undefined, false)
         : await api.ratePlayer(player.id, stars, undefined, false);
@@ -209,6 +370,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       setOptimisticMyStars(null);
       setSubmittingRate(false);
     }
+  };
+
+  const handleShuffleQuickTags = () => {
+    setQuickTags((prev) =>
+      sampleHotCommentTags({ count: 8, stars: displayMyStars, exclude: prev }),
+    );
+    setShuffleSpin(true);
+    window.setTimeout(() => setShuffleSpin(false), 320);
   };
 
   const handleLikeComment = async (commentId: string) => {
@@ -302,7 +471,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       replyToUserId: toUserId,
       replyToNickname: toNickname,
     });
-    // Must focus synchronously within the click gesture call stack so iOS Safari / WeChat opens the soft keyboard.
     const input = inputRef.current;
     if (input) {
       input.focus();
@@ -449,10 +617,253 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   };
 
   const sortOptions: { key: CommentSortMode; label: string }[] = [
+    { key: 'latest', label: '最新' },
     { key: 'bright', label: '最亮' },
-    { key: 'latest', label: '最晚' },
     { key: 'earliest', label: '最早' },
   ];
+
+  const renderCommentCard = (c: CommentRecord, section: 'bright' | 'all') => {
+    const isLiked = Boolean(currentUser && c.likedBy.includes(currentUser.id));
+    const isExpanded = Boolean(expandedThreads[c.id]);
+    const visibleReplies = isExpanded ? c.replies : c.replies.slice(0, 1);
+    const remainingReplyCount = getRemainingReplyCount(c.replies.length, 1);
+    const isCommentHighlighted = section === 'all' && highlightedId === c.id;
+
+    return (
+      <article
+        key={`${section}-${c.id}`}
+        data-comment-id={section === 'all' ? c.id : undefined}
+        className={`py-2.5 first:pt-1.5 -mx-1.5 px-1.5 rounded-lg transition-colors ${
+          isCommentHighlighted ? 'comment-focus-highlight' : ''
+        }`}
+      >
+        <div className="flex items-start gap-2">
+          {renderCommentAvatar(c, 'sm')}
+
+          <div className="flex-1 min-w-0">
+            {/* Author Nickname */}
+            <div className="flex items-center gap-1.5 min-w-0 leading-none">
+              <span className="text-[12.5px] font-normal text-[#8E95A2] truncate leading-tight">
+                {c.authorNickname}
+              </span>
+            </div>
+
+            {/* Author Star Rating Row (Compact Hupu style, hidden for anonymous) */}
+            {!c.anonymous && c.authorStars !== null && (
+              <div className="mt-[2px] flex items-center">
+                <StarDisplay
+                  score={starsToHupuScore(c.authorStars)}
+                  size="xs"
+                  tone="red"
+                  blurUnlit
+                />
+              </div>
+            )}
+
+            {/* Comment Content */}
+            <p className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words">
+              {c.content}
+            </p>
+
+            {/* Compact Hupu Meta & Action Row */}
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11.5px]">
+                <span className="text-[#9CA3AF] tabular-nums">
+                  {formatHupuTime(c.createdAt)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    startReply(
+                      c.id,
+                      c.anonymous ? undefined : c.authorId,
+                      c.authorNickname,
+                    )
+                  }
+                  aria-label={`回复 ${c.authorNickname}`}
+                  className="py-0.5 px-1 -mx-0.5 text-[11.5px] font-medium text-[#5B6270] hover:text-[#141518] active:opacity-70"
+                >
+                  回复
+                </button>
+                {canModerateComments && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        kind: 'comment',
+                        id: c.id,
+                        authorNickname: c.authorNickname,
+                        content: c.content,
+                        replyCount: c.replies.length,
+                      })
+                    }
+                    aria-label={`删除 ${c.authorNickname} 的评论`}
+                    className="py-0.5 px-1 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                    <span>删除</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleLikeComment(c.id)}
+                  aria-label={`点亮 ${c.authorNickname} 的评论`}
+                  aria-pressed={isLiked}
+                  className={`h-6 px-1 -mr-0.5 inline-flex items-center gap-1 text-[11.5px] tabular-nums transition-colors ${
+                    isLiked
+                      ? 'text-[#C60100] font-semibold'
+                      : 'text-[#8E95A2] hover:text-[#141518]'
+                  }`}
+                >
+                  <Lightbulb
+                    className={`w-[14px] h-[14px] ${
+                      isLiked ? 'fill-[#C60100]/15 text-[#C60100]' : ''
+                    }`}
+                  />
+                  <span>{c.likedBy.length}</span>
+                </button>
+
+                {onShareComment && (
+                  <button
+                    type="button"
+                    onClick={() => onShareComment(player, c)}
+                    aria-label={`分享 ${c.authorNickname} 的亮回复海报`}
+                    className="h-6 px-1 inline-flex items-center justify-center text-[#8E95A2] hover:text-[#141518] active:scale-95 transition-all"
+                  >
+                    <ExternalLink className="w-[13.5px] h-[13.5px]" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Compact Indented Nested Replies */}
+            {c.replies.length > 0 && (
+              <div className="mt-1.5 space-y-1">
+                {visibleReplies.map((rep) => {
+                  const repLiked = Boolean(
+                    currentUser && rep.likedBy.includes(currentUser.id),
+                  );
+                  const isReplyHighlighted = section === 'all' && highlightedId === rep.id;
+                  return (
+                    <div
+                      key={`${section}-${rep.id}`}
+                      data-reply-id={section === 'all' ? rep.id : undefined}
+                      className={`flex items-start gap-2 rounded-lg px-1 py-0.5 -mx-1 transition-colors ${
+                        isReplyHighlighted ? 'comment-focus-highlight' : ''
+                      }`}
+                    >
+                      {renderCommentAvatar(rep, 'xs')}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1 text-[12px] leading-tight min-w-0">
+                          <span className="font-normal text-[#8E95A2] truncate">
+                            {rep.authorNickname}
+                          </span>
+                          {rep.replyToNickname && (
+                            <span className="text-[#A0A6B1] truncate">
+                              回复 {rep.replyToNickname}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="mt-0.5 text-[14px] leading-[1.42] text-[#181A1F] break-words">
+                          {rep.content}
+                        </p>
+
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <span className="text-[#9CA3AF] tabular-nums">
+                              {formatHupuTime(rep.createdAt)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                startReply(
+                                  c.id,
+                                  rep.anonymous ? undefined : rep.authorId,
+                                  rep.authorNickname,
+                                )
+                              }
+                              aria-label={`回复 ${rep.authorNickname}`}
+                              className="py-0.5 px-1 -mx-0.5 text-[11px] font-medium text-[#5B6270] hover:text-[#141518]"
+                            >
+                              回复
+                            </button>
+                            {canModerateComments && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'reply',
+                                    id: rep.id,
+                                    authorNickname: rep.authorNickname,
+                                    content: rep.content,
+                                  })
+                                }
+                                aria-label={`删除 ${rep.authorNickname} 的回复`}
+                                className="py-0.5 px-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                <span>删除</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleLikeReply(rep.id)}
+                            aria-label={`点亮 ${rep.authorNickname} 的回复`}
+                            aria-pressed={repLiked}
+                            className={`h-5 px-1 inline-flex items-center gap-1 text-[11px] tabular-nums transition-colors ${
+                              repLiked
+                                ? 'text-[#C60100] font-semibold'
+                                : 'text-[#8E95A2] hover:text-[#141518]'
+                            }`}
+                          >
+                            <Lightbulb
+                              className={`w-[13px] h-[13px] ${
+                                repLiked ? 'fill-[#C60100]/15 text-[#C60100]' : ''
+                              }`}
+                            />
+                            <span>{rep.likedBy.length}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {remainingReplyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleThreadExpanded(c.id)}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#5B6270] hover:text-[#141518] leading-none pt-0.5"
+                  >
+                    <span
+                      className="w-4 h-[1px] bg-[#D9DCE3]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {isExpanded
+                        ? '收起回复'
+                        : `查看其余 ${remainingReplyCount} 条回复`}
+                    </span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-[#9CA3AF] transition-transform ${
+                        isExpanded ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
 
   return (
     <div
@@ -464,6 +875,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         opacity: isEntered ? 1 : 0,
         transition: 'opacity 180ms ease-out',
         willChange: 'opacity',
+        ...(viewportLayout.shouldLockViewport
+          ? {
+              top: `${viewportLayout.top}px`,
+              height: `${viewportLayout.height}px`,
+              bottom: 'auto',
+            }
+          : {}),
       }}
     >
       <div
@@ -475,9 +893,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           willChange: 'transform',
         }}
       >
-        {/* Fixed Detail Header anchored at top:0 of sheet container */}
-        <header className="absolute top-0 inset-x-0 z-[58] bg-white border-b border-[#F0F2F5] pt-safe">
-          <div className="h-12 px-2 flex items-center justify-between">
+        {/* Fixed Detail Header anchored at top:0 */}
+        <header className="absolute top-0 inset-x-0 z-[58] bg-white/95 backdrop-blur-md border-b border-[#F0F2F5] pt-safe">
+          <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
               onClick={onClose}
@@ -491,26 +909,35 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               type="button"
               onClick={() => onViewActivity(player.id)}
               aria-label={`查看 ${player.nickname} 的个人活动记录`}
-              className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-[#F4F5F7] active:scale-95 transition-all"
+              className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-[#F5F5F7] active:scale-95 transition-all"
             >
               <PlayerAvatar
                 nickname={player.nickname}
                 jerseyNumber={player.jerseyNumber}
                 avatarBg={player.avatarBg}
+                avatarPreset={player.avatarPreset}
+                role={player.role}
                 size="xs"
                 shape="circle"
               />
               <span className="text-[15px] font-bold text-[#141518] truncate">
                 {player.nickname}
               </span>
-              <span className="text-xs text-[#6B7280] font-score shrink-0">
+              <span className="text-xs text-[#8E95A2] font-score shrink-0">
                 #{player.jerseyNumber}
               </span>
             </button>
 
-            <div className="min-w-[56px] pr-2 text-right text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
-              热度 {player.heatScore}
-            </div>
+            <button
+              type="button"
+              data-testid="detail-poster-btn"
+              onClick={() => setPosterOpen(true)}
+              aria-label={`生成 ${player.nickname} 战报海报`}
+              className="h-8 px-2.5 mr-1 rounded-full bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[#141518] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-all"
+            >
+              <PosterFrameIcon className="w-[15px] h-[15px] text-[#4B5563]" />
+              <span>海报</span>
+            </button>
           </div>
         </header>
 
@@ -519,100 +946,75 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Scrollable Content */}
         <div
           ref={detailScrollRef}
-          className="flex-1 overflow-y-auto bg-white scroll-pt-2 sheet-scroll-layer will-change-transform"
+          className="flex-1 overflow-y-auto app-scroll bg-white scroll-pt-2 sheet-scroll-layer will-change-transform"
         >
-          {/* Hupu-Style Unified Scoreboard + Instant Rating Card */}
-          <section className="px-4 pt-3 pb-4 bg-white">
-            <div className="rounded-2xl bg-[#F8F9FB] border border-[#ECEEF2] px-4 py-3.5">
-              {/* Top Row inside Rating Card */}
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="text-[15px] font-extrabold tracking-tight text-[#C60100] italic">
+          {/* Ultra-Compact 园区红 Scorecard (maximizes visible comments above the fold) */}
+          <section className="px-3 pt-1.5 pb-2 bg-white">
+            <div className="rounded-[10px] bg-[#FAF8F8] border border-[#F2ECEC] px-3 py-2">
+              {/* Top Band: Left Stacked Brand + Big 园区红 Score + Count | Right 5-Row 园区红 Histogram */}
+              <div className="flex items-center gap-2.5">
+                <div className="w-[74px] shrink-0 flex flex-col justify-center">
+                  <span className="text-[11.5px] font-extrabold tracking-tight text-[#141518] italic leading-none">
                     园区评分
                   </span>
-                  <span className="text-xs text-[#6B7280] truncate">
-                    · {player.nickname}
-                  </span>
-                </div>
-                <span className="text-xs font-semibold text-[#141518] shrink-0">
-                  分布
-                </span>
-              </div>
-
-              {/* Middle Row: Big Score (Left) + Compact 5-Star Histogram (Right) */}
-              <div className="flex items-center gap-4">
-                <div className="w-[82px] shrink-0 flex flex-col justify-center">
                   <div
-                    className={`font-score text-[38px] font-extrabold leading-none tracking-tight tabular-nums ${
-                      player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                    className={`text-[30px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums mt-1 ${
+                      player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
                     }`}
                   >
                     {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                   </div>
-                  <p className="text-[11px] text-[#6B7280] mt-1.5 tabular-nums whitespace-nowrap">
-                    {player.ratingCount} 次评分
+                  <p className="text-[10px] text-[#8E95A2] mt-0.5 tabular-nums whitespace-nowrap">
+                    {player.ratingCount}人评分
                   </p>
                 </div>
 
-                {/* 5-Row Mini Star Distribution */}
-                <div className="flex-1 min-w-0 space-y-1">
+                {/* 5-Row Plump Star Distribution (园区红 #C60100 + 1-decimal percentages) */}
+                <div className="flex-1 min-w-0 space-y-[2.5px]">
                   {player.starDistribution.map((row) => (
-                    <div key={row.stars} className="flex items-center gap-2">
+                    <div key={row.stars} className="flex items-center gap-1.5">
                       <div
-                        className="w-[46px] flex items-center justify-end gap-[1px] shrink-0"
+                        className="w-[44px] flex items-center justify-end gap-[1px] shrink-0"
                         aria-hidden="true"
                       >
                         {Array.from({ length: row.stars }).map((_, idx) => (
-                          <Star
+                          <PlumpStarSvg
                             key={idx}
-                            className="w-2 h-2 fill-[#B8BEC8] text-[#B8BEC8]"
+                            className="w-[8px] h-[8px] text-[#E68A8A]"
                           />
                         ))}
                       </div>
-                      <div className="flex-1 h-[5px] bg-[#E8EBEF] rounded-full overflow-hidden">
+                      <div className="flex-1 h-[4px] bg-[#FCE8E8] rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-[#E8940C] rounded-full transition-all duration-300"
-                          style={{ width: `${row.percent}%` }}
+                          className="h-full bg-[#C60100] rounded-full transition-all duration-300"
+                          style={{
+                            width: `${row.percent}%`,
+                            minWidth: row.percent > 0 ? '4px' : undefined,
+                          }}
                         />
                       </div>
-                      <span className="w-8 text-right text-[11px] text-[#6B7280] tabular-nums shrink-0">
-                        {row.percent}%
+                      <span className="w-[36px] text-right text-[10px] text-[#6B7280] tabular-nums shrink-0">
+                        {row.percent.toFixed(1)}%
                       </span>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Bottom Instant Rating Strip (Hidden on own card; strictly non-anonymous) */}
+              {/* Compact Bottom Instant-Rating Strip (园区红 Stars, no styleTitle on detail page) */}
               {!isSelfCard && (
-                <div className="mt-3 pt-2.5 border-t border-[#E6E8EC]/80 flex items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                <div className="mt-1.5 pt-1.5 border-t border-[#F0E6E6] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     {displayMyStars !== null ? (
                       <>
-                        <span className="text-[13px] font-medium text-[#4B5563]">
-                          今日已评
-                        </span>
-                        <span className="font-score text-sm font-extrabold text-[#C60100] tabular-nums">
+                        <span className="text-[11.5px] font-medium text-[#6B7280]">已评分</span>
+                        <span className="text-[13.5px] font-medium tracking-[-0.01em] text-[#C60100] tabular-nums">
                           {starsToHupuScore(displayMyStars)}分
-                        </span>
-                        {(player.myWeeklyRatingCount ?? 0) > 1 && (
-                          <span className="text-[11px] text-[#6B7280] tabular-nums">
-                            · 本周已评 {player.myWeeklyRatingCount} 次
-                          </span>
-                        )}
-                      </>
-                    ) : currentUser && (player.myWeeklyRatingCount ?? 0) > 0 ? (
-                      <>
-                        <span className="text-[13px] font-medium text-[#141518]">
-                          今日可再评
-                        </span>
-                        <span className="text-[11px] text-[#6B7280] tabular-nums">
-                          · 本周已评 {player.myWeeklyRatingCount} 次
                         </span>
                       </>
                     ) : (
-                      <span className="text-[13px] font-medium text-[#6B7280]">
-                        {currentUser ? '点击星星打今日分' : '登录后点击打分'}
+                      <span className="text-[11.5px] font-medium text-[#6B7280]">
+                        {currentUser ? '点击星星打分' : '登录后打分'}
                       </span>
                     )}
                   </div>
@@ -622,279 +1024,119 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     onCommit={handleInstantRate}
                     disabled={submittingRate}
                     onRequireAuth={!currentUser ? onRequireAuth : undefined}
+                    size="sm"
+                    tone="red"
                   />
                 </div>
               )}
             </div>
           </section>
 
-          {/* Clean Section Divider */}
-          <div className="h-2 bg-[#F4F5F7]" aria-hidden="true" />
+          {/* Slim Section Divider */}
+          <div className="h-1.5 bg-[#F5F5F7]" aria-hidden="true" />
 
-          {/* Hupu-Style Bright Replies Section */}
-          <section className="px-4 pt-4 pb-6 bg-white">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="text-[17px] font-bold text-[#141518] tabular-nums">
-                亮回复
-                <span className="text-sm font-medium text-[#6B7280] ml-1">
-                  /{comments.length}
-                </span>
-              </h2>
-
-              <div
-                role="tablist"
-                aria-label="评论排序方式"
-                className="inline-flex items-center bg-[#F4F5F7] p-0.5 rounded-md border border-[#ECEEF2]"
+          {effectiveComments.length === 0 ? (
+            <section className="px-3.5 pt-3 pb-10 bg-white">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
+                  全部回复
+                  <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">/0</span>
+                </h2>
+              </div>
+              <div className="py-10 text-center text-[13px] text-[#9CA3AF]">
+                今日还没有锐评，快来发出第一条评论吧！
+              </div>
+            </section>
+          ) : (
+            <>
+              {/* Section 1: 亮回复 (Top liked up to 3, or latest 2 when no comment has likes) */}
+              <section
+                aria-label="亮回复"
+                data-testid="detail-bright-comments"
+                className="px-3.5 pt-2.5 pb-1.5 bg-white"
               >
-                {sortOptions.map((opt) => {
-                  const active = sortBy === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSortBy(opt.key)}
-                      className={`px-2.5 py-1 text-xs rounded-[4px] transition-colors ${
-                        active
-                          ? 'bg-white text-[#141518] font-semibold shadow-2xs'
-                          : 'text-[#6B7280] font-medium hover:text-[#141518]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-[3px] h-3.5 rounded-full bg-[#C60100] shrink-0" aria-hidden="true" />
+                    <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
+                      亮回复
+                      <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">
+                        /{brightComments.length}
+                      </span>
+                    </h2>
+                  </div>
+                </div>
 
-            {sortedComments.length === 0 ? (
-              <div className="py-12 text-center text-sm text-[#9CA3AF]">
-                今日还没有锐评，快来发出第一条亮回复吧！
-              </div>
-            ) : (
-              <div className="divide-y divide-[#F2F4F7]">
-                {sortedComments.map((c) => {
-                  const isLiked = Boolean(currentUser && c.likedBy.includes(currentUser.id));
-                  const isExpanded = Boolean(expandedThreads[c.id]);
-                  const visibleReplies = isExpanded ? c.replies : c.replies.slice(0, 1);
+                <div className="divide-y divide-[#F4F5F7]">
+                  {brightComments.map((c) => renderCommentCard(c, 'bright'))}
+                </div>
+              </section>
 
-                  return (
-                    <article key={c.id} className="py-4 first:pt-1">
-                      <div className="flex items-start gap-2.5">
-                        {renderCommentAvatar(c, 'sm')}
+              {/* Slim Section Divider between 亮回复 and 全部回复 */}
+              <div className="h-2 bg-[#F5F5F7]" aria-hidden="true" />
 
-                        <div className="flex-1 min-w-0">
-                          {/* Author Nickname */}
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[13px] font-medium text-[#6B7280] truncate">
-                              {c.authorNickname}
-                            </span>
-                          </div>
+              {/* Section 2: 全部回复 */}
+              <section
+                aria-label="全部回复"
+                data-testid="detail-all-comments"
+                className="px-3.5 pt-2.5 pb-4 bg-white"
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
+                      全部回复
+                      <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">
+                        /{effectiveComments.length}
+                      </span>
+                    </h2>
+                  </div>
 
-                          {/* Author Star Rating Row (Hidden for anonymous comments) */}
-                          {!c.anonymous && c.authorStars !== null && (
-                            <div className="mt-1 flex items-center gap-1.5">
-                              <StarDisplay score={starsToHupuScore(c.authorStars)} size="xs" />
-                              <span className="text-[11px] font-score font-bold text-[#E8940C] tabular-nums">
-                                {starsToHupuScore(c.authorStars)}分
-                              </span>
-                            </div>
-                          )}
+                  <div
+                    role="tablist"
+                    aria-label="全部回复排序方式"
+                    className="inline-flex items-center bg-[#F5F6F8] p-[2px] rounded-[6px]"
+                  >
+                    {sortOptions.map((opt) => {
+                      const active = sortBy === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setSortBy(opt.key)}
+                          className={`px-2.5 py-[3px] text-[11.5px] rounded-[5px] transition-colors ${
+                            active
+                              ? 'bg-white text-[#141518] font-semibold shadow-2xs'
+                              : 'text-[#6B7280] font-medium hover:text-[#141518]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-                          {/* Comment Content */}
-                          <p className="mt-2 text-[15px] leading-[1.6] text-[#141518] break-words">
-                            {c.content}
-                          </p>
-
-                          {/* Meta & Lightbulb Action Row */}
-                          <div className="mt-2 flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 text-xs">
-                              <span className="text-[#9CA3AF] tabular-nums">
-                                {formatHupuTime(c.createdAt)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  startReply(
-                                    c.id,
-                                    c.anonymous ? undefined : c.authorId,
-                                    c.authorNickname,
-                                  )
-                                }
-                                aria-label={`回复 ${c.authorNickname}`}
-                                className="py-1 px-1 text-xs font-medium text-[#4B5563] hover:text-[#141518]"
-                              >
-                                回复
-                              </button>
-                              {canModerateComments && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDeleteTarget({
-                                      kind: 'comment',
-                                      id: c.id,
-                                      authorNickname: c.authorNickname,
-                                      content: c.content,
-                                      replyCount: c.replies.length,
-                                    })
-                                  }
-                                  aria-label={`删除 ${c.authorNickname} 的评论`}
-                                  className="py-1 px-1 inline-flex items-center gap-0.5 text-xs font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
-                                >
-                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
-                                  <span>删除</span>
-                                </button>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleLikeComment(c.id)}
-                              aria-label={`点亮 ${c.authorNickname} 的评论`}
-                              aria-pressed={isLiked}
-                              className={`min-h-[32px] px-1.5 inline-flex items-center gap-1 text-xs tabular-nums transition-colors ${
-                                isLiked
-                                  ? 'text-[#C60100] font-semibold'
-                                  : 'text-[#6B7280] hover:text-[#141518]'
-                              }`}
-                            >
-                              <Lightbulb
-                                className={`w-4 h-4 ${
-                                  isLiked ? 'fill-[#C60100]/15 text-[#C60100]' : ''
-                                }`}
-                              />
-                              <span>{c.likedBy.length}</span>
-                            </button>
-                          </div>
-
-                          {/* Indented Nested Replies (Hupu Style) */}
-                          {c.replies.length > 0 && (
-                            <div className="mt-2.5 space-y-3">
-                              {visibleReplies.map((rep) => {
-                                const repLiked = Boolean(
-                                  currentUser && rep.likedBy.includes(currentUser.id),
-                                );
-                                return (
-                                  <div key={rep.id} className="flex items-start gap-2">
-                                    {renderCommentAvatar(rep, 'xs')}
-                                    <div className="flex-1 min-w-0">
-                                      <div className="flex items-center gap-1 text-xs min-w-0">
-                                        <span className="font-medium text-[#6B7280] truncate">
-                                          {rep.authorNickname}
-                                        </span>
-                                        {rep.replyToNickname && (
-                                          <span className="text-[#9CA3AF] truncate">
-                                            回复 {rep.replyToNickname}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      <p className="mt-1 text-[14px] leading-[1.55] text-[#1F2937] break-words">
-                                        {rep.content}
-                                      </p>
-
-                                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2.5 text-xs">
-                                          <span className="text-[#9CA3AF] tabular-nums">
-                                            {formatHupuTime(rep.createdAt)}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              startReply(
-                                                c.id,
-                                                rep.anonymous ? undefined : rep.authorId,
-                                                rep.authorNickname,
-                                              )
-                                            }
-                                            aria-label={`回复 ${rep.authorNickname}`}
-                                            className="py-0.5 px-1 text-xs font-medium text-[#4B5563] hover:text-[#141518]"
-                                          >
-                                            回复
-                                          </button>
-                                          {canModerateComments && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setDeleteTarget({
-                                                  kind: 'reply',
-                                                  id: rep.id,
-                                                  authorNickname: rep.authorNickname,
-                                                  content: rep.content,
-                                                })
-                                              }
-                                              aria-label={`删除 ${rep.authorNickname} 的回复`}
-                                              className="py-0.5 px-1 inline-flex items-center gap-0.5 text-xs font-medium text-[#9CA3AF] hover:text-[#C60100] transition-colors"
-                                            >
-                                              <Trash2 className="w-3 h-3" aria-hidden="true" />
-                                              <span>删除</span>
-                                            </button>
-                                          )}
-                                        </div>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => handleLikeReply(rep.id)}
-                                          aria-label={`点亮 ${rep.authorNickname} 的回复`}
-                                          aria-pressed={repLiked}
-                                          className={`min-h-[28px] px-1.5 inline-flex items-center gap-1 text-xs tabular-nums transition-colors ${
-                                            repLiked
-                                              ? 'text-[#C60100] font-semibold'
-                                              : 'text-[#6B7280] hover:text-[#141518]'
-                                          }`}
-                                        >
-                                          <Lightbulb
-                                            className={`w-3.5 h-3.5 ${
-                                              repLiked ? 'fill-[#C60100]/15 text-[#C60100]' : ''
-                                            }`}
-                                          />
-                                          <span>{rep.likedBy.length}</span>
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-
-                              {c.replies.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleThreadExpanded(c.id)}
-                                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#141518] py-1"
-                                >
-                                  <span
-                                    className="w-5 h-[1px] bg-[#D1D5DB]"
-                                    aria-hidden="true"
-                                  />
-                                  <span>
-                                    {isExpanded
-                                      ? '收起回复'
-                                      : `查看全部 ${c.replies.length} 条回复`}
-                                  </span>
-                                  <ChevronRight
-                                    className={`w-3.5 h-3.5 text-[#9CA3AF] transition-transform ${
-                                      isExpanded ? '-rotate-90' : ''
-                                    }`}
-                                  />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                <div className="divide-y divide-[#F4F5F7]">
+                  {sortedAllComments.map((c) => renderCommentCard(c, 'all'))}
+                </div>
+              </section>
+            </>
+          )}
         </div>
 
-        {/* Sticky Bottom Comment / Reply Composer Bar (Hupu Style) */}
-        <footer className="shrink-0 bg-white border-t border-[#E6E8EC] px-3 py-2 pb-safe">
+        {/* Compact Sticky Bottom Comment / Reply Composer Bar */}
+        <footer
+          className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 py-1.5"
+          style={{
+            paddingBottom: viewportLayout.isKeyboardOpen
+              ? '6px'
+              : 'max(6px, env(safe-area-inset-bottom, 0px))',
+          }}
+        >
           {replyTarget && (
-            <div className="mb-1.5 px-2 py-1 rounded-lg bg-[#F4F5F7] flex items-center justify-between gap-2 text-xs">
+            <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-[#F5F5F7] flex items-center justify-between gap-2 text-xs">
               <span className="text-[#4B5563] truncate">
                 正在回复 <strong className="text-[#141518]">@{replyTarget.replyToNickname}</strong>
               </span>
@@ -909,13 +1151,26 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
-          {/* Focus-only Quick Comment Tag Strip (auto-hides once user starts typing) */}
+          {/* Focus-only 1,000+ Randomized Hot Tags + Shuffle */}
           {composerFocused && !composerText.trim() && !replyTarget && (
             <div
               data-testid="quick-comment-tags"
-              className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
             >
-              {QUICK_COMMENT_TAGS.map((tag) => (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleShuffleQuickTags}
+                className="px-2.5 py-1 rounded-lg bg-[#FEF2F2] text-[#C60100] active:scale-95 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 transition-transform duration-300 ${
+                    shuffleSpin ? 'rotate-180' : ''
+                  }`}
+                />
+                换一批
+              </button>
+              {quickTags.map((tag) => (
                 <button
                   key={tag}
                   type="button"
@@ -924,7 +1179,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     setComposerText((prev) => (prev ? `${prev} ${tag}` : tag));
                     inputRef.current?.focus();
                   }}
-                  className="px-2.5 py-1 rounded-full bg-[#F4F5F7] hover:bg-[#FEF2F2] hover:text-[#C60100] active:scale-95 text-[11px] font-medium text-[#4B5563] whitespace-nowrap shrink-0 transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[11.5px] font-medium text-[#374151] whitespace-nowrap shrink-0 transition-colors"
                 >
                   {tag}
                 </button>
@@ -949,16 +1204,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   return;
                 }
                 setComposerFocused(true);
+                setQuickTags(sampleHotCommentTags({ count: 8, stars: displayMyStars }));
               }}
               onBlur={() => setComposerFocused(false)}
               onChange={(e) => setComposerText(e.target.value)}
               placeholder={
                 replyTarget
                   ? `回复 @${replyTarget.replyToNickname}...`
-                  : '用评分表达态度，用评论诠释观点'
+                  : '写下你的锐评，夸人吐槽都可以...'
               }
               maxLength={240}
-              className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#F4F5F7] border border-transparent focus:border-[#C60100] focus:bg-white text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none"
+              className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none"
             />
 
             <button
@@ -968,7 +1224,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setCommentAnonymous((v) => !v)}
-              className={`h-10 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+              className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
                 commentAnonymous
                   ? 'border-[#141518] bg-[#141518] text-white'
                   : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
@@ -981,13 +1237,24 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             <button
               type="submit"
               disabled={submittingComment || !composerText.trim()}
-              className="h-10 px-3.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
+              className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
             >
               {submittingComment ? '发送中' : '发送'}
             </button>
           </form>
         </footer>
       </div>
+
+      {/* Player Rating Card Poster Export Modal */}
+      <PlayerPosterModal
+        open={posterOpen}
+        player={player}
+        players={players}
+        comments={comments}
+        currentDate={currentDate}
+        onClose={() => setPosterOpen(false)}
+        onToast={onToast}
+      />
 
       {deleteTarget && (
         <BottomSheetModal
@@ -1041,4 +1308,3 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 };
 
 export const PlayerDetailSheet = React.memo(PlayerDetailSheetInner);
-

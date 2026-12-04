@@ -157,6 +157,8 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
                     nickname={player.nickname}
                     jerseyNumber={player.jerseyNumber}
                     avatarBg={player.avatarBg}
+                    avatarPreset={player.avatarPreset}
+                    role={player.role}
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">

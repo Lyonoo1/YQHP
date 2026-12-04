@@ -251,6 +251,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                         nickname={player.nickname}
                         jerseyNumber={player.jerseyNumber}
                         avatarBg={player.avatarBg}
+                        avatarPreset={player.avatarPreset}
+                        role={player.role}
                         size={rank === 1 ? 'lg' : 'md'}
                       />
                     ) : (
@@ -264,19 +266,21 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                           nickname={player.nickname}
                           jerseyNumber={player.jerseyNumber}
                           avatarBg={player.avatarBg}
+                          avatarPreset={player.avatarPreset}
+                          role={player.role}
                           size={rank === 1 ? 'lg' : 'md'}
                         />
                       </button>
                     )}
                     {isArchiveMode ? (
                       <div className="w-full flex flex-col items-center mt-2">
-                        <span className="text-xs font-bold text-[#141518] truncate w-full">
+                        <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
                           {player.nickname}
                         </span>
-                        <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
+                        <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
                           {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                         </span>
-                        <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                        <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
                           热度 {player.heatScore}
                         </span>
                       </div>
@@ -289,13 +293,13 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                         }`}
                         className="w-full flex flex-col items-center mt-2 active:opacity-80"
                       >
-                        <span className="text-xs font-bold text-[#141518] truncate w-full">
+                        <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
                           {player.nickname}
                         </span>
-                        <span className="font-score text-2xl font-extrabold text-[#C60100] leading-none mt-1">
+                        <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
                           {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
                         </span>
-                        <span className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                        <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
                           热度 {player.heatScore}
                         </span>
                       </button>
@@ -341,6 +345,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                         nickname={player.nickname}
                         jerseyNumber={player.jerseyNumber}
                         avatarBg={player.avatarBg}
+                        avatarPreset={player.avatarPreset}
+                        role={player.role}
                         size="sm"
                       />
                     ) : (
@@ -354,6 +360,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                           nickname={player.nickname}
                           jerseyNumber={player.jerseyNumber}
                           avatarBg={player.avatarBg}
+                          avatarPreset={player.avatarPreset}
+                          role={player.role}
                           size="sm"
                         />
                       </button>
@@ -364,11 +372,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     <div className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-bold text-[#141518] truncate">
+                          <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
                             {player.nickname}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
+                        <p className="text-[11px] text-[#86868B] tabular-nums mt-0.5 truncate whitespace-nowrap">
                           热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
                         </p>
                       </div>
@@ -376,8 +384,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="text-right">
                           <span
-                            className={`font-score text-xl font-extrabold leading-none ${
-                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                            className={`text-[21px] font-medium tracking-[-0.02em] tabular-nums leading-[1.08] ${
+                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
                             }`}
                           >
                             {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
@@ -397,11 +405,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-bold text-[#141518] truncate">
+                          <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
                             {player.nickname}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#6B7280] tabular-nums mt-0.5 truncate whitespace-nowrap">
+                        <p className="text-[11px] text-[#86868B] tabular-nums mt-0.5 truncate whitespace-nowrap">
                           热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
                         </p>
                       </div>
@@ -409,8 +417,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="text-right">
                           <span
-                            className={`font-score text-xl font-extrabold leading-none ${
-                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#9CA3AF]'
+                            className={`text-[21px] font-medium tracking-[-0.02em] tabular-nums leading-[1.08] ${
+                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
                             }`}
                           >
                             {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}

@@ -3,15 +3,18 @@ import { AlertCircle, Check } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   AVATAR_BG_PALETTE,
+  CUSTOM_AVATAR_PRESETS,
   formatJerseyNumber,
   getDefaultSpectatorAvatarPreset,
-  normalizeSpectatorAvatarPreset,
+  normalizeAnyAvatarPreset,
+  normalizeCustomAvatarPreset,
   SPECTATOR_AVATAR_PRESETS,
-  type SpectatorAvatarPresetId,
+  type AnyAvatarPresetId,
 } from '../shared/scoring';
 import type { BootstrapResponse, PublicPlayer } from '../shared/types';
 import {
   AVATAR_BG_CLASS_MAP,
+  CUSTOM_AVATAR_IMAGE_MAP,
   getDefaultAvatarBgHex,
   PlayerAvatar,
   SpectatorAvatarIcon,
@@ -42,10 +45,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const [avatarBg, setAvatarBg] = useState(
     currentUser.avatarBg ?? getDefaultAvatarBgHex(currentUser.nickname, currentUser.jerseyNumber),
   );
-  const [avatarPreset, setAvatarPreset] = useState<SpectatorAvatarPresetId>(
-    () =>
-      normalizeSpectatorAvatarPreset(currentUser.avatarPreset) ??
-      getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname),
+  const [avatarPreset, setAvatarPreset] = useState<AnyAvatarPresetId | ''>(() =>
+    currentUser.role === 'spectator'
+      ? normalizeAnyAvatarPreset(currentUser.avatarPreset) ??
+        getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname)
+      : normalizeCustomAvatarPreset(currentUser.avatarPreset) ?? '',
   );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -71,8 +75,10 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         getDefaultAvatarBgHex(currentUser.nickname, currentUser.jerseyNumber),
     );
     setAvatarPreset(
-      normalizeSpectatorAvatarPreset(currentUser.avatarPreset) ??
-        getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname),
+      currentUser.role === 'spectator'
+        ? normalizeAnyAvatarPreset(currentUser.avatarPreset) ??
+            getDefaultSpectatorAvatarPreset(currentUser.id || currentUser.nickname)
+        : normalizeCustomAvatarPreset(currentUser.avatarPreset) ?? '',
     );
     setError(null);
   }, [open, currentUser]);
@@ -117,7 +123,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         password: isChangingPassword ? password : undefined,
         jerseyNumber: isHiddenAdmin || isSpectator ? undefined : formatJerseyNumber(jerseyNumber),
         avatarBg: isHiddenAdmin ? undefined : avatarBg,
-        avatarPreset: isSpectator ? avatarPreset : undefined,
+        avatarPreset: isHiddenAdmin ? undefined : avatarPreset,
       });
       onDataUpdate(next);
       onClose();
@@ -128,7 +134,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             ? '超级管理员信息已更新'
             : isSpectator
               ? '个人信息与游客头像已更新'
-              : '个人信息与球衣头像已更新',
+              : '个人信息与头像已更新',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试');
@@ -154,30 +160,38 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           </h2>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto pr-0.5 flex-1">
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-4 overflow-y-auto app-scroll sheet-scroll-layer pr-1 flex-1"
+        >
           {/* Live Avatar Preview */}
-          {!isHiddenAdmin && (
-            <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3.5">
-              <PlayerAvatar
-                nickname={previewNickname}
-                jerseyNumber={isSpectator ? '--' : jerseyNumber.trim() || currentUser.jerseyNumber}
-                avatarBg={avatarBg}
-                avatarPreset={isSpectator ? avatarPreset : undefined}
-                role={currentUser.role}
-                size="lg"
-              />
-              <div className="min-w-0">
-                <p className="text-base font-bold text-[#141518] truncate">
-                  {previewNickname}
-                </p>
-                <p className="text-xs text-[#6B7280] mt-0.5">
-                  {isSpectator
-                    ? '游客无球衣号，支持自由切换观赛徽章与背景色'
-                    : '头像数字即球衣号码，支持修改昵称与球衣配色'}
-                </p>
+          {!isHiddenAdmin && (() => {
+            const activeCustomOption = CUSTOM_AVATAR_PRESETS.find((p) => p.id === avatarPreset);
+            return (
+              <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3.5 flex items-center gap-3.5">
+                <PlayerAvatar
+                  nickname={previewNickname}
+                  jerseyNumber={isSpectator ? '--' : jerseyNumber.trim() || currentUser.jerseyNumber}
+                  avatarBg={avatarBg}
+                  avatarPreset={avatarPreset || undefined}
+                  role={currentUser.role}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <p className="text-base font-bold text-[#141518] truncate">
+                    {previewNickname}
+                  </p>
+                  <p className="text-xs text-[#6B7280] mt-0.5">
+                    {activeCustomOption
+                      ? `已选用「${activeCustomOption.label}」精选头像，可随时切回默认样式`
+                      : isSpectator
+                        ? '支持自由挑选热门篮球头像、观赛徽章与背景色'
+                        : '支持经典球衣号码，或从下方精选热门头像中一键切换'}
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {error && (
             <div
@@ -245,16 +259,78 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 </div>
               )}
 
+              {/* Preset Popular Avatar Gallery (Crow Plane #1 + NBA/Hupu Basketball Avatars) */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold text-[#4B5563]">
+                    精选头像
+                  </span>
+                  {!isSpectator && (
+                    <button
+                      type="button"
+                      onClick={() => setAvatarPreset('')}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                        avatarPreset === ''
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#6B7280] hover:text-[#141518]'
+                      }`}
+                    >
+                      {avatarPreset === '' ? '当前：默认球衣号' : '恢复默认球衣号'}
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className="grid grid-cols-3 gap-2.5 p-0.5"
+                  role="radiogroup"
+                  aria-label="选择精选头像"
+                >
+                  {CUSTOM_AVATAR_PRESETS.map((opt) => {
+                    const selected = avatarPreset === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setAvatarPreset(opt.id)}
+                        className={`group rounded-xl overflow-hidden flex flex-col text-center transition-all active:scale-[0.97] ${
+                          selected
+                            ? 'ring-2 ring-[#C60100] bg-[#FEF2F2]/60'
+                            : 'ring-1 ring-[#E6E8EC] bg-[#FAFBFD] hover:ring-[#CBD5E1]'
+                        }`}
+                      >
+                        <span className="w-full aspect-square overflow-hidden block bg-[#1D2432]">
+                          <img
+                            src={CUSTOM_AVATAR_IMAGE_MAP[opt.id]}
+                            alt={opt.label}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover block"
+                          />
+                        </span>
+                        <span
+                          className={`py-1.5 px-1 text-[11.5px] font-semibold leading-none truncate w-full ${
+                            selected ? 'text-[#C60100]' : 'text-[#141518]'
+                          }`}
+                        >
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Spectator Avatar Badge Picker */}
               {isSpectator && (
                 <div>
                   <span className="block text-xs font-semibold text-[#4B5563] mb-2">
-                    游客专属徽章
+                    观赛默认徽章
                   </span>
                   <div
                     className="grid grid-cols-3 gap-2"
                     role="radiogroup"
-                    aria-label="选择游客头像样式"
+                    aria-label="选择游客观赛徽章"
                   >
                     {SPECTATOR_AVATAR_PRESETS.map((opt) => {
                       const selected = avatarPreset === opt.id;
@@ -287,7 +363,8 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 </div>
               )}
 
-              {/* Avatar Background Color Swatches */}
+              {/* Avatar Background Color Swatches (shown when using default jersey or spectator badge) */}
+              {!normalizeCustomAvatarPreset(avatarPreset) && (
               <div>
                 <span className="block text-xs font-semibold text-[#4B5563] mb-2">
                   头像背景色
@@ -317,6 +394,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   })}
                 </div>
               </div>
+              )}
             </>
           )}
 

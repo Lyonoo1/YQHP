@@ -20,14 +20,16 @@ import {
 import { api } from '../lib/api';
 import {
   AVATAR_BG_PALETTE,
+  CUSTOM_AVATAR_PRESETS,
   DEFAULT_INITIAL_PASSWORD,
   SPECTATOR_AVATAR_PRESETS,
   canManageTargetAccount,
   formatJerseyNumber,
   getDefaultSpectatorAvatarPreset,
-  normalizeSpectatorAvatarPreset,
+  normalizeAnyAvatarPreset,
+  normalizeCustomAvatarPreset,
   pickRandomSpectatorAvatarPreset,
-  type SpectatorAvatarPresetId,
+  type AnyAvatarPresetId,
 } from '../shared/scoring';
 import type {
   AdminUserAccount,
@@ -40,6 +42,7 @@ import { BottomSheetModal } from './BottomSheetModal';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   AVATAR_BG_CLASS_MAP,
+  CUSTOM_AVATAR_IMAGE_MAP,
   getDefaultAvatarBgHex,
   PlayerAvatar,
   SpectatorAvatarIcon,
@@ -114,7 +117,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [account, setAccount] = useState('');
   const [jerseyNumber, setJerseyNumber] = useState('');
   const [avatarBg, setAvatarBg] = useState(AVATAR_BG_PALETTE[0].hex);
-  const [avatarPreset, setAvatarPreset] = useState<SpectatorAvatarPresetId>('melon');
+  const [avatarPreset, setAvatarPreset] = useState<AnyAvatarPresetId | ''>('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('player');
@@ -188,7 +191,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setAccount('');
     setJerseyNumber('');
     setAvatarBg(AVATAR_BG_PALETTE[0].hex);
-    setAvatarPreset(pickRandomSpectatorAvatarPreset());
+    setAvatarPreset('');
     setPassword('');
     setShowPassword(false);
     setRole('player');
@@ -204,8 +207,10 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     setJerseyNumber(target.jerseyNumber);
     setAvatarBg(target.avatarBg ?? getDefaultAvatarBgHex(target.nickname, target.jerseyNumber));
     setAvatarPreset(
-      normalizeSpectatorAvatarPreset(target.avatarPreset) ??
-        getDefaultSpectatorAvatarPreset(target.id || target.nickname),
+      target.role === 'spectator'
+        ? normalizeAnyAvatarPreset(target.avatarPreset) ??
+            getDefaultSpectatorAvatarPreset(target.id || target.nickname)
+        : normalizeCustomAvatarPreset(target.avatarPreset) ?? '',
     );
     setPassword('');
     setShowPassword(false);
@@ -269,7 +274,10 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
           jerseyNumber:
             effectiveCreateRole === 'spectator' ? undefined : jerseyNumber.trim() || undefined,
           avatarBg,
-          avatarPreset: effectiveCreateRole === 'spectator' ? avatarPreset : undefined,
+          avatarPreset:
+            effectiveCreateRole === 'spectator'
+              ? avatarPreset || pickRandomSpectatorAvatarPreset()
+              : normalizeCustomAvatarPreset(avatarPreset) ?? undefined,
           role: effectiveCreateRole,
           canCreateDining:
             isSuperAdmin && effectiveCreateRole !== 'spectator' ? canCreateDining : undefined,
@@ -305,10 +313,11 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 ? formatJerseyNumber(jerseyNumber)
                 : undefined,
           avatarBg: editingUser.hiddenFromRoster ? undefined : avatarBg,
-          avatarPreset:
-            !editingUser.hiddenFromRoster && effectiveRole === 'spectator'
-              ? avatarPreset
-              : undefined,
+          avatarPreset: editingUser.hiddenFromRoster
+            ? undefined
+            : effectiveRole === 'spectator'
+              ? avatarPreset || getDefaultSpectatorAvatarPreset(editingUser.id || nickname)
+              : normalizeCustomAvatarPreset(avatarPreset) ?? '',
           password: password.length > 0 ? password : undefined,
           role: canChangeRole ? role : undefined,
           canCreateDining:
@@ -656,14 +665,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
             </div>
 
             <form onSubmit={handleFormSubmit} className="flex flex-col min-h-0 flex-1">
-              <div className="space-y-3.5 overflow-y-auto pr-0.5 flex-1 pb-2">
+              <div className="space-y-3.5 overflow-y-auto app-scroll sheet-scroll-layer pr-1 flex-1 pb-2">
               {!editingUser?.hiddenFromRoster && (
                 <div className="rounded-2xl bg-[#FAFBFD] border border-[#E6E8EC] p-3 flex items-center gap-3">
                   <PlayerAvatar
                     nickname={previewNickname}
                     jerseyNumber={role === 'spectator' ? '--' : previewJersey}
                     avatarBg={avatarBg}
-                    avatarPreset={role === 'spectator' ? avatarPreset : undefined}
+                    avatarPreset={avatarPreset || undefined}
                     role={role}
                     size="md"
                   />
@@ -750,7 +759,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
 
               {!editingUser?.hiddenFromRoster && (
                 <>
-                  {role !== 'spectator' ? (
+                  {role !== 'spectator' && (
                     <div>
                       <label
                         htmlFor="admin-form-jersey"
@@ -770,7 +779,70 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                         className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm font-score font-bold text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
                       />
                     </div>
-                  ) : (
+                  )}
+
+                  {/* Preset Popular Avatar Gallery (Crow Plane #1 + Basketball/NBA/Hupu) */}
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-semibold text-[#4B5563]">
+                        精选头像
+                      </span>
+                      {role !== 'spectator' && (
+                        <button
+                          type="button"
+                          onClick={() => setAvatarPreset('')}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                            !normalizeCustomAvatarPreset(avatarPreset)
+                              ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                              : 'border-[#DCE0E6] bg-white text-[#6B7280] hover:text-[#141518]'
+                          }`}
+                        >
+                          {!normalizeCustomAvatarPreset(avatarPreset) ? '当前：默认球衣号' : '恢复默认球衣号'}
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className="grid grid-cols-3 gap-2.5 p-0.5"
+                      role="radiogroup"
+                      aria-label="选择精选头像"
+                    >
+                      {CUSTOM_AVATAR_PRESETS.map((opt) => {
+                        const selected = avatarPreset === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => setAvatarPreset(opt.id)}
+                            className={`group rounded-xl overflow-hidden flex flex-col text-center transition-all active:scale-[0.97] ${
+                              selected
+                                ? 'ring-2 ring-[#C60100] bg-[#FEF2F2]/60'
+                                : 'ring-1 ring-[#E6E8EC] bg-[#FAFBFD] hover:ring-[#CBD5E1]'
+                            }`}
+                          >
+                            <span className="w-full aspect-square overflow-hidden block bg-[#1D2432]">
+                              <img
+                                src={CUSTOM_AVATAR_IMAGE_MAP[opt.id]}
+                                alt={opt.label}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover block"
+                              />
+                            </span>
+                            <span
+                              className={`py-1.5 px-1 text-[11px] font-semibold leading-none truncate w-full ${
+                                selected ? 'text-[#C60100]' : 'text-[#141518]'
+                              }`}
+                            >
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {role === 'spectator' && (
                     <div>
                       <span className="block text-xs font-semibold text-[#4B5563] mb-2">
                         游客专属徽章
@@ -813,6 +885,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </div>
                   )}
 
+                  {!normalizeCustomAvatarPreset(avatarPreset) && (
                   <div>
                     <span className="block text-xs font-semibold text-[#4B5563] mb-2">
                       头像背景色
@@ -842,6 +915,7 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                       })}
                     </div>
                   </div>
+                  )}
                 </>
               )}
 

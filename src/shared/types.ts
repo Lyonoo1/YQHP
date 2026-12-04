@@ -272,6 +272,8 @@ export interface MatchRoom {
   creatorNickname: string;
   redTeam: (RoomSlotMember | null)[];
   blueTeam: (RoomSlotMember | null)[];
+  redCaptainId?: string | null;
+  blueCaptainId?: string | null;
   extraTeams?: (RoomSlotMember | null)[][];
   bench: RoomSlotMember[];
   diningCapacity?: number;
@@ -527,3 +529,10 @@ export interface PlayerPatchResponse {
   comments: CommentRecord[];
   readNotificationId?: string;
 }
+
+export interface NotificationsReadPatchResponse {
+  ok: true;
+  markedIds: string[];
+  unreadNotificationCount: number;
+}
+

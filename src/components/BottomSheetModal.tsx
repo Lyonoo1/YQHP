@@ -38,10 +38,12 @@ function hasScrolledAncestor(target: HTMLElement | null, boundary: HTMLElement |
 }
 
 /**
- * 通用底部弹窗容器：
+ * 全项目统一弹窗容器（见 PROJECT_GUIDELINES.md）：
+ * - 项目中所有弹窗均须复用本组件，统一走同一套遮罩、进出场动效、手势下拉与系统返回拦截逻辑；
+ * - 遵循项目风格规范：弹窗内部不放置右上角 `X` 关闭按钮图标，统一通过下拉手柄、点击遮罩、ESC 键、
+ *   边缘右滑返回或底部操作按钮关闭；
  * - 通过双帧 requestAnimationFrame 调度进场过渡并缓存高度，消除挂载与高度变化时的布局抖动；
- * - 下拉手势位移使用 requestAnimationFrame 节流直接写入 GPU transform（零中间 React 重渲染）；
- * - 配合 CSS will-change: transform 提前提升合成层，保证触屏与鼠标拖拽全程顺滑。
+ * - 下拉手势位移使用 requestAnimationFrame 节流直接写入 GPU transform（零中间 React 重渲染）。
  */
 export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   ariaLabel,

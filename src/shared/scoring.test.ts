@@ -773,6 +773,61 @@ test('sortPlayerComments orders comments by bright (likes desc), latest, and ear
   );
 });
 
+test('selectBrightComments picks top liked comments, or latest 2 when no comment has likes', async () => {
+  const { selectBrightComments, getRemainingReplyCount } = await import('./scoring');
+  const makeComment = (id: string, likes: number, createdAt: string): CommentRecord => ({
+    id,
+    playerId: 'p1',
+    authorId: 'u1',
+    authorNickname: '球手',
+    authorStars: 5,
+    content: id,
+    likedBy: Array.from({ length: likes }, (_, i) => `u${i}`),
+    replies: [],
+    createdAt,
+  });
+
+  // Empty list
+  assert.deepEqual(selectBrightComments([]), []);
+
+  // No likes at all -> default to latest 2
+  const u1 = makeComment('u1', 0, '2026-11-26T01:00:00Z');
+  const u2 = makeComment('u2', 0, '2026-11-26T02:00:00Z');
+  const u3 = makeComment('u3', 0, '2026-11-26T03:00:00Z');
+  assert.deepEqual(
+    selectBrightComments([u1, u2, u3]).map((c) => c.id),
+    ['u3', 'u2'],
+  );
+
+  // Only 1 unliked comment -> returns that 1
+  assert.deepEqual(
+    selectBrightComments([u1]).map((c) => c.id),
+    ['u1'],
+  );
+
+  // Has liked comments -> only returns liked ones sorted by likes desc (capped at 3)
+  const l1 = makeComment('l1', 1, '2026-11-26T01:00:00Z');
+  const l2 = makeComment('l2', 5, '2026-11-26T02:00:00Z');
+  const l3 = makeComment('l3', 3, '2026-11-26T03:00:00Z');
+  const l4 = makeComment('l4', 2, '2026-11-26T04:00:00Z');
+  assert.deepEqual(
+    selectBrightComments([u3, l1, l2, l3, l4]).map((c) => c.id),
+    ['l2', 'l3', 'l4'],
+  );
+
+  // Single liked comment among unliked ones -> returns only the liked comment
+  assert.deepEqual(
+    selectBrightComments([u1, u2, l1]).map((c) => c.id),
+    ['l1'],
+  );
+
+  // Remaining reply count subtracts the already displayed reply
+  assert.equal(getRemainingReplyCount(2, 1), 1);
+  assert.equal(getRemainingReplyCount(5, 1), 4);
+  assert.equal(getRemainingReplyCount(1, 1), 0);
+  assert.equal(getRemainingReplyCount(0, 1), 0);
+});
+
 test('weekly Monday 00:00 Shanghai reset preserves same-week data and resets at Monday rollover', async () => {
   const { getMsUntilShanghaiMondayMidnight, shouldResetWeeklyData } = await import('./scoring');
 

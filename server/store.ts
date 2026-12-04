@@ -52,6 +52,7 @@ import {
   isRosterUser,
   isStarterTeamSlot,
   isSuperAdminRole,
+  isValidAnyAvatarPreset,
   isValidAvatarBg,
   isValidBenchLimit,
   isValidSpectatorAvatarPreset,
@@ -59,11 +60,14 @@ import {
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
+  normalizeAnyAvatarPreset,
   normalizeAvatarBg,
+  normalizeCustomAvatarPreset,
   normalizeSpectatorAvatarPreset,
   pickRandomSpectatorAvatarPreset,
   pruneAndCountOnlinePresence,
   removeRoomInvite,
+  setRoomCaptainInRoom,
   shouldAutoStartRoom,
   shouldResetWeeklyData,
   sortActiveRoomsBySchedule,
@@ -72,6 +76,7 @@ import {
   validateAdminCreateUserInput,
   validateProfileUpdateInput,
   validateRegistrationInput,
+  type RoomCaptainSide,
 } from '../src/shared/scoring';
 import type {
   AdminActivityCommentItem,
@@ -154,13 +159,16 @@ function generateDiningInviteToken(): string {
 }
 
 function resolveUserAvatarPreset(
-  user?: Pick<StoredUser, 'id' | 'nickname' | 'role' | 'avatarPreset'> | null,
+  user?: Pick<StoredUser, 'id' | 'nickname' | 'role' | 'avatarPreset' | 'hiddenFromRoster'> | null,
 ): string | undefined {
-  if (!user || user.role !== 'spectator') return undefined;
-  return (
-    normalizeSpectatorAvatarPreset(user.avatarPreset) ??
-    getDefaultSpectatorAvatarPreset(user.id || user.nickname)
-  );
+  if (!user || user.hiddenFromRoster) return undefined;
+  if (user.role === 'spectator') {
+    return (
+      normalizeAnyAvatarPreset(user.avatarPreset) ??
+      getDefaultSpectatorAvatarPreset(user.id || user.nickname)
+    );
+  }
+  return normalizeCustomAvatarPreset(user.avatarPreset);
 }
 
 function toPublicPlayer(
@@ -228,6 +236,7 @@ function createInitialDatabase(): DatabaseSchema {
       account: seed.account,
       nickname: seed.nickname,
       jerseyNumber: seed.jerseyNumber,
+      avatarPreset: ['YY08', 'YY15'].includes(seed.account) ? 'crow_plane' : undefined,
       role: 'player',
       canCreateDining: ['YY02', 'YY05', 'YY08'].includes(seed.account),
       hiddenFromRoster: false,
@@ -244,35 +253,35 @@ function createInitialDatabase(): DatabaseSchema {
   const jersey = (acc: string) => byAcc.get(acc)!.jerseyNumber;
 
   const ratings: PlayerRatingRecord[] = [
-    // 科比 YY08
+    // 科比 YY08（高分封神 + 乌鸦坐飞机头像 + 超长神评省略 + YY01已评5星）
     { id: 'seed_r1', playerId: uid('YY08'), authorId: uid('YY01'), stars: 5, updatedAt: nowIso },
     { id: 'seed_r2', playerId: uid('YY08'), authorId: uid('YY02'), stars: 5, updatedAt: nowIso },
-    { id: 'seed_r3', playerId: uid('YY08'), authorId: uid('YY15'), stars: 4, updatedAt: nowIso },
+    { id: 'seed_r3', playerId: uid('YY08'), authorId: uid('YY15'), stars: 4.5, updatedAt: nowIso },
     { id: 'seed_r4', playerId: uid('YY08'), authorId: uid('YY07'), stars: 5, updatedAt: nowIso },
-    // 篮球之神 YY07
+    // 篮球之神 YY07（高分 + 超短神评「展现天赋！」 + YY01已评4星展示浅红虚化星）
     { id: 'seed_r5', playerId: uid('YY07'), authorId: uid('YY08'), stars: 5, updatedAt: nowIso },
     { id: 'seed_r6', playerId: uid('YY07'), authorId: uid('YY05'), stars: 5, updatedAt: nowIso },
-    { id: 'seed_r7', playerId: uid('YY07'), authorId: uid('YY09'), stars: 4, updatedAt: nowIso },
-    // 老詹 YY15
+    { id: 'seed_r7', playerId: uid('YY07'), authorId: uid('YY01'), stars: 4, updatedAt: nowIso },
+    // 老詹 YY15（高分 + 乌鸦坐飞机头像 + YY01未评展示灰星）
     { id: 'seed_r8', playerId: uid('YY15'), authorId: uid('YY08'), stars: 5, updatedAt: nowIso },
-    { id: 'seed_r9', playerId: uid('YY15'), authorId: uid('YY17'), stars: 4, updatedAt: nowIso },
+    { id: 'seed_r9', playerId: uid('YY15'), authorId: uid('YY17'), stars: 4.5, updatedAt: nowIso },
     { id: 'seed_r10', playerId: uid('YY15'), authorId: uid('YY10'), stars: 5, updatedAt: nowIso },
-    // 强哥 YY02
+    // 强哥 YY02（中段7.6分无称号 + YY01已评4星）
     { id: 'seed_r11', playerId: uid('YY02'), authorId: uid('YY01'), stars: 4, updatedAt: nowIso },
-    { id: 'seed_r12', playerId: uid('YY02'), authorId: uid('YY04'), stars: 5, updatedAt: nowIso },
-    // 篮板王 YY17
+    { id: 'seed_r12', playerId: uid('YY02'), authorId: uid('YY04'), stars: 3.5, updatedAt: nowIso },
+    // 篮板王 YY17（高分篮板怪兽）
     { id: 'seed_r13', playerId: uid('YY17'), authorId: uid('YY02'), stars: 5, updatedAt: nowIso },
-    { id: 'seed_r14', playerId: uid('YY17'), authorId: uid('YY15'), stars: 4, updatedAt: nowIso },
-    // 假多夫 YY01
+    { id: 'seed_r14', playerId: uid('YY17'), authorId: uid('YY15'), stars: 4.5, updatedAt: nowIso },
+    // 假多夫 YY01（中段7.4分无称号）
     { id: 'seed_r15', playerId: uid('YY01'), authorId: uid('YY02'), stars: 4, updatedAt: nowIso },
-    { id: 'seed_r16', playerId: uid('YY01'), authorId: uid('YY06'), stars: 3, updatedAt: nowIso },
-    // pg one YY03
-    { id: 'seed_r17', playerId: uid('YY03'), authorId: uid('YY01'), stars: 3, updatedAt: nowIso },
-    { id: 'seed_r18', playerId: uid('YY03'), authorId: uid('YY09'), stars: 2, updatedAt: nowIso },
-    // 王总 YY05
-    { id: 'seed_r19', playerId: uid('YY05'), authorId: uid('YY02'), stars: 5, updatedAt: nowIso },
-    // 樊振东 YY16
-    { id: 'seed_r20', playerId: uid('YY16'), authorId: uid('YY11'), stars: 4, updatedAt: nowIso },
+    { id: 'seed_r16', playerId: uid('YY01'), authorId: uid('YY06'), stars: 3.5, updatedAt: nowIso },
+    // pg one YY03（低分呼吸权警告 + YY01已评2星）
+    { id: 'seed_r17', playerId: uid('YY03'), authorId: uid('YY01'), stars: 2, updatedAt: nowIso },
+    { id: 'seed_r18', playerId: uid('YY03'), authorId: uid('YY09'), stars: 1.5, updatedAt: nowIso },
+    // 科冉 YY10（两极分化 + 6条评论触发话题焦点橙色称号 + YY01已评3.5星）
+    { id: 'seed_r19', playerId: uid('YY10'), authorId: uid('YY01'), stars: 3.5, updatedAt: nowIso },
+    // 王总 YY05（高分神射手）
+    { id: 'seed_r20', playerId: uid('YY05'), authorId: uid('YY02'), stars: 5, updatedAt: nowIso },
   ];
 
   const comments: CommentRecord[] = [
@@ -318,8 +327,8 @@ function createInitialDatabase(): DatabaseSchema {
       authorId: uid('YY08'),
       authorNickname: nick('YY08'),
       authorStars: 5,
-      content: '中距离稳得像机器，只要给他半步空间就是两分，唯一缺点是太早下场买水了。',
-      likedBy: [uid('YY05'), uid('YY09'), uid('YY12')],
+      content: '展现天赋！',
+      likedBy: [uid('YY05'), uid('YY09'), uid('YY12'), uid('YY01'), uid('YY15')],
       replies: [],
       createdAt: new Date(Date.now() - 32 * 60_000).toISOString(),
     },
@@ -390,33 +399,33 @@ function createInitialDatabase(): DatabaseSchema {
     joinedAt: new Date(nowMs - joinedOffsetMin * 60_000).toISOString(),
   });
 
-  // 额外丰富的周榜评分数据（覆盖全部 18 位球手，避免与 seed_r1..20 重复）
+  // 覆盖各种场景的丰富评分分布：高分封神、中段无称号、两极分化热议、低分呼吸权、有分无评、单人评、0分0评
   const existingRatingPairs = new Set(ratings.map((r) => `${r.playerId}::${r.authorId}`));
   const allAccounts = DEFAULT_PLAYER_SEEDS.map((s) => s.account);
   const starPatterns: Record<string, number[]> = {
-    YY08: [5, 5, 5, 4, 5, 5],
-    YY07: [5, 5, 4, 5, 5, 4],
-    YY15: [5, 4, 5, 5, 4, 5],
-    YY17: [5, 4, 5, 4, 5],
-    YY02: [5, 4, 4, 5, 4],
-    YY05: [5, 4, 5, 4, 4],
-    YY01: [4, 4, 3, 5, 4],
-    YY16: [4, 5, 4, 4, 3],
-    YY04: [4, 4, 3, 5, 4],
-    YY06: [4, 3, 4, 4, 5],
-    YY09: [4, 3, 4, 3, 4],
-    YY10: [5, 4, 4, 4, 3],
-    YY11: [4, 4, 3, 4, 3],
-    YY12: [3, 4, 4, 3, 4],
-    YY13: [3, 4, 3, 4, 2],
-    YY14: [4, 3, 4, 4, 3],
-    YY18: [5, 4, 4, 5, 4],
-    YY03: [3, 2, 3, 4, 2],
+    YY08: [5, 5, 5, 4.5, 5],        // 科比：9.6分（高分封神 + 称号 + 超长神评）
+    YY07: [5, 4.5, 5, 4.5],         // 篮球之神：9.3分（高分 + 称号 + 超短神评）
+    YY15: [5, 4.5, 5, 4.5],         // 老詹：9.3分（高分 + 乌鸦坐飞机 + 组织称号）
+    YY17: [5, 4.5, 4.5, 5],         // 篮板王：9.3分（高分 + 篮板怪兽称号）
+    YY05: [5, 4.5, 4, 4.5, 4],      // 王总：8.8分（高分神射手）
+    YY16: [4.5, 4, 4.5, 4, 4],      // 樊振东：8.4分（防守大闸）
+    YY11: [4.5, 4, 4.5, 4],         // 小杰喵：8.5分（有分有称号但0评论 -> 展示底部引导评论条！）
+    YY02: [4, 3.5, 4, 3.5],         // 强哥：7.5分（常规中段无称号 + 有热评）
+    YY01: [4, 3.5, 4, 3.5],         // 假多夫：7.5分（常规中段无称号 + 有热评）
+    YY04: [3.5, 4, 3.5, 3.5],       // 刀郎：7.3分（常规中段无称号 + 有热评）
+    YY10: [5, 5, 2, 1.5, 4, 3.5],   // 科冉：7.0分两极分化 + 6条评论（触发橙色话题焦点称号！）
+    YY12: [3.5, 3.5, 3],            // 启龙：6.7分（无称号 + 0评论 -> 展示底部引导评论条！）
+    YY09: [4.5],                    // YDB：仅1人评分（<2人不发称号）+ 1条短评
+    YY06: [3],                      // 秋天：仅1人评分 + 0评论（展示底部引导评论条！）
+    YY13: [2.5, 2, 1.5, 2.5, 2],    // 小规不叫：4.2分（低分寒冰射手/打铁匠称号）
+    YY03: [2, 1.5, 2.5, 1, 2.5],    // pg one：3.8分（低分呼吸权警告 + 多条爆笑亮回复）
+    YY14: [],                       // 蜘蛛侠：0评分 + 0评论（未评灰星 + -- + 底部引导评论条！）
+    YY18: [],                       // 法拉利：0评分 + 0评论（未评灰星 + -- + 底部引导评论条！）
   };
 
   let mockRatingSeq = 1;
   allAccounts.forEach((targetAcc, tIdx) => {
-    const pattern = starPatterns[targetAcc] ?? [4, 4, 3, 4];
+    const pattern = starPatterns[targetAcc] ?? [];
     let added = 0;
     for (let step = 1; step < allAccounts.length && added < pattern.length; step += 1) {
       const authorAcc = allAccounts[(tIdx + step * 3) % allAccounts.length];
@@ -574,114 +583,132 @@ function createInitialDatabase(): DatabaseSchema {
       target: 'YY04',
       author: 'YY10',
       stars: 4,
-      content: '无球跑动很勤快，底线反跑接球就投，体力真好。',
+      content: '底线反跑跑得很勤快，空位中投也比较稳。',
       likes: ['YY04', 'YY02'],
       offsetMin: 210,
     },
     {
-      target: 'YY06',
-      author: 'YY18',
-      stars: 4,
-      content: '协防盖帽太吓人了，突进禁区总要多看一眼他在不在弱侧。',
-      likes: ['YY06', 'YY17'],
-      offsetMin: 228,
-    },
-    {
       target: 'YY09',
       author: 'YY03',
-      stars: 4,
-      content: '今天45度打板中投连中四球，手感热起来拦不住。',
+      stars: 4.5,
+      content: '手感炸裂',
       likes: ['YY09', 'YY13'],
       offsetMin: 245,
     },
+    // YY10 科冉：6条热议评论（触发话题焦点/园区顶流橙色称号）
     {
       target: 'YY10',
       author: 'YY15',
       stars: 5,
-      content: '三分线外两步就敢拔，关键时刻一点不手软，大心脏射手。',
-      likes: ['YY10', 'YY08', 'YY04'],
-      offsetMin: 275,
-    },
-    {
-      target: 'YY11',
-      author: 'YY16',
-      stars: 4,
-      content: '替补上场立刻提供能量，抢断反击两条龙直接把分差拉开。',
-      likes: ['YY11', 'YY05'],
-      offsetMin: 295,
-    },
-    {
-      target: 'YY12',
-      author: 'YY01',
-      stars: 4,
-      content: '篮板保护和传球都很稳，失误极少，打全场特别放心。',
-      likes: ['YY12', 'YY06'],
-      offsetMin: 320,
-    },
-    {
-      target: 'YY13',
-      author: 'YY09',
-      stars: 3,
-      content: '突破第一步很快，如果终结动作再稳一点就无敌了。',
-      likes: ['YY13', 'YY03'],
-      isAnonymous: true,
-      offsetMin: 350,
-    },
-    {
-      target: 'YY14',
-      author: 'YY12',
-      stars: 4,
-      content: '低位小勾手手感柔和，背身策应也能找到空切队友。',
-      likes: ['YY14', 'YY17'],
-      offsetMin: 380,
-    },
-    {
-      target: 'YY18',
-      author: 'YY08',
-      stars: 5,
-      content: '对抗强度拉满还保持优雅动作，转换进攻终结效率极高。',
-      likes: ['YY18', 'YY07', 'YY15'],
-      offsetMin: 410,
+      content: '上半场超神下半场神鬼莫测，打球全凭玄学但观赏性确实拉满！',
+      likes: ['YY10', 'YY08', 'YY04', 'YY01', 'YY07', 'YY02'],
+      offsetMin: 95,
       replies: [
         {
-          author: 'YY18',
-          replyTo: 'YY08',
-          content: '跟科比哥同场必须拿出百分百状态！',
-          likes: ['YY08'],
-          offsetMin: 392,
+          author: 'YY10',
+          replyTo: 'YY15',
+          content: '神经刀本色，问就是上限乔丹下限路人哈哈哈。',
+          likes: ['YY15', 'YY08'],
+          offsetMin: 80,
         },
       ],
     },
     {
+      target: 'YY10',
+      author: 'YY03',
+      stars: 2,
+      content: '最后一球顶着两个人干拔，队友底角都快站感冒了哥！',
+      likes: ['YY01', 'YY09', 'YY13'],
+      offsetMin: 120,
+    },
+    {
+      target: 'YY10',
+      author: 'YY02',
+      stars: 4,
+      content: '虽然有点上头，但第三节连进两个高难度漂移确实把士气打回来了。',
+      likes: ['YY10', 'YY05'],
+      offsetMin: 155,
+    },
+    {
+      target: 'YY10',
+      author: 'YY07',
+      stars: 3.5,
+      content: '功过相抵，今晚赛后群里绝对绕不开的话题主角。',
+      likes: ['YY08', 'YY17'],
+      offsetMin: 190,
+    },
+    {
+      target: 'YY10',
+      author: 'YY06',
+      stars: 1.5,
+      content: '开盲盒型球手，选他当队友心跳就没低于120过。',
+      likes: ['YY03', 'YY12'],
+      isAnonymous: true,
+      offsetMin: 230,
+    },
+    {
+      target: 'YY10',
+      author: 'YY16',
+      stars: 5,
+      content: '敢打敢拼就完事了，园区就缺这种自带流量的球员！',
+      likes: ['YY10'],
+      offsetMin: 275,
+    },
+    {
+      target: 'YY13',
+      author: 'YY09',
+      stars: 2,
+      content: '热身投篮百分百，一开正赛全打铁，篮筐今天都要被你砸歪了哥。',
+      likes: ['YY01', 'YY03', 'YY08', 'YY10'],
+      isAnonymous: true,
+      offsetMin: 310,
+    },
+    {
+      target: 'YY13',
+      author: 'YY02',
+      stars: 2.5,
+      content: '防守态度还行，但空篮放枪那球已经预定今晚五大囧了。',
+      likes: ['YY06', 'YY15'],
+      offsetMin: 345,
+    },
+    {
       target: 'YY03',
       author: 'YY13',
-      stars: 3,
-      content: '变向节奏确实花哨，就是传球偶尔太极限队友接不住哈哈。',
-      likes: ['YY09', 'YY01'],
+      stars: 1.5,
+      content: '变向节奏花哨得像街头魔术师，就是最后球自己运丢了哈哈哈，对面第六人实锤。',
+      likes: ['YY09', 'YY01', 'YY08', 'YY05', 'YY10'],
       isAnonymous: true,
+      offsetMin: 390,
+    },
+    {
+      target: 'YY03',
+      author: 'YY04',
+      stars: 2,
+      content: '下次约球记得先带两箱水赎罪，打铁声隔壁球场都听见了。',
+      likes: ['YY02', 'YY17'],
       offsetMin: 435,
     },
     {
       target: 'YY07',
       author: 'YY18',
       stars: 5,
-      content: '关键时刻一打一单吃从没失手，真正定海神针。',
-      likes: ['YY07', 'YY08'],
+      content: '罚球线中距离稳得像机器，只要给他半步空间就是两分，关键时刻一打一从没失手。',
+      likes: ['YY07', 'YY08', 'YY05'],
       offsetMin: 520,
     },
     {
       target: 'YY15',
       author: 'YY05',
       stars: 5,
-      content: '打球视野太开阔了，总能在底角最舒服的位置接到他的传球。',
-      likes: ['YY15', 'YY10'],
+      content: '打球视野太开阔了，总能在底角最舒服的位置接到他的手术刀传球。',
+      likes: ['YY15', 'YY10', 'YY17'],
       offsetMin: 560,
     },
     {
       target: 'YY17',
       author: 'YY04',
-      stars: 4,
-      content: '跟他抢篮板像撞在一堵墙上，卡位太扎实了。',
+      stars: 4.5,
+      content: '跟他抢篮板像撞在一堵墙上，前场板卡位太扎实了。',
       likes: ['YY17', 'YY02'],
       isAnonymous: true,
       offsetMin: 615,
@@ -689,8 +716,8 @@ function createInitialDatabase(): DatabaseSchema {
     {
       target: 'YY02',
       author: 'YY11',
-      stars: 4,
-      content: '防守指挥很到位，一直提醒队友换防和补位。',
+      stars: 3.5,
+      content: '防守沟通很到位，一直在提醒队友换防和补位。',
       likes: ['YY02', 'YY07'],
       offsetMin: 690,
     },
@@ -2216,9 +2243,9 @@ export class ParkHupuStore {
     if (
       input.avatarPreset !== undefined &&
       input.avatarPreset.trim() !== '' &&
-      !isValidSpectatorAvatarPreset(input.avatarPreset)
+      !isValidAnyAvatarPreset(input.avatarPreset)
     ) {
-      return { ok: false, error: '请选择有效的游客头像样式' };
+      return { ok: false, error: '请选择有效的头像样式' };
     }
 
     const cleanNickname = input.nickname.trim().replace(/\s+/g, ' ');
@@ -2231,8 +2258,8 @@ export class ParkHupuStore {
         ? normalizeAvatarBg(input.avatarBg)
         : undefined;
     const avatarPreset = isSpectator
-      ? normalizeSpectatorAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
-      : undefined;
+      ? normalizeAnyAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
+      : normalizeCustomAvatarPreset(input.avatarPreset);
 
     const newUser: StoredUser = {
       id: `player_${crypto.randomUUID().slice(0, 8)}`,
@@ -2307,6 +2334,7 @@ export class ParkHupuStore {
           slot.nickname = stored.nickname;
           slot.jerseyNumber = stored.jerseyNumber;
           slot.avatarBg = stored.avatarBg;
+          slot.avatarPreset = resolvedPreset;
         }
       }
       for (const slot of room.blueTeam) {
@@ -2314,6 +2342,7 @@ export class ParkHupuStore {
           slot.nickname = stored.nickname;
           slot.jerseyNumber = stored.jerseyNumber;
           slot.avatarBg = stored.avatarBg;
+          slot.avatarPreset = resolvedPreset;
         }
       }
       for (const extraTeam of room.extraTeams ?? []) {
@@ -2322,6 +2351,7 @@ export class ParkHupuStore {
             slot.nickname = stored.nickname;
             slot.jerseyNumber = stored.jerseyNumber;
             slot.avatarBg = stored.avatarBg;
+            slot.avatarPreset = resolvedPreset;
           }
         }
       }
@@ -2330,6 +2360,7 @@ export class ParkHupuStore {
           sub.nickname = stored.nickname;
           sub.jerseyNumber = stored.jerseyNumber;
           sub.avatarBg = stored.avatarBg;
+          sub.avatarPreset = resolvedPreset;
         }
       }
       for (const member of room.diningMembers ?? []) {
@@ -2415,11 +2446,18 @@ export class ParkHupuStore {
     if (input.avatarBg !== undefined) {
       stored.avatarBg = input.avatarBg.trim() === '' ? undefined : normalizeAvatarBg(input.avatarBg);
     }
-    if (input.avatarPreset !== undefined && stored.role === 'spectator') {
-      stored.avatarPreset =
-        input.avatarPreset.trim() === ''
-          ? getDefaultSpectatorAvatarPreset(stored.id || stored.nickname)
-          : normalizeSpectatorAvatarPreset(input.avatarPreset);
+    if (input.avatarPreset !== undefined) {
+      if (stored.role === 'spectator') {
+        stored.avatarPreset =
+          input.avatarPreset.trim() === ''
+            ? getDefaultSpectatorAvatarPreset(stored.id || stored.nickname)
+            : normalizeAnyAvatarPreset(input.avatarPreset);
+      } else if (!stored.hiddenFromRoster) {
+        stored.avatarPreset =
+          input.avatarPreset.trim() === ''
+            ? undefined
+            : normalizeCustomAvatarPreset(input.avatarPreset);
+      }
     }
 
     this.syncUserDisplayReferences(stored);
@@ -2797,22 +2835,69 @@ export class ParkHupuStore {
 
   public markNotificationsRead(
     actor: PublicPlayer,
-    options: { notificationId?: string; all?: boolean },
-  ): { ok: true; markedCount: number } | { ok: false; status: number; error: string } {
+    options: { notificationId?: string; notificationIds?: string[]; all?: boolean },
+  ):
+    | { ok: true; markedCount: number; markedIds: string[]; unreadNotificationCount: number }
+    | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     if (!Array.isArray(this.db.notifications)) {
       this.db.notifications = [];
     }
-    let markedCount = 0;
+    const notificationsList = this.db.notifications;
+    const countActorUnread = (): number => {
+      let unread = 0;
+      for (const n of notificationsList) {
+        if (n.recipientId === actor.id && !n.read) unread += 1;
+      }
+      return unread;
+    };
+
+    const markedIds: string[] = [];
     if (options.all) {
       for (const n of this.db.notifications) {
         if (n.recipientId === actor.id && !n.read) {
           n.read = true;
-          markedCount += 1;
+          markedIds.push(n.id);
         }
       }
-      if (markedCount > 0) this.saveToDisk();
-      return { ok: true, markedCount };
+      if (markedIds.length > 0) this.saveToDisk();
+      return {
+        ok: true,
+        markedCount: markedIds.length,
+        markedIds,
+        unreadNotificationCount: countActorUnread(),
+      };
+    }
+
+    if (Array.isArray(options.notificationIds)) {
+      const idSet = new Set<string>();
+      for (const rawId of options.notificationIds) {
+        if (typeof rawId !== 'string') continue;
+        const clean = rawId.trim();
+        if (clean) idSet.add(clean);
+        if (idSet.size >= 100) break;
+      }
+      if (idSet.size === 0) {
+        return {
+          ok: true,
+          markedCount: 0,
+          markedIds: [],
+          unreadNotificationCount: countActorUnread(),
+        };
+      }
+      for (const n of this.db.notifications) {
+        if (idSet.has(n.id) && n.recipientId === actor.id && !n.read) {
+          n.read = true;
+          markedIds.push(n.id);
+        }
+      }
+      if (markedIds.length > 0) this.saveToDisk();
+      return {
+        ok: true,
+        markedCount: markedIds.length,
+        markedIds,
+        unreadNotificationCount: countActorUnread(),
+      };
     }
 
     const cleanId = String(options.notificationId ?? '').trim();
@@ -2828,10 +2913,15 @@ export class ParkHupuStore {
     }
     if (!target.read) {
       target.read = true;
-      markedCount = 1;
+      markedIds.push(target.id);
       this.saveToDisk();
     }
-    return { ok: true, markedCount };
+    return {
+      ok: true,
+      markedCount: markedIds.length,
+      markedIds,
+      unreadNotificationCount: countActorUnread(),
+    };
   }
 
   public getUserPublicById(userId: string): PublicPlayer | null {
@@ -3635,6 +3725,41 @@ export class ParkHupuStore {
       kickedMember,
       newCreator: result.newCreator,
     };
+  }
+
+  public setRoomCaptain(
+    actor: PublicPlayer,
+    roomId: string,
+    side: RoomCaptainSide,
+    targetUserId: string | null,
+  ):
+    | { ok: true; room: MatchRoom; assignedUserId: string | null }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    const room = this.db.rooms[idx];
+    if (isDiningRoom(room)) {
+      return { ok: false, error: '约饭局不支持设置队长', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可设置队长', status: 403 };
+    }
+    if (side !== 'red' && side !== 'blue') {
+      return { ok: false, error: '无效的队伍方向', status: 400 };
+    }
+
+    const result = setRoomCaptainInRoom(room, side, targetUserId);
+    if (!result.ok) {
+      return { ok: false, error: result.error, status: 400 };
+    }
+
+    this.db.rooms[idx] = result.room;
+    this.saveToDisk();
+    return { ok: true, room: result.room, assignedUserId: result.assignedUserId };
   }
 
   public updateRoom(
@@ -5216,8 +5341,8 @@ export class ParkHupuStore {
         : undefined;
     const avatarPreset =
       requestedRole === 'spectator'
-        ? normalizeSpectatorAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
-        : undefined;
+        ? normalizeAnyAvatarPreset(input.avatarPreset) ?? pickRandomSpectatorAvatarPreset()
+        : normalizeCustomAvatarPreset(input.avatarPreset);
 
     const newUser: StoredUser = {
       id: `player_${crypto.randomUUID().slice(0, 8)}`,
@@ -5344,8 +5469,8 @@ export class ParkHupuStore {
         target.avatarPreset =
           input.avatarPreset.trim() === ''
             ? getDefaultSpectatorAvatarPreset(target.id || target.nickname)
-            : normalizeSpectatorAvatarPreset(input.avatarPreset);
-      } else if (!normalizeSpectatorAvatarPreset(target.avatarPreset)) {
+            : normalizeAnyAvatarPreset(input.avatarPreset);
+      } else if (!normalizeAnyAvatarPreset(target.avatarPreset)) {
         target.avatarPreset = getDefaultSpectatorAvatarPreset(target.id || target.nickname);
       }
 
@@ -5379,7 +5504,14 @@ export class ParkHupuStore {
         this.db.rooms = nextRooms;
       }
     } else {
-      target.avatarPreset = undefined;
+      if (input.avatarPreset !== undefined) {
+        target.avatarPreset =
+          input.avatarPreset.trim() === ''
+            ? undefined
+            : normalizeCustomAvatarPreset(input.avatarPreset);
+      } else if (changingRole) {
+        target.avatarPreset = normalizeCustomAvatarPreset(target.avatarPreset);
+      }
       if (input.jerseyNumber !== undefined && input.jerseyNumber !== '--') {
         target.jerseyNumber = formatJerseyNumber(input.jerseyNumber);
       } else if (formatJerseyNumber(target.jerseyNumber) === '--') {

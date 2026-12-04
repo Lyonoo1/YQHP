@@ -328,7 +328,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
         )}
 
         {/* Action Body */}
-        <div className="mt-4 space-y-3 overflow-y-auto flex-1">
+        <div className="mt-4 space-y-3 overflow-y-auto app-scroll flex-1">
           {currentUser?.role === 'spectator' && !showSwitchLogin ? (
             <div className="space-y-3" data-testid="spectator-invite-readonly">
               <p className="text-xs text-[#3730A3] bg-[#EEF2FF] border border-[#C7D2FE] rounded-xl px-3 py-2.5 leading-relaxed">

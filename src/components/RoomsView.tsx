@@ -16,6 +16,7 @@ import {
   History,
   ChevronRight,
   Search,
+  Shield,
   Star,
   UtensilsCrossed,
   X,
@@ -33,6 +34,7 @@ import {
   canDeleteRoomHistory,
   canKickRoomMember,
   canManageRoom,
+  canManageRoomCaptain,
   DINING_CAPACITY_PRESETS,
   DINING_COST_MODE_LABELS,
   DINING_DEFAULT_CAPACITY,
@@ -49,6 +51,7 @@ import {
   getPerTeamBenchLimit,
   getRecentEndedMatchBannerState,
   getRoomAllStarterMembers,
+  getRoomCaptainId,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
   getRoomTeamCount,
@@ -212,6 +215,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       null
     );
   }, [postMatchRateRoomId, roomHistory, rooms]);
+
+  const [captainModalRoomId, setCaptainModalRoomId] = useState<string | null>(null);
+  const [savingCaptainKey, setSavingCaptainKey] = useState<string | null>(null);
+
+  const captainModalRoom = useMemo(() => {
+    if (!captainModalRoomId) return null;
+    return rooms.find((r) => r.id === captainModalRoomId) ?? null;
+  }, [captainModalRoomId, rooms]);
 
   const sortedRooms = useMemo(() => sortActiveRoomsBySchedule(rooms), [rooms]);
 
@@ -721,6 +732,38 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       onToast(err instanceof Error ? err.message : '移出失败');
     } finally {
       setKicking(false);
+      setBusyRoomId(null);
+    }
+  };
+
+  const handleToggleRoomCaptain = async (
+    room: MatchRoom,
+    side: 'red' | 'blue',
+    member: RoomSlotMember,
+  ) => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const currentCaptainId = getRoomCaptainId(room, side);
+    const isAlreadyCaptain = currentCaptainId === member.userId;
+    const nextUserId = isAlreadyCaptain ? null : member.userId;
+    const key = `${room.id}:${side}:${member.userId}`;
+    setSavingCaptainKey(key);
+    setBusyRoomId(room.id);
+    try {
+      const next = await api.setRoomCaptain(room.id, side, nextUserId);
+      onDataUpdate(next);
+      const sideLabel = side === 'red' ? '红队' : '蓝队';
+      onToast(
+        isAlreadyCaptain
+          ? `已取消${sideLabel}队长`
+          : `已将 ${member.nickname} 设为${sideLabel}队长`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '设置队长失败');
+    } finally {
+      setSavingCaptainKey(null);
       setBusyRoomId(null);
     }
   };
@@ -1363,9 +1406,58 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                     {/* Multi-Team Custom Lobby Grid (2 columns per row) */}
                     <div className="p-3 bg-[#FAFBFD]">
+                      {room.mode === 'full_5v5' && (() => {
+                        const redCapId = getRoomCaptainId(room, 'red');
+                        const blueCapId = getRoomCaptainId(room, 'blue');
+                        const canSetCaptain = canManageRoomCaptain(currentUser, room);
+                        if (!canSetCaptain && !redCapId && !blueCapId) return null;
+                        const allRoomMembers = [...getRoomAllStarterMembers(room), ...room.bench];
+                        const redCapName = redCapId
+                          ? allRoomMembers.find((m) => m.userId === redCapId)?.nickname ?? null
+                          : null;
+                        const blueCapName = blueCapId
+                          ? allRoomMembers.find((m) => m.userId === blueCapId)?.nickname ?? null
+                          : null;
+                        return (
+                          <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2">
+                            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0 text-[11px]">
+                              <span className="inline-flex items-center gap-1 text-[#6B7280] min-w-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#C60100] shrink-0" />
+                                <span className="shrink-0">红队长</span>
+                                <span className={`font-semibold truncate ${redCapName ? 'text-[#C60100]' : 'text-[#9CA3AF]'}`}>
+                                  {redCapName ?? '待定'}
+                                </span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[#6B7280] min-w-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
+                                <span className="shrink-0">蓝队长</span>
+                                <span className={`font-semibold truncate ${blueCapName ? 'text-[#1D4ED8]' : 'text-[#9CA3AF]'}`}>
+                                  {blueCapName ?? '待定'}
+                                </span>
+                              </span>
+                            </div>
+                            {canSetCaptain && (
+                              <button
+                                type="button"
+                                data-testid={`room-captain-btn-${room.id}`}
+                                onClick={() => setCaptainModalRoomId(room.id)}
+                                aria-label={`设置 ${room.title} 红蓝队队长`}
+                                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[11px] font-semibold text-[#1D1D1F] transition-all"
+                              >
+                                <Shield className="w-3 h-3 text-[#C60100]" aria-hidden="true" />
+                                <span>设队长</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="grid grid-cols-2 gap-2.5">
                         {roomTeams.map((team) => {
                           const teamFilled = team.members.filter(Boolean).length;
+                          const teamCaptainId =
+                            room.mode === 'full_5v5' && (team.slot === 'red' || team.slot === 'blue')
+                              ? getRoomCaptainId(room, team.slot)
+                              : null;
                           return (
                             <div key={team.slot} className="space-y-1.5">
                               <div className="flex items-center justify-between px-1">
@@ -1387,6 +1479,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               {team.members.map((member, slotIdx) => {
                                 const isMe = member?.userId === currentUser?.id;
                                 const isRoomHost = member?.userId === room.creatorId;
+                                const isCaptain = Boolean(
+                                  member && teamCaptainId && member.userId === teamCaptainId,
+                                );
                                 if (member) {
                                   const canKick = canKickRoomMember(
                                     currentUser,
@@ -1394,13 +1489,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     member.userId,
                                     now,
                                   );
+                                  const captainCardAccent = isCaptain
+                                    ? team.slot === 'red'
+                                      ? 'border-[#FCA5A5] bg-[#FFFDFD]'
+                                      : 'border-[#93C5FD] bg-[#FBFDFF]'
+                                    : 'border-[#E6E8EC] bg-white';
                                   return (
                                     <div
                                       key={`${team.slot}-${slotIdx}`}
                                       className={`min-h-[46px] ${
                                         canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                                      } py-1.5 rounded-xl bg-white border flex items-center ${
-                                        isMe ? team.theme.meBorder : 'border-[#E6E8EC]'
+                                      } py-1.5 rounded-xl border flex items-center ${
+                                        isMe ? `bg-white ${team.theme.meBorder}` : captainCardAccent
                                       }`}
                                     >
                                       <button
@@ -1413,6 +1513,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                           nickname={member.nickname}
                                           jerseyNumber={member.jerseyNumber}
                                           avatarBg={member.avatarBg}
+                                          avatarPreset={member.avatarPreset}
+                                          role={member.role}
                                           size="sm"
                                         />
                                       </button>
@@ -1428,9 +1530,24 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                             </span>
                                           )}
                                         </div>
-                                        <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap mt-0.5">
-                                          {isMe ? '我' : `${slotIdx + 1}号位`}
-                                        </p>
+                                        <div className="flex items-center gap-1 mt-0.5 min-w-0">
+                                          {isCaptain && (
+                                            <span
+                                              data-testid={`captain-tag-${team.slot}-${member.userId}`}
+                                              className={`inline-flex items-center gap-0.5 px-1 py-[1.5px] rounded text-[9px] font-bold leading-none shrink-0 border ${
+                                                team.slot === 'red'
+                                                  ? 'bg-[#FEF2F2] border-[#FCA5A5] text-[#C60100]'
+                                                  : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                                              }`}
+                                            >
+                                              <Shield className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                              队长
+                                            </span>
+                                          )}
+                                          <p className="text-[10px] text-[#9CA3AF] leading-none whitespace-nowrap">
+                                            {isMe ? '我' : `${slotIdx + 1}号位`}
+                                          </p>
+                                        </div>
                                       </div>
                                       {canKick && (
                                         <button
@@ -1520,6 +1637,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           side: 'red' | 'blue' | 'unassigned',
                         ) => {
                           const isSubHost = sub.userId === room.creatorId;
+                          const isSubCaptain =
+                            room.mode === 'full_5v5' &&
+                            (side === 'red' || side === 'blue') &&
+                            getRoomCaptainId(room, side) === sub.userId;
                           const canKickSub = canKickRoomMember(
                             currentUser,
                             room,
@@ -1555,6 +1676,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   nickname={sub.nickname}
                                   jerseyNumber={sub.jerseyNumber}
                                   avatarBg={sub.avatarBg}
+                                  avatarPreset={sub.avatarPreset}
+                                  role={sub.role}
                                   size="sm"
                                 />
                               </button>
@@ -1562,11 +1685,28 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 <span className="block text-xs font-medium text-[#141518] truncate">
                                   {sub.nickname}
                                 </span>
-                                {isSubHost && (
-                                  <span className="mt-0.5 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
-                                    <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                    房主
-                                  </span>
+                                {(isSubCaptain || isSubHost) && (
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                    {isSubCaptain && (
+                                      <span
+                                        data-testid={`captain-tag-${side}-${sub.userId}`}
+                                        className={`inline-flex items-center gap-0.5 px-1 py-[1.5px] rounded text-[9px] font-bold leading-none shrink-0 border ${
+                                          side === 'red'
+                                            ? 'bg-[#FEF2F2] border-[#FCA5A5] text-[#C60100]'
+                                            : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                                        }`}
+                                      >
+                                        <Shield className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        队长
+                                      </span>
+                                    )}
+                                    {isSubHost && (
+                                      <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
+                                        <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                        房主
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                               {canKickSub && (
@@ -2175,6 +2315,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           const teamMembers = team.members.filter(
                             (m): m is NonNullable<typeof m> => Boolean(m),
                           );
+                          const histCaptainId =
+                            room.mode === 'full_5v5' && (team.slot === 'red' || team.slot === 'blue')
+                              ? getRoomCaptainId(room, team.slot)
+                              : null;
                           return (
                             <div key={`hist-${team.slot}`} className="space-y-1.5">
                               <span className={`block px-1 text-xs font-bold ${team.theme.text}`}>
@@ -2187,7 +2331,22 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               ) : (
                                 teamMembers.map((member, idx) => {
                                   const isHost = member.userId === room.creatorId;
+                                  const isHistCaptain = Boolean(
+                                    histCaptainId && member.userId === histCaptainId,
+                                  );
                                   const isDeleted = member.userId === 'deleted';
+                                  const captainBadge = isHistCaptain ? (
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 px-1 py-[1.5px] rounded text-[9px] font-bold leading-none shrink-0 border ${
+                                        team.slot === 'red'
+                                          ? 'bg-[#FEF2F2] border-[#FCA5A5] text-[#C60100]'
+                                          : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                                      }`}
+                                    >
+                                      <Shield className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      队长
+                                    </span>
+                                  ) : null;
                                   if (isDeleted) {
                                     return (
                                       <div
@@ -2198,12 +2357,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                           nickname={member.nickname}
                                           jerseyNumber={member.jerseyNumber}
                                           avatarBg={member.avatarBg}
+                                          avatarPreset={member.avatarPreset}
+                                          role={member.role}
                                           size="sm"
                                         />
-                                        <div className="min-w-0 flex-1 flex items-center gap-1">
+                                        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1">
                                           <span className="text-xs font-semibold text-[#141518] truncate">
                                             {member.nickname}
                                           </span>
+                                          {captainBadge}
                                           {isHost && (
                                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                               <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2230,10 +2392,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         role={member.role}
                                         size="sm"
                                       />
-                                      <div className="min-w-0 flex-1 flex items-center gap-1">
+                                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1">
                                         <span className="text-xs font-semibold text-[#141518] truncate">
                                           {member.nickname}
                                         </span>
+                                        {captainBadge}
                                         {isHost && (
                                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                             <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2258,6 +2421,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           <div className="grid grid-cols-2 gap-1.5">
                             {room.bench.map((sub, idx) => {
                               const isSubHost = sub.userId === room.creatorId;
+                              const isHistSubCaptain =
+                                room.mode === 'full_5v5' &&
+                                (sub.benchTeam === 'red' || sub.benchTeam === 'blue') &&
+                                getRoomCaptainId(room, sub.benchTeam) === sub.userId;
                               const isDeleted = sub.userId === 'deleted';
                               const benchBorder =
                                 sub.benchTeam === 'red'
@@ -2275,6 +2442,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     蓝替
                                   </span>
                                 ) : null;
+                              const histSubCaptainBadge = isHistSubCaptain ? (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1 py-[1.5px] rounded text-[9px] font-bold leading-none shrink-0 border ${
+                                    sub.benchTeam === 'red'
+                                      ? 'bg-[#FEF2F2] border-[#FCA5A5] text-[#C60100]'
+                                      : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                                  }`}
+                                >
+                                  <Shield className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                  队长
+                                </span>
+                              ) : null;
                               if (isDeleted) {
                                 return (
                                   <div
@@ -2285,13 +2464,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       nickname={sub.nickname}
                                       jerseyNumber={sub.jerseyNumber}
                                       avatarBg={sub.avatarBg}
+                                      avatarPreset={sub.avatarPreset}
+                                      role={sub.role}
                                       size="sm"
                                     />
-                                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
                                       <span className="text-xs font-medium text-[#141518] truncate">
                                         {sub.nickname}
                                       </span>
                                       {benchBadge}
+                                      {histSubCaptainBadge}
                                       {isSubHost && (
                                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                           <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -2318,11 +2500,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     role={sub.role}
                                     size="sm"
                                   />
-                                  <div className="flex items-center gap-1 min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
                                     <span className="text-xs font-medium text-[#141518] truncate">
                                       {sub.nickname}
                                     </span>
                                     {benchBadge}
+                                    {histSubCaptainBadge}
                                     {isSubHost && (
                                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold leading-none shrink-0">
                                         <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -3360,6 +3543,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               nickname={kickTarget.member.nickname}
               jerseyNumber={kickTarget.member.jerseyNumber}
               avatarBg={kickTarget.member.avatarBg}
+              avatarPreset={kickTarget.member.avatarPreset}
+              role={kickTarget.member.role}
               size="md"
             />
             <div className="min-w-0 flex-1">
@@ -3493,6 +3678,165 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           </form>
         </BottomSheetModal>
       )}
+
+      {/* 5v5 Team Captain Picker Modal (unified BottomSheetModal, no X icon) */}
+      {captainModalRoom && captainModalRoom.mode === 'full_5v5' && (() => {
+        const redCaptainId = getRoomCaptainId(captainModalRoom, 'red');
+        const blueCaptainId = getRoomCaptainId(captainModalRoom, 'blue');
+        const { red: redBench, blue: blueBench } = getBenchMembersBySide(captainModalRoom);
+        const sideConfigs: Array<{
+          side: 'red' | 'blue';
+          label: string;
+          captainId: string | null;
+          members: Array<{ member: RoomSlotMember; seatLabel: string }>;
+          titleColor: string;
+          dotColor: string;
+          activeBg: string;
+          badgeClass: string;
+        }> = [
+          {
+            side: 'red',
+            label: '红队队长',
+            captainId: redCaptainId,
+            members: [
+              ...captainModalRoom.redTeam
+                .map((m, i) => (m ? { member: m, seatLabel: `${i + 1}号位` } : null))
+                .filter((x): x is { member: RoomSlotMember; seatLabel: string } => Boolean(x)),
+              ...redBench.map((m) => ({ member: m, seatLabel: '红队替补' })),
+            ],
+            titleColor: 'text-[#C60100]',
+            dotColor: 'bg-[#C60100]',
+            activeBg: 'border-[#FCA5A5] bg-[#FEF2F2]/70',
+            badgeClass: 'bg-[#FEF2F2] border-[#FCA5A5] text-[#C60100]',
+          },
+          {
+            side: 'blue',
+            label: '蓝队队长',
+            captainId: blueCaptainId,
+            members: [
+              ...captainModalRoom.blueTeam
+                .map((m, i) => (m ? { member: m, seatLabel: `${i + 1}号位` } : null))
+                .filter((x): x is { member: RoomSlotMember; seatLabel: string } => Boolean(x)),
+              ...blueBench.map((m) => ({ member: m, seatLabel: '蓝队替补' })),
+            ],
+            titleColor: 'text-[#1D4ED8]',
+            dotColor: 'bg-[#1D4ED8]',
+            activeBg: 'border-[#93C5FD] bg-[#EFF6FF]/70',
+            badgeClass: 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]',
+          },
+        ];
+
+        return (
+          <BottomSheetModal
+            ariaLabel={`设置 ${captainModalRoom.title} 5v5 队长`}
+            onClose={() => {
+              if (!savingCaptainKey) setCaptainModalRoomId(null);
+            }}
+            dismissDisabled={Boolean(savingCaptainKey)}
+            zIndexClass="z-50"
+            panelClassName="w-full max-w-[440px] max-h-[82dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-3 pb-6 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div data-sheet-drag-zone="true" className="mb-3.5 shrink-0">
+              <h3 className="text-[16px] font-bold text-[#1D1D1F] flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
+                <span>设置 5v5 队长</span>
+              </h3>
+              <p className="text-[11px] text-[#86868B] mt-0.5 truncate">
+                {captainModalRoom.title} · 点击球手设为本队队长，再次点击可取消
+              </p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto app-scroll space-y-4 pr-0.5">
+              {sideConfigs.map((cfg) => (
+                <div key={cfg.side} className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className={`text-xs font-bold flex items-center gap-1.5 ${cfg.titleColor}`}>
+                      <span className={`w-2 h-2 rounded-full ${cfg.dotColor}`} />
+                      {cfg.label}
+                    </span>
+                    <span className="text-[11px] text-[#86868B]">
+                      {cfg.captainId ? '已指定 1 位队长' : '未指定'}
+                    </span>
+                  </div>
+
+                  {cfg.members.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#E6E8EC] bg-[#FAFBFD] py-3.5 text-center text-xs text-[#9CA3AF]">
+                      暂无已入座球手
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {cfg.members.map(({ member, seatLabel }) => {
+                        const isCaptain = cfg.captainId === member.userId;
+                        const rowKey = `${captainModalRoom.id}:${cfg.side}:${member.userId}`;
+                        const isSavingThis = savingCaptainKey === rowKey;
+                        return (
+                          <button
+                            key={`${cfg.side}-${member.userId}`}
+                            type="button"
+                            disabled={Boolean(savingCaptainKey)}
+                            data-testid={`captain-option-${cfg.side}-${member.userId}`}
+                            aria-pressed={isCaptain}
+                            onClick={() =>
+                              handleToggleRoomCaptain(captainModalRoom, cfg.side, member)
+                            }
+                            className={`w-full px-3 py-2 rounded-xl border flex items-center gap-2.5 text-left transition-all active:scale-[0.99] disabled:opacity-60 ${
+                              isCaptain
+                                ? cfg.activeBg
+                                : 'border-[#E6E8EC] bg-white hover:bg-[#FAFBFD]'
+                            }`}
+                          >
+                            <PlayerAvatar
+                              nickname={member.nickname}
+                              jerseyNumber={member.jerseyNumber}
+                              avatarBg={member.avatarBg}
+                              avatarPreset={member.avatarPreset}
+                              role={member.role}
+                              size="sm"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13px] font-semibold text-[#1D1D1F] truncate">
+                                {member.nickname}
+                              </p>
+                              <p className="text-[11px] text-[#86868B]">{seatLabel}</p>
+                            </div>
+                            {isSavingThis ? (
+                              <span className="text-[11px] font-medium text-[#86868B] shrink-0">
+                                保存中...
+                              </span>
+                            ) : isCaptain ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold shrink-0 ${cfg.badgeClass}`}
+                              >
+                                <Shield className="w-3 h-3" aria-hidden="true" />
+                                队长
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium text-[#86868B] shrink-0">
+                                设为队长
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 pt-2 border-t border-[#F0F2F5] shrink-0">
+              <button
+                type="button"
+                disabled={Boolean(savingCaptainKey)}
+                onClick={() => setCaptainModalRoomId(null)}
+                className="w-full min-h-[44px] rounded-xl bg-[#F5F5F7] hover:bg-[#ECEEF2] text-sm font-semibold text-[#1D1D1F] transition-colors"
+              >
+                完成
+              </button>
+            </div>
+          </BottomSheetModal>
+        );
+      })()}
 
       {/* Post-Match Quick Teammate Rating Drawer */}
       <PostMatchRateSheet

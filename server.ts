@@ -621,13 +621,24 @@ async function startServer() {
   });
 
   router.post('/api/notifications/read', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { notificationId, all } = req.body ?? {};
+    const { notificationId, notificationIds, all } = req.body ?? {};
     const result = store.markNotificationsRead(req.user!, {
       notificationId: typeof notificationId === 'string' ? notificationId : undefined,
+      notificationIds: Array.isArray(notificationIds)
+        ? notificationIds.filter((id): id is string => typeof id === 'string')
+        : undefined,
       all: Boolean(all),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
+      return;
+    }
+    if (req.query.compact === '1') {
+      res.json({
+        ok: true,
+        markedIds: result.markedIds,
+        unreadNotificationCount: result.unreadNotificationCount,
+      });
       return;
     }
     res.json(store.getBootstrap(req.user!));
@@ -737,6 +748,29 @@ async function startServer() {
       res.json(store.getBootstrap(req.user!));
     },
   );
+
+  router.patch('/api/rooms/:roomId/captain', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { side, userId } = req.body ?? {};
+    if (side !== 'red' && side !== 'blue') {
+      res.status(400).json({ error: '无效的队伍参数' });
+      return;
+    }
+    if (userId !== null && typeof userId !== 'string') {
+      res.status(400).json({ error: '无效的球手参数' });
+      return;
+    }
+    const result = store.setRoomCaptain(
+      req.user!,
+      String(req.params.roomId),
+      side,
+      userId,
+    );
+    if (!result.ok) {
+      res.status(result.status ?? 400).json({ error: result.error });
+      return;
+    }
+    res.json(store.getBootstrap(req.user!));
+  });
 
   router.patch('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const {

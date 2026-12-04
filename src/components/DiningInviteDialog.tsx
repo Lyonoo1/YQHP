@@ -167,7 +167,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
         </div>
       </div>
 
-      <div className="space-y-3 overflow-y-auto flex-1 pr-0.5">
+      <div className="space-y-3 overflow-y-auto app-scroll flex-1 pr-0.5">
         {loading || !resolved ? (
           <div className="py-10 text-center space-y-2">
             <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#C60100] border-t-transparent animate-spin" />

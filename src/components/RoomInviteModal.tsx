@@ -433,7 +433,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
       {/* Registered Players List */}
       <div
-        className="flex-1 overflow-y-auto divide-y divide-[#F0F2F5] min-h-[210px] pr-0.5"
+        className="flex-1 overflow-y-auto app-scroll divide-y divide-[#F0F2F5] min-h-[210px] pr-0.5"
         aria-label={dining ? '可邀请的好友名单' : '可邀请的球手名单'}
       >
         {filteredPlayers.length === 0 ? (

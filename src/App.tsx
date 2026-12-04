@@ -12,23 +12,29 @@ import {
   isValidBootstrapResponse,
   parseDiningInviteSearch,
   parseRoomInviteSearch,
+  starsToHupuScore,
   type ParsedRoomInviteLink,
 } from './shared/scoring';
 import type {
   AiPublicStatus,
   BootstrapResponse,
+  CommentRecord,
   LeaderboardSort,
   PlayerPatchResponse,
+  PlayerSummary,
   PublicPlayer,
+  UserNotification,
 } from './shared/types';
 import { AiChatSheet } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
+import { CommentPosterModal } from './components/CommentPosterModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
 import { LeaderboardView } from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
-import { PlayerDetailSheet } from './components/PlayerDetailSheet';
+import { PlayerDetailSheet, type CommentFocusTarget } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
+import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
@@ -81,6 +87,17 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [focusCommentTarget, setFocusCommentTarget] = useState<CommentFocusTarget | null>(null);
+  const [rateComposerTarget, setRateComposerTarget] = useState<{
+    playerId: string;
+    autoFocusComment: boolean;
+  } | null>(null);
+  const [shareCommentTarget, setShareCommentTarget] = useState<{
+    playerId: string;
+    comment: CommentRecord;
+  } | null>(null);
+  const [directRatingPlayerId, setDirectRatingPlayerId] = useState<string | null>(null);
+  const [optimisticStarsByPlayer, setOptimisticStarsByPlayer] = useState<Record<string, number>>({});
   const [activityPlayerId, setActivityPlayerId] = useState<string | null>(null);
   const [focusRoomRequest, setFocusRoomRequest] = useState<{ roomId: string; seq: number } | null>(
     null,
@@ -282,14 +299,151 @@ export default function App() {
     });
   }, []);
 
-  const handleCloseSelectedPlayer = useCallback(() => setSelectedPlayerId(null), []);
+  const handleCloseSelectedPlayer = useCallback(() => {
+    setSelectedPlayerId(null);
+    setFocusCommentTarget(null);
+  }, []);
   const handleRequireLogin = useCallback(() => openAuth('login'), [openAuth]);
   const handleViewActivity = useCallback((id: string) => setActivityPlayerId(id), []);
+
+  const handleOpenCommentComposer = useCallback(
+    (player: PlayerSummary) => {
+      if (!data?.currentUser) {
+        showToast('登录后即可发表评论');
+        openAuth('login');
+        return;
+      }
+      setRateComposerTarget({ playerId: player.id, autoFocusComment: true });
+    },
+    [data?.currentUser, openAuth, showToast],
+  );
+
+  const handleShareComment = useCallback((player: PlayerSummary, comment: CommentRecord) => {
+    setShareCommentTarget({ playerId: player.id, comment });
+  }, []);
+
+  const handleShareTopComment = useCallback(
+    (player: PlayerSummary) => {
+      if (!player.topComment) return;
+      const list = data?.commentsByPlayer[player.id] ?? [];
+      const exact = list.find((c) => c.id === player.topComment?.id);
+      const commentRecord: CommentRecord = exact ?? {
+        id: player.topComment.id,
+        playerId: player.id,
+        authorId: player.topComment.anonymous ? 'anonymous' : '',
+        authorNickname: player.topComment.authorNickname,
+        authorStars: null,
+        anonymous: Boolean(player.topComment.anonymous),
+        content: player.topComment.content,
+        createdAt: new Date().toISOString(),
+        likedBy: Array.from({ length: player.topComment.likeCount }, (_, i) => `like_${i}`),
+        replies: [],
+      };
+      setShareCommentTarget({ playerId: player.id, comment: commentRecord });
+    },
+    [data?.commentsByPlayer],
+  );
+
+  const handleDirectCardRate = useCallback(
+    async (player: PlayerSummary, stars: number) => {
+      if (!data?.currentUser) {
+        openAuth('login');
+        return;
+      }
+      const wasRatedToday = player.myStars !== null;
+      setOptimisticStarsByPlayer((prev) => ({ ...prev, [player.id]: stars }));
+      setDirectRatingPlayerId(player.id);
+      try {
+        const patch = await api.ratePlayerCompact(player.id, stars, undefined, false);
+        handlePlayerPatch(patch);
+        const score = starsToHupuScore(stars);
+        showToast(
+          wasRatedToday
+            ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
+            : `已给 ${player.nickname} 打出今日 ${score} 分`,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '打分失败，请稍后重试');
+      } finally {
+        setOptimisticStarsByPlayer((prev) => {
+          if (!(player.id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[player.id];
+          return copy;
+        });
+        setDirectRatingPlayerId((curr) => (curr === player.id ? null : curr));
+      }
+    },
+    [data?.currentUser, handlePlayerPatch, openAuth, showToast],
+  );
+
+  const handleNotificationsMarkedRead = useCallback(
+    (ids: string[], serverUnreadCount?: number) => {
+      mutationSeqRef.current += 1;
+      setData((prev) => {
+        if (!prev) return prev;
+        const idSet = new Set(ids);
+        let decremented = 0;
+        const nextNotifications =
+          idSet.size > 0 && Array.isArray(prev.notifications)
+            ? prev.notifications.map((n) => {
+                if (idSet.has(n.id) && !n.read) {
+                  decremented += 1;
+                  return { ...n, read: true };
+                }
+                return n;
+              })
+            : prev.notifications;
+        const nextUnread =
+          typeof serverUnreadCount === 'number'
+            ? Math.max(0, serverUnreadCount)
+            : Math.max(0, (prev.unreadNotificationCount ?? 0) - decremented);
+        return {
+          ...prev,
+          notifications: nextNotifications,
+          unreadNotificationCount: nextUnread,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleSelectNotificationDetail = useCallback((item: UserNotification) => {
+    setNotificationsOpen(false);
+    setSelectedPlayerId(item.playerId);
+    if (item.commentId || item.replyId) {
+      setFocusCommentTarget((prev) => ({
+        commentId: item.commentId,
+        replyId: item.replyId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    } else {
+      setFocusCommentTarget(null);
+    }
+  }, []);
 
   const selectedPlayer = useMemo(() => {
     if (!selectedPlayerId || !data) return null;
     return data.players.find((p) => p.id === selectedPlayerId) ?? null;
   }, [selectedPlayerId, data]);
+
+  const rateComposerPlayer = useMemo(() => {
+    if (!rateComposerTarget || !data) return null;
+    return data.players.find((p) => p.id === rateComposerTarget.playerId) ?? null;
+  }, [rateComposerTarget, data]);
+
+  const shareCommentPlayer = useMemo(() => {
+    if (!shareCommentTarget || !data) return null;
+    return data.players.find((p) => p.id === shareCommentTarget.playerId) ?? null;
+  }, [shareCommentTarget, data]);
+
+  const shareCommentAuthorPlayer = useMemo(() => {
+    if (!shareCommentTarget || !data || shareCommentTarget.comment.anonymous) return null;
+    return (
+      data.players.find((p) => p.id === shareCommentTarget.comment.authorId) ??
+      null
+    );
+  }, [shareCommentTarget, data]);
 
   const activityFallbackUser = useMemo(() => {
     if (!activityPlayerId || !data) return null;
@@ -554,7 +708,7 @@ export default function App() {
       {/* Mobile-First App Shell (Edge-to-Edge on all phones, clean centered phone viewport on desktop) */}
       <div
         ref={shellRef}
-        className="w-full max-w-[480px] h-full bg-[#F4F5F7] flex flex-col relative shadow-xl overflow-hidden"
+        className="w-full max-w-[480px] h-full bg-[#F5F5F7] flex flex-col relative shadow-xl overflow-hidden"
       >
         {/* In-flow spacer matching fixed header height so scroll container & scrollbar stay cleanly below header */}
         <div className="header-spacer-main shrink-0" aria-hidden="true" />
@@ -588,13 +742,23 @@ export default function App() {
               {activeTab === 'ratings' && (
                 <RatingFeedView
                   players={data.players}
+                  commentsByPlayer={data.commentsByPlayer}
                   currentUserId={currentUserId}
                   currentDate={data.currentDate}
                   countdownText={countdownText}
                   query={ratingSearchQuery}
                   onClearQuery={() => setRatingSearchQuery('')}
-                  onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onSelectPlayer={(id) => {
+                    setFocusCommentTarget(null);
+                    setSelectedPlayerId(id);
+                  }}
+                  onQuickRate={handleDirectCardRate}
+                  onOpenCommentComposer={handleOpenCommentComposer}
+                  onShareTopComment={handleShareTopComment}
+                  onRequireAuth={handleRequireLogin}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  ratingPlayerId={directRatingPlayerId}
+                  optimisticStarsByPlayer={optimisticStarsByPlayer}
                 />
               )}
 
@@ -695,7 +859,23 @@ export default function App() {
               }`}
             >
               <span className="relative inline-flex">
-                <Swords className="w-5 h-5" aria-hidden="true" />
+                {activeTab === 'rooms' ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M14.5 17.5 3 6V3h3l11.5 11.5-3 3Z" />
+                    <path d="M13 19l6-6 1.5 1.5-6 6L13 19Z" />
+                    <path d="M16 16l4.5 4.5-1.5 1.5L14.5 17.5 16 16Z" />
+                    <path d="M9.5 17.5 21 6V3h-3L6.5 14.5l3 3Z" />
+                    <path d="M11 19l-6-6-1.5 1.5 6 6L11 19Z" />
+                    <path d="M8 16l-4.5 4.5 1.5 1.5L9.5 17.5 8 16Z" />
+                  </svg>
+                ) : (
+                  <Swords className="w-5 h-5" aria-hidden="true" />
+                )}
                 {incomingInviteCount > 0 && (
                   <span
                     aria-label={`${incomingInviteCount}条约球邀请`}
@@ -717,7 +897,10 @@ export default function App() {
               }`}
             >
               <span className="relative inline-flex">
-                <User className="w-5 h-5" aria-hidden="true" />
+                <User
+                  className={`w-5 h-5 ${activeTab === 'profile' ? 'fill-[#C60100]' : ''}`}
+                  aria-hidden="true"
+                />
                 {unreadNotificationCount > 0 && (
                   <span
                     aria-label={`${unreadNotificationCount}条未读消息`}
@@ -737,12 +920,43 @@ export default function App() {
             players={data.players}
             comments={data.commentsByPlayer[selectedPlayer.id] ?? []}
             currentUser={data.currentUser}
+            currentDate={data.currentDate}
+            focusTarget={focusCommentTarget}
+            onFocusTargetHandled={() => setFocusCommentTarget(null)}
+            onShareComment={handleShareComment}
             onClose={handleCloseSelectedPlayer}
             onRequireAuth={handleRequireLogin}
             onDataUpdate={handleDataUpdate}
             onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
             onViewActivity={handleViewActivity}
+          />
+        )}
+
+        {/* Hupu-Style Bright Comment Share Poster Modal */}
+        {shareCommentTarget && shareCommentPlayer && data && (
+          <CommentPosterModal
+            open={Boolean(shareCommentTarget)}
+            player={shareCommentPlayer}
+            comment={shareCommentTarget.comment}
+            allPlayerComments={data.commentsByPlayer[shareCommentPlayer.id] ?? []}
+            authorPlayer={shareCommentAuthorPlayer}
+            currentDate={data.currentDate}
+            onClose={() => setShareCommentTarget(null)}
+            onToast={showToast}
+          />
+        )}
+
+        {/* Image 2 Floating Rate + Comment Composer Sheet */}
+        {rateComposerPlayer && data && (
+          <RateCommentSheet
+            player={rateComposerPlayer}
+            currentUser={data.currentUser}
+            autoFocusComment={rateComposerTarget?.autoFocusComment}
+            onClose={() => setRateComposerTarget(null)}
+            onRequireAuth={handleRequireLogin}
+            onPatchUpdate={handlePlayerPatch}
+            onToast={showToast}
           />
         )}
 
@@ -763,9 +977,10 @@ export default function App() {
             notifications={notifications}
             unreadCount={unreadNotificationCount}
             currentUser={data.currentUser}
-            dismissDisabled={Boolean(selectedPlayer || activityPlayerId)}
+            dismissDisabled={Boolean(selectedPlayer || activityPlayerId || rateComposerPlayer)}
             onClose={() => setNotificationsOpen(false)}
-            onSelectPlayer={(id) => setSelectedPlayerId(id)}
+            onSelectNotificationDetail={handleSelectNotificationDetail}
+            onNotificationsMarkedRead={handleNotificationsMarkedRead}
             onDataUpdate={handleDataUpdate}
             onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
