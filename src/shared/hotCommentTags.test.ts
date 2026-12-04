@@ -4,9 +4,11 @@ import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
+  getCommentInputPlaceholder,
   getHotCommentTagBank,
   getUnratedCardPrompt,
   sampleHotCommentTags,
+  setDynamicCommentPromptPack,
 } from './hotCommentTags';
 
 test('hot comment tag bank contains at least 1000 unique tags and rich unrated prompts', () => {
@@ -310,3 +312,56 @@ test('derivePlayerRoomStatusMap aggregates basketball rooms only and respects pr
   assert.deepEqual(statusMap.p4, { text: '本周1场', tone: 'default' });
   assert.equal(statusMap.p5, undefined);
 });
+
+test('dynamic daily AI comment prompt pack is prioritized first and seamlessly falls back to local 1000+ bank', () => {
+  const aiPraise = ['AI神准1', 'AI神准2', 'AI神准3', 'AI神准4', 'AI神准5', 'AI神准6'];
+  const aiRoast = ['AI打铁1', 'AI打铁2', 'AI打铁3', 'AI打铁4', 'AI打铁5', 'AI打铁6'];
+  const aiNeutral = ['AI稳健1', 'AI稳健2', 'AI稳健3', 'AI稳健4'];
+  const aiPrompts = [
+    'AI引导语：今天手感滚烫还是打铁？点我评',
+    'AI引导语：是园区MVP还是快乐喜剧人？',
+    'AI引导语：首评席空着，快来抢占沙发',
+    'AI引导语：球风像哪位名宿？留句锐评',
+  ];
+
+  try {
+    setDynamicCommentPromptPack({
+      dateKey: '2026-12-04',
+      praise: aiPraise,
+      roast: aiRoast,
+      neutral: aiNeutral,
+      unratedPrompts: aiPrompts,
+    });
+
+    const aiTagSet = new Set([...aiPraise, ...aiRoast, ...aiNeutral]);
+    const aiPraiseSet = new Set(aiPraise);
+
+    // Round 1 (5 stars): all 8 tags should come from AI pool, with >=5 from AI praise
+    const round1 = sampleHotCommentTags({ count: 8, stars: 5 });
+    assert.equal(round1.length, 8);
+    assert.ok(round1.every((t) => aiTagSet.has(t)));
+    assert.ok(round1.filter((t) => aiPraiseSet.has(t)).length >= 5);
+
+    // Exhaust all AI tags in exclude -> seamlessly pads full 8 tags from local static bank
+    const afterExhausted = sampleHotCommentTags({
+      count: 8,
+      stars: 5,
+      exclude: [...aiPraise, ...aiRoast, ...aiNeutral],
+    });
+    assert.equal(afterExhausted.length, 8);
+    assert.ok(afterExhausted.every((t) => !aiTagSet.has(t)));
+
+    // Card unrated prompt & composer placeholder both use AI guidance pool
+    const cardPrompt = getUnratedCardPrompt('player_1', '2026-12-04');
+    const inputPlaceholder = getCommentInputPlaceholder('player_1', '2026-12-04');
+    assert.ok(aiPrompts.includes(cardPrompt));
+    assert.ok(aiPrompts.includes(inputPlaceholder));
+  } finally {
+    setDynamicCommentPromptPack(null);
+  }
+
+  // After clearing dynamic pack, falls back cleanly to static bank
+  const fallbackPrompt = getUnratedCardPrompt('player_1', '2026-12-04');
+  assert.equal(fallbackPrompt.startsWith('AI引导语：'), false);
+});
+

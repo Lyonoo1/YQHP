@@ -13,7 +13,10 @@ import { api } from '../lib/api';
 import type { ShowToastFn } from '../lib/toast';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
-import { sampleHotCommentTags } from '../shared/hotCommentTags';
+import {
+  getCommentInputPlaceholder,
+  sampleHotCommentTags,
+} from '../shared/hotCommentTags';
 import {
   canDeleteComment,
   getRemainingReplyCount,
@@ -117,6 +120,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [posterOpen, setPosterOpen] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const detailScrollRef = useRef<HTMLDivElement | null>(null);
+  const allCommentsSectionRef = useRef<HTMLElement | null>(null);
   const lastHandledFocusSeqRef = useRef<number>(0);
 
   // VisualViewport keyboard synchronization so iOS/Android browser keyboards never cover the sticky composer
@@ -215,6 +219,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   );
   const [shuffleSpin, setShuffleSpin] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
 
   const canModerateComments = canDeleteComment(currentUser);
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
@@ -228,7 +233,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setOptimisticMyStars(null);
     setOptimisticLikes({});
     setHighlightedId(null);
-    setQuickTags(sampleHotCommentTags({ count: 8, stars: player.myStars }));
+    const fresh = sampleHotCommentTags({ count: 8, stars: player.myStars });
+    seenTagsRef.current = new Set(fresh);
+    setQuickTags(fresh);
   }, [player.id]);
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
@@ -407,9 +414,18 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   };
 
   const handleShuffleQuickTags = () => {
-    setQuickTags((prev) =>
-      sampleHotCommentTags({ count: 8, stars: displayMyStars, exclude: prev }),
-    );
+    const next = sampleHotCommentTags({
+      count: 8,
+      stars: displayMyStars,
+      exclude: seenTagsRef.current,
+    });
+    for (const tag of next) {
+      seenTagsRef.current.add(tag);
+    }
+    if (seenTagsRef.current.size > 160) {
+      seenTagsRef.current = new Set(next);
+    }
+    setQuickTags(next);
     setShuffleSpin(true);
     window.setTimeout(() => setShuffleSpin(false), 320);
   };
@@ -655,6 +671,43 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     { key: 'bright', label: '最亮' },
     { key: 'earliest', label: '最早' },
   ];
+
+  const handleSortChange = (nextSort: CommentSortMode) => {
+    if (nextSort === sortBy) return;
+    const container = detailScrollRef.current;
+    const section = allCommentsSectionRef.current;
+    const isStickyActive = Boolean(
+      container &&
+        section &&
+        container.getBoundingClientRect().top - section.getBoundingClientRect().top > 1,
+    );
+
+    setSortBy(nextSort);
+
+    if (isStickyActive && container && section) {
+      window.requestAnimationFrame(() => {
+        const targetTop =
+          container.scrollTop +
+          (section.getBoundingClientRect().top - container.getBoundingClientRect().top);
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        container.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+      });
+    }
+  };
+
+  const renderSectionCountHeading = (title: string, count: number) => (
+    <h2 className="inline-flex items-center gap-1 text-[15px] font-bold text-[#141518] tabular-nums leading-none">
+      <span>{title}</span>
+      <span className="text-[12.5px] font-semibold text-[#6B7280] leading-none">
+        /{count}
+      </span>
+    </h2>
+  );
 
   const renderCommentCard = (c: CommentRecord, section: 'bright' | 'all') => {
     const isLiked = Boolean(currentUser && c.likedBy.includes(currentUser.id));
@@ -980,7 +1033,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Scrollable Content */}
         <div
           ref={detailScrollRef}
-          className="flex-1 overflow-y-auto app-scroll bg-white scroll-pt-2 sheet-scroll-layer will-change-transform"
+          className="flex-1 overflow-y-auto app-scroll bg-white scroll-pt-12 sheet-scroll-layer will-change-transform"
         >
           {/* Ultra-Compact 园区红 Scorecard (maximizes visible comments above the fold) */}
           <section className="px-3 pt-1.5 pb-2 bg-white">
@@ -1072,10 +1125,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           {effectiveComments.length === 0 ? (
             <section className="px-3.5 pt-3 pb-10 bg-white">
               <div className="flex items-center justify-between gap-2 mb-2">
-                <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
-                  全部回复
-                  <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">/0</span>
-                </h2>
+                {renderSectionCountHeading('全部回复', 0)}
               </div>
               <div className="py-10 text-center text-[13px] text-[#9CA3AF]">
                 今日还没有锐评，快来发出第一条评论吧！
@@ -1092,12 +1142,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="w-[3px] h-3.5 rounded-full bg-[#C60100] shrink-0" aria-hidden="true" />
-                    <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
-                      亮回复
-                      <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">
-                        /{brightComments.length}
-                      </span>
-                    </h2>
+                    {renderSectionCountHeading('亮回复', brightComments.length)}
                   </div>
                 </div>
 
@@ -1111,24 +1156,20 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
               {/* Section 2: 全部回复 */}
               <section
+                ref={allCommentsSectionRef}
                 aria-label="全部回复"
                 data-testid="detail-all-comments"
-                className="px-3.5 pt-2.5 pb-4 bg-white"
+                className="pb-4 bg-white [overflow-anchor:none]"
               >
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="sticky top-0 z-20 px-3.5 pt-2.5 pb-2 bg-white/95 backdrop-blur-md border-b border-[#F0F2F5] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1 min-w-0">
-                    <h2 className="text-[15px] font-bold text-[#141518] tabular-nums leading-none">
-                      全部回复
-                      <span className="text-[12.5px] font-semibold text-[#6B7280] ml-1">
-                        /{effectiveComments.length}
-                      </span>
-                    </h2>
+                    {renderSectionCountHeading('全部回复', effectiveComments.length)}
                   </div>
 
                   <div
                     role="tablist"
                     aria-label="全部回复排序方式"
-                    className="inline-flex items-center bg-[#F5F6F8] p-[2px] rounded-[6px]"
+                    className="inline-flex items-center bg-[#F5F6F8] p-[2px] rounded-[6px] shrink-0"
                   >
                     {sortOptions.map((opt) => {
                       const active = sortBy === opt.key;
@@ -1138,7 +1179,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                           type="button"
                           role="tab"
                           aria-selected={active}
-                          onClick={() => setSortBy(opt.key)}
+                          onClick={() => handleSortChange(opt.key)}
                           className={`px-2.5 py-[3px] text-[11.5px] rounded-[5px] transition-colors ${
                             active
                               ? 'bg-white text-[#141518] font-semibold shadow-2xs'
@@ -1152,7 +1193,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   </div>
                 </div>
 
-                <div className="divide-y divide-[#F4F5F7]">
+                <div className="px-3.5 divide-y divide-[#F4F5F7]">
                   {sortedAllComments.map((c) => renderCommentCard(c, 'all'))}
                 </div>
               </section>
@@ -1238,14 +1279,16 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   return;
                 }
                 setComposerFocused(true);
-                setQuickTags(sampleHotCommentTags({ count: 8, stars: displayMyStars }));
+                const fresh = sampleHotCommentTags({ count: 8, stars: displayMyStars });
+                seenTagsRef.current = new Set(fresh);
+                setQuickTags(fresh);
               }}
               onBlur={() => setComposerFocused(false)}
               onChange={(e) => setComposerText(e.target.value)}
               placeholder={
                 replyTarget
                   ? `回复 @${replyTarget.replyToNickname}...`
-                  : '写下你的锐评，夸人吐槽都可以...'
+                  : getCommentInputPlaceholder(player.id, currentDate)
               }
               maxLength={240}
               className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none"

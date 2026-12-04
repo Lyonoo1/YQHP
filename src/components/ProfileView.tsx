@@ -5,11 +5,13 @@ import {
   LogIn,
   LogOut,
   Pencil,
+  Shield,
   ShieldCheck,
+  User,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, setAuthToken } from '../lib/api';
 import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
   AiPublicStatus,
@@ -58,6 +60,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
   const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
   const [switchingToPlayer, setSwitchingToPlayer] = useState(false);
+  const [devQuickLoginRole, setDevQuickLoginRole] = useState<'super_admin' | 'player' | null>(
+    null,
+  );
 
   const isHiddenSuperAdmin = Boolean(
     currentUser && (currentUser.role === 'super_admin' || currentUser.hiddenFromRoster),
@@ -109,6 +114,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       onToast(err instanceof Error ? err.message : '转换失败，请稍后重试');
     } finally {
       setSwitchingToPlayer(false);
+    }
+  };
+
+  const handleDevQuickLogin = async (role: 'super_admin' | 'player') => {
+    if (!import.meta.env.DEV || devQuickLoginRole) return;
+    setDevQuickLoginRole(role);
+    try {
+      const res = await api.devQuickLogin(role);
+      setAuthToken(res.token);
+      onDataUpdate(res.bootstrap);
+      onToast(`[本地测试] 已切换为 ${res.user.nickname}（${res.user.account}）`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '本地快速登录失败');
+    } finally {
+      setDevQuickLoginRole(null);
     }
   };
 
@@ -416,6 +436,43 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
           </section>
         </>
+      )}
+
+      {import.meta.env.DEV && (
+        <section className="bg-white rounded-2xl border border-dashed border-[#D1D5DB] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#141518]">
+              本地快速测试{currentUser ? '切号' : '登录'}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#C60100] text-[10px] font-semibold">
+              仅 DEV 可见
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={Boolean(devQuickLoginRole)}
+              onClick={() => void handleDevQuickLogin('super_admin')}
+              className="min-h-[40px] px-2.5 rounded-xl bg-[#141518] hover:bg-[#272930] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {devQuickLoginRole === 'super_admin' ? '切换中...' : '一键登录管理员'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(devQuickLoginRole)}
+              onClick={() => void handleDevQuickLogin('player')}
+              className="min-h-[40px] px-2.5 rounded-xl border border-[#DCE0E6] bg-[#F8F9FB] hover:bg-[#EFF1F5] active:scale-[0.98] text-[#141518] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+            >
+              <User className="w-3.5 h-3.5 shrink-0 text-[#C60100]" aria-hidden="true" />
+              <span>
+                {devQuickLoginRole === 'player' ? '切换中...' : '一键登录测试球手'}
+              </span>
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Rules & Weekly Monday 00:00 Reset Card */}

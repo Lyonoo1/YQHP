@@ -2224,6 +2224,41 @@ export class ParkHupuStore {
     return { ok: true, token, user: toPublicPlayer(user, { includeSelfMeta: true }) };
   }
 
+  /**
+   * Local development-only one-click login for rapid testing (hard-blocked in production).
+   */
+  public devQuickLogin(
+    target: 'super_admin' | 'player',
+  ): { ok: true; token: string; user: PublicPlayer } | { ok: false; error: string } {
+    if (process.env.NODE_ENV === 'production') {
+      return { ok: false, error: '生产环境禁止快速登录' };
+    }
+    this.ensureDailyFreshness();
+
+    const user =
+      target === 'super_admin'
+        ? this.db.users.find((u) => u.role === 'super_admin')
+        : this.db.users.find(
+            (u) =>
+              normalizeAccount(u.account) === 'YY01' &&
+              (u.role ?? 'player') === 'player' &&
+              !u.hiddenFromRoster,
+          ) ??
+          this.db.users.find(
+            (u) => (u.role ?? 'player') === 'player' && !u.hiddenFromRoster,
+          );
+
+    if (!user) {
+      return {
+        ok: false,
+        error: target === 'super_admin' ? '未找到管理员账号' : '未找到普通测试球手账号',
+      };
+    }
+
+    const token = this.createSession(user.id, user.tokenVersion ?? 0);
+    return { ok: true, token, user: toPublicPlayer(user, { includeSelfMeta: true }) };
+  }
+
   public register(input: {
     nickname: string;
     account: string;

@@ -16,6 +16,7 @@ import {
 import { buildParkScoutSystemPrompt } from './server/aiContext';
 import { aiStore } from './server/aiStore';
 import { AiSuggestionService } from './server/aiSuggestions';
+import { DailyCommentPromptService } from './server/dailyCommentPrompts';
 import { store } from './server/store';
 import { TempPosterStore } from './server/tempPosterStore';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
@@ -357,6 +358,46 @@ async function startServer() {
     );
     res.json({ token: result.token, user: result.user });
   });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const isLocalDevIp = (rawIp?: string): boolean => {
+      if (!rawIp) return true;
+      const ip = rawIp.replace(/^::ffff:/, '').trim();
+      if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
+      if (/^10\.\d+\.\d+\.\d+$/.test(ip)) return true;
+      if (/^192\.168\.\d+\.\d+$/.test(ip)) return true;
+      if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(ip)) return true;
+      return false;
+    };
+
+    router.post('/api/auth/dev-quick-login', (req: AuthedRequest, res: Response) => {
+      if (!isLocalDevIp(req.ip)) {
+        res.status(403).json({ error: '仅允许本机或局域网开发环境快速登录' });
+        return;
+      }
+      const rawRole = req.body?.role;
+      const role = rawRole === 'super_admin' ? 'super_admin' : rawRole === 'player' ? 'player' : null;
+      if (!role) {
+        res.status(400).json({ error: '无效的测试角色（仅支持 super_admin / player）' });
+        return;
+      }
+      const result = store.devQuickLogin(role);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      store.touchPresence(result.user.id, req.clientId);
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
+      );
+      res.json({
+        token: result.token,
+        user: result.user,
+        bootstrap: store.getBootstrap(result.user),
+      });
+    });
+  }
 
   router.post('/api/auth/register', (req: AuthedRequest, res: Response) => {
     const ip = req.ip || 'unknown';
@@ -1386,6 +1427,14 @@ async function startServer() {
   });
 
   const aiSuggestionService = new AiSuggestionService({ aiStore });
+  const dailyCommentPromptService = new DailyCommentPromptService({ aiStore });
+  dailyCommentPromptService.startScheduler(() => store.getBootstrap(null));
+
+  // Public daily AI comment hot tags & unrated card prompts (ETag-cached, zero auth required)
+  router.get('/api/comment-prompts', (_req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(dailyCommentPromptService.getPublicPack());
+  });
 
   // =====================================================================
   // AI "猜你想问" Bounded Suggestion Enrichment (Hard Cap 30, Single-Flight)
@@ -1439,6 +1488,10 @@ async function startServer() {
     const body = req.body ?? {};
     const result = aiStore.updateAdminConfig({
       bubbleEnabled: typeof body.bubbleEnabled === 'boolean' ? body.bubbleEnabled : undefined,
+      dailyCommentPromptsEnabled:
+        typeof body.dailyCommentPromptsEnabled === 'boolean'
+          ? body.dailyCommentPromptsEnabled
+          : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
@@ -1464,11 +1517,46 @@ async function startServer() {
     ) {
       aiSuggestionService.invalidateCache();
     }
+    // If API key was just configured or daily prompts were just enabled, catch up once if today hasn't run yet
+    if (
+      result.config.configured &&
+      result.config.dailyCommentPromptsEnabled &&
+      (typeof body.apiKey === 'string' || body.dailyCommentPromptsEnabled === true)
+    ) {
+      void dailyCommentPromptService
+        .checkAndRefreshIfDue(() => store.getBootstrap(null))
+        .catch(() => {});
+    }
     res.json({
       config: result.config,
       bootstrap: store.getBootstrap(req.user!),
     });
   });
+
+  router.get(
+    '/api/admin/ai/comment-prompts',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(dailyCommentPromptService.getAdminStatus());
+    },
+  );
+
+  router.post(
+    '/api/admin/ai/comment-prompts/refresh',
+    requireAuth,
+    requireSuperAdmin,
+    async (_req: AuthedRequest, res: Response) => {
+      const result = await dailyCommentPromptService.forceRefreshNow(() =>
+        store.getBootstrap(null),
+      );
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json(result.status);
+    },
+  );
 
   router.post('/api/admin/ai/test', requireAuth, requireSuperAdmin, async (_req: AuthedRequest, res: Response) => {
     const creds = aiStore.getRuntimeCredentials();
@@ -1689,6 +1777,7 @@ async function startServer() {
   });
 
   const flushAndExit = () => {
+    dailyCommentPromptService.stopScheduler();
     try {
       store.flushSync();
     } catch {

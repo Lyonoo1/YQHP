@@ -309,4 +309,40 @@ test('spectator avatarPreset lifecycle, comment/notification author metadata, an
   }
 });
 
+test('devQuickLogin issues valid sessions for super_admin and player in dev and is blocked in production', () => {
+  const { store, cleanup } = createTempStore();
+  const prevEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'development';
+
+    const adminRes = store.devQuickLogin('super_admin');
+    assert.equal(adminRes.ok, true);
+    if (adminRes.ok) {
+      assert.equal(adminRes.user.role, 'super_admin');
+      assert.ok(store.resolveSession(adminRes.token)?.user.id === adminRes.user.id);
+    }
+
+    const playerRes = store.devQuickLogin('player');
+    assert.equal(playerRes.ok, true);
+    if (playerRes.ok) {
+      assert.equal(playerRes.user.role, 'player');
+      assert.equal(playerRes.user.hiddenFromRoster, false);
+      assert.ok(store.resolveSession(playerRes.token)?.user.id === playerRes.user.id);
+    }
+
+    // Hard-blocked when NODE_ENV === 'production'
+    process.env.NODE_ENV = 'production';
+    const prodBlocked = store.devQuickLogin('super_admin');
+    assert.equal(prodBlocked.ok, false);
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = prevEnv;
+    }
+    cleanup();
+  }
+});
+
+
 

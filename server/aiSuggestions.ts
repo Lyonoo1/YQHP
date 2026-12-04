@@ -35,6 +35,7 @@ export interface SuggestionLlmCallInput {
   userPrompt: string;
   maxTokens: number;
   timeoutMs: number;
+  jsonMode?: boolean;
 }
 
 export interface SuggestionLlmCallOutput {
@@ -255,6 +256,7 @@ export async function defaultSuggestionLlmExecutor(
     max_tokens: input.maxTokens,
     temperature: 0.85,
     enable_thinking: false,
+    ...(input.jsonMode ? { response_format: { type: 'json_object' } } : {}),
   };
 
   let completion: OpenAI.Chat.Completions.ChatCompletion;
@@ -268,10 +270,11 @@ export async function defaultSuggestionLlmExecutor(
         ? (err as { status?: unknown }).status
         : undefined;
     const msg = err instanceof Error ? err.message : String(err ?? '');
-    // Fallback once only if an OpenAI-compatible gateway rejects the non-standard enable_thinking param
-    if (status === 400 && /enable_thinking/i.test(msg)) {
+    // Fallback once only if an OpenAI-compatible gateway rejects enable_thinking or response_format
+    if (status === 400 && /enable_thinking|response_format|json_object/i.test(msg)) {
       const fallbackParams = { ...baseParams };
-      delete fallbackParams.enable_thinking;
+      if (/enable_thinking/i.test(msg)) delete fallbackParams.enable_thinking;
+      if (/response_format|json_object/i.test(msg)) delete fallbackParams.response_format;
       completion = (await openai.chat.completions.create(
         fallbackParams as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
       )) as OpenAI.Chat.Completions.ChatCompletion;

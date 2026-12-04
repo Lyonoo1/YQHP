@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Check, Eye, EyeOff, Lock } from 'lucide-react';
+import { AlertCircle, Check, Eye, EyeOff, Lock, Shield, User } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import {
   AVATAR_BG_PALETTE,
@@ -85,6 +85,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onSuccess(res.user, `欢迎回来，${res.user.nickname}（${res.user.account}）`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请检查账号或密码');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDevQuickLogin = async (role: 'super_admin' | 'player') => {
+    if (!import.meta.env.DEV || submitting) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await api.devQuickLogin(role);
+      setAuthToken(res.token);
+      setLoginPassword('');
+      onSuccess(
+        res.user,
+        `[本地测试] 已一键登录 ${res.user.nickname}（${res.user.account}）`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '本地快速登录失败');
     } finally {
       setSubmitting(false);
     }
@@ -239,6 +258,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <Lock className="w-4 h-4" aria-hidden="true" />
               <span>{submitting ? '验证中...' : '登录'}</span>
             </button>
+
+            {import.meta.env.DEV && (
+              <div className="pt-2 border-t border-dashed border-[#E5E7EB] space-y-2">
+                <p className="text-[11px] font-semibold text-[#6B7280] text-center">
+                  本地开发环境 · 一键快速登录
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleDevQuickLogin('super_admin')}
+                    className="min-h-[40px] px-2.5 rounded-xl border border-[#141518]/15 bg-[#141518] hover:bg-[#272930] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+                  >
+                    <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>管理员（超管）</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleDevQuickLogin('player')}
+                    className="min-h-[40px] px-2.5 rounded-xl border border-[#DCE0E6] bg-[#F8F9FB] hover:bg-[#EFF1F5] active:scale-[0.98] text-[#141518] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+                  >
+                    <User className="w-3.5 h-3.5 shrink-0 text-[#C60100]" aria-hidden="true" />
+                    <span>普通测试球手</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <p className="text-[11px] text-[#6B7280] pt-1 leading-relaxed text-center">
               请使用本人账号和密码登录；登录后可在「我的 → 编辑」修改个人密码

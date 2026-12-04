@@ -8,6 +8,7 @@ import {
   saveAiPreferences,
   type AiUserPreferences,
 } from './lib/aiDock';
+import { setDynamicCommentPromptPack } from './shared/hotCommentTags';
 import {
   getMsUntilResetFromBootstrap,
   isValidBootstrapResponse,
@@ -20,6 +21,7 @@ import type {
   AiPublicStatus,
   BootstrapResponse,
   CommentRecord,
+  DailyCommentPromptPack,
   LeaderboardSort,
   PlayerPatchResponse,
   PlayerSummary,
@@ -57,6 +59,42 @@ const DEFAULT_AI_STATUS: AiPublicStatus = {
 };
 
 const EMBLEM_URL = ybaLeagueEmblem;
+
+const COMMENT_PROMPT_PACK_STORAGE_KEY = 'yqhp_daily_comment_pack_v1';
+
+function loadCachedCommentPromptPack(): DailyCommentPromptPack | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(COMMENT_PROMPT_PACK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DailyCommentPromptPack>;
+    if (!parsed || parsed.source !== 'ai' || typeof parsed.dateKey !== 'string') return null;
+    return {
+      dateKey: parsed.dateKey,
+      praise: Array.isArray(parsed.praise) ? parsed.praise : [],
+      roast: Array.isArray(parsed.roast) ? parsed.roast : [],
+      neutral: Array.isArray(parsed.neutral) ? parsed.neutral : [],
+      unratedPrompts: Array.isArray(parsed.unratedPrompts) ? parsed.unratedPrompts : [],
+      generatedAt: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : null,
+      source: 'ai',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedCommentPromptPack(pack: DailyCommentPromptPack | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!pack || pack.source !== 'ai') {
+      window.localStorage.removeItem(COMMENT_PROMPT_PACK_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(COMMENT_PROMPT_PACK_STORAGE_KEY, JSON.stringify(pack));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function formatCountdown(ms: number): string {
   const clamped = Math.max(0, Math.floor(ms / 1000));
@@ -119,6 +157,14 @@ export default function App() {
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [commentPromptPackVersion, setCommentPromptPackVersion] = useState(() => {
+    const cached = loadCachedCommentPromptPack();
+    if (cached) {
+      setDynamicCommentPromptPack(cached);
+      return 1;
+    }
+    return 0;
+  });
   const toastTimerRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -215,6 +261,51 @@ export default function App() {
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [fetchBootstrap]);
+
+  // Fetch daily 00:00 AI comment tags & guidance prompts (refreshes automatically across midnight or admin manual trigger)
+  const currentDateKey = data?.currentDate ?? '';
+  useEffect(() => {
+    let cancelled = false;
+    const syncCommentPrompts = async () => {
+      try {
+        const pack = await api.getDailyCommentPrompts();
+        if (cancelled) return;
+        if (pack.source === 'ai') {
+          setDynamicCommentPromptPack(pack);
+          saveCachedCommentPromptPack(pack);
+        } else {
+          setDynamicCommentPromptPack(null);
+          saveCachedCommentPromptPack(null);
+        }
+        setCommentPromptPackVersion((v) => v + 1);
+      } catch {
+        // Silently keep cached or local static bank on transient network failure
+      }
+    };
+
+    void syncCommentPrompts();
+
+    const handleManualUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<DailyCommentPromptPack | null>).detail;
+      if (detail && detail.source === 'ai') {
+        setDynamicCommentPromptPack(detail);
+        saveCachedCommentPromptPack(detail);
+        setCommentPromptPackVersion((v) => v + 1);
+      } else if (detail && detail.source === 'fallback') {
+        setDynamicCommentPromptPack(null);
+        saveCachedCommentPromptPack(null);
+        setCommentPromptPackVersion((v) => v + 1);
+      } else {
+        void syncCommentPrompts();
+      }
+    };
+
+    window.addEventListener('yqhp:comment-prompts-updated', handleManualUpdate);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('yqhp:comment-prompts-updated', handleManualUpdate);
+    };
+  }, [currentDateKey]);
 
   // Live 00:00 countdown ticker (paused while detail/notifications overlays are open to avoid 1s full-tree re-renders)
   const resetAtIso = data?.resetAt;
@@ -818,6 +909,7 @@ export default function App() {
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   ratingPlayerId={directRatingPlayerId}
                   optimisticStarsByPlayer={optimisticStarsByPlayer}
+                  promptPackVersion={commentPromptPackVersion}
                 />
               )}
 
@@ -1011,6 +1103,7 @@ export default function App() {
           <RateCommentSheet
             player={rateComposerPlayer}
             currentUser={data.currentUser}
+            currentDate={data.currentDate}
             autoFocusComment={rateComposerTarget?.autoFocusComment}
             onClose={() => setRateComposerTarget(null)}
             onRequireAuth={handleRequireLogin}
@@ -1103,22 +1196,33 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-[360px] px-4 py-2.5 rounded-xl bg-[#141518]/92 text-white text-xs font-medium shadow-lg flex items-center gap-3"
+            className="fixed bottom-20 inset-x-4 z-[80] flex justify-center pointer-events-none"
           >
-            <span className="text-left leading-snug">{toast.message}</span>
-            {toast.actionLabel && toast.onAction && (
-              <button
-                type="button"
-                onClick={() => {
-                  const action = toast.onAction;
-                  dismissToast();
-                  action?.();
-                }}
-                className="shrink-0 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 active:bg-white/30 text-[#FF8A8A] font-semibold transition-colors cursor-pointer"
-              >
-                {toast.actionLabel}
-              </button>
-            )}
+            <div
+              className={`pointer-events-auto inline-flex items-center max-w-[400px] rounded-full bg-[#18191D]/95 backdrop-blur-md text-white text-[12.5px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.26)] ring-1 ring-white/10 ${
+                toast.actionLabel && toast.onAction
+                  ? 'pl-4 pr-2 py-1.5 gap-2.5'
+                  : 'px-4 py-2.5 text-center'
+              }`}
+            >
+              <span className="leading-snug min-w-0">{toast.message}</span>
+              {toast.actionLabel && toast.onAction && (
+                <>
+                  <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const action = toast.onAction;
+                      dismissToast();
+                      action?.();
+                    }}
+                    className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-white/12 hover:bg-white/20 active:scale-95 text-[#FF8080] text-[12px] font-semibold leading-none transition-all cursor-pointer"
+                  >
+                    {toast.actionLabel}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

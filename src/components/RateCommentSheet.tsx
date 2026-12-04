@@ -1,13 +1,17 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
-import { sampleHotCommentTags } from '../shared/hotCommentTags';
+import {
+  getCommentInputPlaceholder,
+  sampleHotCommentTags,
+} from '../shared/hotCommentTags';
 import type { PlayerPatchResponse, PlayerSummary, PublicPlayer } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 
 interface RateCommentSheetProps {
   player: PlayerSummary;
   currentUser: PublicPlayer | null;
+  currentDate?: string;
   autoFocusComment?: boolean;
   onClose: () => void;
   onRequireAuth: () => void;
@@ -22,6 +26,7 @@ interface RateCommentSheetProps {
 export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   player,
   currentUser,
+  currentDate = '',
   autoFocusComment = true,
   onClose,
   onRequireAuth,
@@ -40,7 +45,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [shuffleSpin, setShuffleSpin] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const previousTagsRef = useRef<string[]>(quickTags);
+  const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
 
   useLayoutEffect(() => {
     if (!autoFocusComment) return;
@@ -64,9 +69,14 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     const next = sampleHotCommentTags({
       count: 8,
       stars: player.myStars ?? null,
-      exclude: previousTagsRef.current,
+      exclude: seenTagsRef.current,
     });
-    previousTagsRef.current = next;
+    for (const tag of next) {
+      seenTagsRef.current.add(tag);
+    }
+    if (seenTagsRef.current.size > 160) {
+      seenTagsRef.current = new Set(next);
+    }
     setQuickTags(next);
     setShuffleSpin(true);
     window.setTimeout(() => setShuffleSpin(false), 320);
@@ -174,7 +184,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             placeholder={
               isSelfCard
                 ? `给 ${player.nickname} 留下一句场边回应或复盘...`
-                : `评论 ${player.nickname}，写下你的赛后锐评...`
+                : getCommentInputPlaceholder(player.id, currentDate)
             }
             className="w-full bg-transparent text-[14px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none focus:outline-none"
           />

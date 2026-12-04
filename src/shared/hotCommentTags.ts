@@ -320,6 +320,79 @@ function buildTagBank(): TagBank {
   return cachedBank;
 }
 
+export interface DynamicCommentPromptOverlay {
+  dateKey: string;
+  praise: string[];
+  roast: string[];
+  neutral: string[];
+  unratedPrompts: string[];
+}
+
+interface NormalizedDynamicBank {
+  dateKey: string;
+  praise: string[];
+  roast: string[];
+  neutral: string[];
+  all: string[];
+  unratedPrompts: string[];
+}
+
+let dynamicBank: NormalizedDynamicBank | null = null;
+
+function cleanDynamicStrings(list: unknown, minLen: number, maxLen: number): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    if (typeof raw !== 'string') continue;
+    const item = raw.trim();
+    if (item.length < minLen || item.length > maxLen) continue;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * 注入每日 0 点由 AI 生成的当日评论热词与引导语覆盖层。
+ * 传入 null 或空词包时自动回落至本地 1,000+ 静态词库。
+ */
+export function setDynamicCommentPromptPack(pack: DynamicCommentPromptOverlay | null): void {
+  if (!pack) {
+    dynamicBank = null;
+    return;
+  }
+
+  const praise = cleanDynamicStrings(pack.praise, 2, 24);
+  const praiseSet = new Set(praise);
+  const roast = cleanDynamicStrings(pack.roast, 2, 24).filter((t) => !praiseSet.has(t));
+  const roastSet = new Set(roast);
+  const neutral = cleanDynamicStrings(pack.neutral, 2, 24).filter(
+    (t) => !praiseSet.has(t) && !roastSet.has(t),
+  );
+  const all = [...praise, ...roast, ...neutral];
+  const unratedPrompts = cleanDynamicStrings(pack.unratedPrompts, 6, 36);
+
+  if (all.length === 0 && unratedPrompts.length === 0) {
+    dynamicBank = null;
+    return;
+  }
+
+  dynamicBank = {
+    dateKey: typeof pack.dateKey === 'string' ? pack.dateKey : '',
+    praise,
+    roast,
+    neutral,
+    all,
+    unratedPrompts,
+  };
+}
+
+export function getDynamicCommentPromptPack(): NormalizedDynamicBank | null {
+  return dynamicBank;
+}
+
 export function getHotCommentTagBank(): TagBank {
   return buildTagBank();
 }
@@ -329,29 +402,67 @@ function sampleFromPool(
   count: number,
   exclude: Set<string>,
   rng: () => number,
+  allowFallbackToExcluded = true,
 ): string[] {
   if (count <= 0 || pool.length === 0) return [];
   const candidates = pool.filter((item) => !exclude.has(item));
-  const source = candidates.length >= count ? candidates : pool;
-  const copy = [...source];
-  const take = Math.min(count, copy.length);
-  const picked: string[] = [];
-  // O(k) partial Fisher-Yates shuffle
-  for (let i = 0; i < take; i++) {
-    const j = i + Math.floor(rng() * (copy.length - i));
-    const tmp = copy[i];
-    copy[i] = copy[j];
-    copy[j] = tmp;
-    picked.push(copy[i]);
-    exclude.add(copy[i]);
+  const pickRandom = (source: string[], limit: number): string[] => {
+    const copy = [...source];
+    const take = Math.min(limit, copy.length);
+    const out: string[] = [];
+    // O(k) partial Fisher-Yates shuffle
+    for (let i = 0; i < take; i++) {
+      const j = i + Math.floor(rng() * (copy.length - i));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+      out.push(copy[i]);
+      exclude.add(copy[i]);
+    }
+    return out;
+  };
+
+  if (!allowFallbackToExcluded) {
+    return pickRandom(candidates, count);
+  }
+  if (candidates.length >= count) {
+    return pickRandom(candidates, count);
+  }
+
+  const picked = pickRandom(candidates, count);
+  const remaining = count - picked.length;
+  if (remaining > 0) {
+    const pickedSet = new Set(picked);
+    const restPool = pool.filter((item) => !pickedSet.has(item));
+    picked.push(...pickRandom(restPool, remaining));
   }
   return picked;
 }
 
 /**
- * 从 1,000+ 热词库中随机抽取指定数量不重复标签：
- * - 若传入当前所选星级（0–5），则按分数微调约半数标签的情绪倾向（高分偏花式吹捧、低分偏善意玩梗），另一半保持全库随机惊喜。
- * - 支持传入上一批标签以尽量避免连续重复。
+ * 优先从未出现过的 AI 当日热词池抽取，不足时无缝由本地 1,000+ 静态热词库补位。
+ */
+function sampleWithAiPriority(
+  aiPool: string[],
+  localPool: string[],
+  count: number,
+  exclude: Set<string>,
+  rng: () => number,
+): string[] {
+  if (count <= 0) return [];
+  const pickedFromAi =
+    aiPool.length > 0 ? sampleFromPool(aiPool, count, exclude, rng, false) : [];
+  const remaining = count - pickedFromAi.length;
+  if (remaining <= 0) return pickedFromAi;
+  const paddedFromLocal = sampleFromPool(localPool, remaining, exclude, rng, true);
+  return [...pickedFromAi, ...paddedFromLocal];
+}
+
+/**
+ * 从「当日 AI 热词 + 1,000+ 本地热词库」中随机抽取指定数量不重复标签：
+ * - 优先出当日 AI 新鲜热词，换完后自动无缝衔接本地 1,000+ 词库补位；
+ * - 若传入当前所选星级（0–5），按分数微调情绪倾向（高分偏吹捧、低分偏善意玩梗），另一半保持全库随机惊喜；
+ * - 支持传入已展示标签集合（exclude）避免重复。
  */
 export function sampleHotCommentTags(options?: {
   count?: number;
@@ -360,6 +471,7 @@ export function sampleHotCommentTags(options?: {
   rng?: () => number;
 }): string[] {
   const bank = buildTagBank();
+  const ai = dynamicBank;
   const count = Math.max(1, Math.min(20, options?.count ?? 8));
   const rng = options?.rng ?? Math.random;
   const exclude = new Set<string>(options?.exclude ?? []);
@@ -371,24 +483,24 @@ export function sampleHotCommentTags(options?: {
     if (hupuScore >= 8) {
       const moodCount = Math.ceil(count * 0.62);
       result = [
-        ...sampleFromPool(bank.praise, moodCount, exclude, rng),
-        ...sampleFromPool(bank.all, count - moodCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.praise ?? [], bank.praise, moodCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.all ?? [], bank.all, count - moodCount, exclude, rng),
       ];
     } else if (hupuScore <= 4) {
       const moodCount = Math.ceil(count * 0.62);
       result = [
-        ...sampleFromPool(bank.roast, moodCount, exclude, rng),
-        ...sampleFromPool(bank.all, count - moodCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.roast ?? [], bank.roast, moodCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.all ?? [], bank.all, count - moodCount, exclude, rng),
       ];
     } else {
       const neutralCount = Math.ceil(count * 0.5);
       result = [
-        ...sampleFromPool(bank.neutral, neutralCount, exclude, rng),
-        ...sampleFromPool(bank.all, count - neutralCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.neutral ?? [], bank.neutral, neutralCount, exclude, rng),
+        ...sampleWithAiPriority(ai?.all ?? [], bank.all, count - neutralCount, exclude, rng),
       ];
     }
   } else {
-    result = sampleFromPool(bank.all, count, exclude, rng);
+    result = sampleWithAiPriority(ai?.all ?? [], bank.all, count, exclude, rng);
   }
 
   // Light final shuffle so mood-biased & wild tags interleave naturally
@@ -401,18 +513,33 @@ export function sampleHotCommentTags(options?: {
   return result;
 }
 
-/**
- * 为暂无评论/未评分球员卡片生成稳定的随机热词引导语（每个球员不同，且随日期/刷新保持自然多样性）
- */
-export function getUnratedCardPrompt(playerId: string, seedSalt = ''): string {
-  const { unratedPrompts } = buildTagBank();
-  const seed = `${playerId}::${seedSalt}`;
+function hashSeed(seed: string): number {
   let hash = 2166136261;
   for (let i = 0; i < seed.length; i++) {
     hash ^= seed.charCodeAt(i);
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  return unratedPrompts[hash % unratedPrompts.length] ?? '还没有锐评，点击直接评分评论';
+  return hash;
+}
+
+/**
+ * 为暂无评论/未评分球员卡片生成稳定的随机热词引导语（优先使用当日 AI 引导语，本地库兜底）
+ */
+export function getUnratedCardPrompt(playerId: string, seedSalt = ''): string {
+  const aiPrompts = dynamicBank?.unratedPrompts;
+  const pool = aiPrompts && aiPrompts.length > 0 ? aiPrompts : buildTagBank().unratedPrompts;
+  const hash = hashSeed(`${playerId}::${seedSalt}`);
+  return pool[hash % pool.length] ?? '还没有锐评，点击直接评分评论';
+}
+
+/**
+ * 为评论输入框 placeholder 复用当日引导语池（0 额外 Token，优先使用当日 AI 引导语，本地库兜底）
+ */
+export function getCommentInputPlaceholder(playerId: string, seedSalt = ''): string {
+  const aiPrompts = dynamicBank?.unratedPrompts;
+  const pool = aiPrompts && aiPrompts.length > 0 ? aiPrompts : buildTagBank().unratedPrompts;
+  const hash = hashSeed(`${playerId}::composer::${seedSalt}`);
+  return pool[hash % pool.length] ?? '写下你的锐评，夸人吐槽都可以...';
 }
 
 // ============================================================================

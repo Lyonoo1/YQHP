@@ -33,6 +33,7 @@ interface RatingFeedViewProps {
   onViewActivity: (playerId: string) => void;
   ratingPlayerId?: string | null;
   optimisticStarsByPlayer?: Record<string, number>;
+  promptPackVersion?: number;
 }
 
 const STYLE_TITLE_TONE_CLASSES: Record<'elite' | 'hype' | 'roast', string> = {

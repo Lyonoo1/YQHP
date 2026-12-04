@@ -12,6 +12,8 @@ import type {
   AiUsagePeriod,
   AiUserDetailResponse,
   BootstrapResponse,
+  DailyCommentPromptPack,
+  DailyCommentPromptsAdminStatus,
   DiningCostMode,
   DiningInviteResolveResponse,
   NotificationsReadPatchResponse,
@@ -126,6 +128,15 @@ export const api = {
     return request('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ account, password }),
+    });
+  },
+
+  devQuickLogin(
+    role: 'super_admin' | 'player',
+  ): Promise<{ token: string; user: PublicPlayer; bootstrap: BootstrapResponse }> {
+    return request('/api/auth/dev-quick-login', {
+      method: 'POST',
+      body: JSON.stringify({ role }),
     });
   },
 
@@ -631,6 +642,7 @@ export const api = {
 
   adminUpdateAiConfig(payload: {
     bubbleEnabled?: boolean;
+    dailyCommentPromptsEnabled?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
     baseUrl?: string;
@@ -643,6 +655,20 @@ export const api = {
     return request('/api/admin/ai/config', {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+
+  getDailyCommentPrompts(): Promise<DailyCommentPromptPack> {
+    return request<DailyCommentPromptPack>('/api/comment-prompts');
+  },
+
+  adminGetDailyCommentPrompts(): Promise<DailyCommentPromptsAdminStatus> {
+    return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts');
+  },
+
+  adminRefreshDailyCommentPrompts(): Promise<DailyCommentPromptsAdminStatus> {
+    return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts/refresh', {
+      method: 'POST',
     });
   },
 

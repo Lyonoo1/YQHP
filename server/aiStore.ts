@@ -40,6 +40,7 @@ interface AiStoreSchema {
   version: number;
   mockSeedVersion: number;
   bubbleEnabled: boolean;
+  dailyCommentPromptsEnabled: boolean;
   encryptedApiKey: EncryptedSecret | null;
   apiKeyMask: string | null;
   baseUrl: string;
@@ -288,6 +289,7 @@ export class AiStore {
       version: AI_STORE_VERSION,
       mockSeedVersion: seedMockLogs ? MOCK_SEED_VERSION : 0,
       bubbleEnabled: true,
+      dailyCommentPromptsEnabled: true,
       encryptedApiKey: null,
       apiKeyMask: null,
       baseUrl: ENV_DEFAULT_BASE_URL,
@@ -346,6 +348,10 @@ export class AiStore {
             typeof parsed.mockSeedVersion === 'number' ? parsed.mockSeedVersion : 0,
           bubbleEnabled:
             typeof parsed.bubbleEnabled === 'boolean' ? parsed.bubbleEnabled : true,
+          dailyCommentPromptsEnabled:
+            typeof parsed.dailyCommentPromptsEnabled === 'boolean'
+              ? parsed.dailyCommentPromptsEnabled
+              : true,
           encryptedApiKey: parsed.encryptedApiKey ?? null,
           apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : null,
           baseUrl:
@@ -392,6 +398,14 @@ export class AiStore {
     fs.renameSync(tmpFile, this.storeFile);
   }
 
+  public getDataDir(): string {
+    return this.dataDir;
+  }
+
+  public isDailyCommentPromptsEnabled(): boolean {
+    return this.state.dailyCommentPromptsEnabled;
+  }
+
   public isConfigured(): boolean {
     // loadFromDisk() validates decryptability and updateConfig() only writes valid encrypted non-empty keys
     return Boolean(this.state.encryptedApiKey);
@@ -425,6 +439,7 @@ export class AiStore {
     return {
       configured,
       bubbleEnabled: this.state.bubbleEnabled,
+      dailyCommentPromptsEnabled: this.state.dailyCommentPromptsEnabled,
       apiKeyMask: configured ? this.state.apiKeyMask : null,
       baseUrl: this.state.baseUrl || ENV_DEFAULT_BASE_URL,
       model: this.state.model || ENV_DEFAULT_MODEL,
@@ -439,6 +454,7 @@ export class AiStore {
 
   public updateAdminConfig(input: {
     bubbleEnabled?: boolean;
+    dailyCommentPromptsEnabled?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
     baseUrl?: string;
@@ -450,6 +466,9 @@ export class AiStore {
   }): { ok: true; config: AiAdminConfigResponse } | { ok: false; error: string } {
     if (typeof input.bubbleEnabled === 'boolean') {
       this.state.bubbleEnabled = input.bubbleEnabled;
+    }
+    if (typeof input.dailyCommentPromptsEnabled === 'boolean') {
+      this.state.dailyCommentPromptsEnabled = input.dailyCommentPromptsEnabled;
     }
     if (input.baseUrl !== undefined) {
       const check = validateAiBaseUrl(input.baseUrl);

@@ -373,12 +373,43 @@ export interface AiGovernanceConfig {
 export interface AiAdminConfigResponse {
   configured: boolean;
   bubbleEnabled: boolean;
+  dailyCommentPromptsEnabled: boolean;
   apiKeyMask: string | null;
   baseUrl: string;
   model: string;
   updatedAt: string | null;
   mockLogCount: number;
   governance: AiGovernanceConfig;
+}
+
+export interface DailyCommentPromptPack {
+  dateKey: string;
+  praise: string[];
+  roast: string[];
+  neutral: string[];
+  unratedPrompts: string[];
+  generatedAt: string | null;
+  source: 'ai' | 'fallback';
+}
+
+export interface DailyCommentPromptsAdminStatus {
+  enabled: boolean;
+  configured: boolean;
+  todayDateKey: string;
+  generatedDateKey: string | null;
+  lastAttemptDateKey: string | null;
+  lastAttemptAt: string | null;
+  lastStatus: 'idle' | 'completed' | 'error';
+  lastError: string | null;
+  inFlight: boolean;
+  model: string | null;
+  tokenUsage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    usageSource: AiUsageSource;
+  } | null;
+  pack: DailyCommentPromptPack;
 }
 
 export interface AiUsageSummary {

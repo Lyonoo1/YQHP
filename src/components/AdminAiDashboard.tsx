@@ -15,6 +15,7 @@ import {
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ import type {
   AiUsagePeriod,
   AiUserDetailResponse,
   BootstrapResponse,
+  DailyCommentPromptsAdminStatus,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -123,6 +125,14 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   const [memberSearch, setMemberSearch] = useState('');
   const [batchUpdating, setBatchUpdating] = useState(false);
 
+  // Daily 00:00 AI comment hot-tags & prompts state
+  const [dailyPromptsStatus, setDailyPromptsStatus] =
+    useState<DailyCommentPromptsAdminStatus | null>(null);
+  const [dailyPromptsLoading, setDailyPromptsLoading] = useState(true);
+  const [togglingDailyPrompts, setTogglingDailyPrompts] = useState(false);
+  const [refreshingDailyPrompts, setRefreshingDailyPrompts] = useState(false);
+  const [dailyPromptsPreviewOpen, setDailyPromptsPreviewOpen] = useState(false);
+
   const fetchConfig = useCallback(async () => {
     try {
       setConfigLoading(true);
@@ -141,6 +151,18 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       onToast(err instanceof Error ? err.message : '读取 AI 配置失败');
     } finally {
       setConfigLoading(false);
+    }
+  }, [onToast]);
+
+  const fetchDailyPromptsStatus = useCallback(async () => {
+    try {
+      setDailyPromptsLoading(true);
+      const res = await api.adminGetDailyCommentPrompts();
+      setDailyPromptsStatus(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '读取每日评论词库状态失败');
+    } finally {
+      setDailyPromptsLoading(false);
     }
   }, [onToast]);
 
@@ -201,6 +223,10 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
   }, [fetchConfig]);
 
   useEffect(() => {
+    void fetchDailyPromptsStatus();
+  }, [fetchDailyPromptsStatus]);
+
+  useEffect(() => {
     void fetchManagedUsers();
   }, [fetchManagedUsers]);
 
@@ -257,6 +283,7 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       setShowKeyText(false);
       setConfigOpen(false);
       onToast(res.config.configured ? 'AI 模型配置已保存并启用' : '配置已保存');
+      void fetchDailyPromptsStatus();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '保存配置失败');
     } finally {
@@ -273,10 +300,67 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
       setApiKeyInput('');
       setConfirmClearKey(false);
       onToast('已清空 API Key');
+      void fetchDailyPromptsStatus();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '清空密钥失败');
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleToggleDailyPrompts = async () => {
+    if (!config || togglingDailyPrompts) return;
+    const nextEnabled = !config.dailyCommentPromptsEnabled;
+    try {
+      setTogglingDailyPrompts(true);
+      const res = await api.adminUpdateAiConfig({ dailyCommentPromptsEnabled: nextEnabled });
+      setConfig(res.config);
+      onDataUpdate(res.bootstrap);
+      const status = await api.adminGetDailyCommentPrompts();
+      setDailyPromptsStatus(status);
+      window.dispatchEvent(
+        new CustomEvent('yqhp:comment-prompts-updated', { detail: status.pack }),
+      );
+      onToast(
+        nextEnabled
+          ? '已开启每日 0 点 AI 评论热词与引导语更新'
+          : '已关闭 AI 评论词库更新（已切回本地静态词库）',
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新每日评论词库开关失败');
+    } finally {
+      setTogglingDailyPrompts(false);
+    }
+  };
+
+  const handleManualRefreshDailyPrompts = async () => {
+    if (refreshingDailyPrompts) return;
+    try {
+      setRefreshingDailyPrompts(true);
+      const status = await api.adminRefreshDailyCommentPrompts();
+      setDailyPromptsStatus(status);
+      window.dispatchEvent(
+        new CustomEvent('yqhp:comment-prompts-updated', { detail: status.pack }),
+      );
+      if (activeTab === 'per_call') {
+        void fetchLogs();
+      } else {
+        void fetchAnalytics();
+      }
+      if (status.lastStatus === 'completed') {
+        const totalTags =
+          status.pack.praise.length + status.pack.roast.length + status.pack.neutral.length;
+        const tok = status.tokenUsage ? `（${status.tokenUsage.totalTokens} tokens）` : '';
+        onToast(
+          `已更新 ${totalTags} 条热词 + ${status.pack.unratedPrompts.length} 条引导语${tok}`,
+        );
+      } else {
+        onToast(status.lastError || '更新失败，已保留原词库兜底');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '手动更新每日词库失败');
+    } finally {
+      setRefreshingDailyPrompts(false);
     }
   };
 
@@ -870,6 +954,191 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
             </div>
           </form>
         )}
+      </section>
+
+      {/* 1.5 Daily 00:00 AI Comment Hot Tags & Guidance Prompts Card */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-[#141518]">每日 0 点评论热词与引导语</h2>
+            </div>
+            <p className="text-xs text-[#6B7280] mt-1 leading-relaxed">
+              北京时间每日 00:00 仅调用 1 次 AI（关闭思考，极省 Token），刷新评论「换一批」热词与无评引导语，用完自动衔接本地词库。
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-label="开启或关闭每日 0 点评论热词与引导语更新"
+            aria-checked={Boolean(config?.dailyCommentPromptsEnabled)}
+            disabled={configLoading || togglingDailyPrompts || !config}
+            onClick={() => void handleToggleDailyPrompts()}
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 disabled:opacity-50 ${
+              config?.dailyCommentPromptsEnabled ? 'bg-[#C60100]' : 'bg-[#D1D5DB]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                config?.dailyCommentPromptsEnabled ? 'translate-x-[24px]' : 'translate-x-[4px]'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="pt-2 border-t border-[#F0F2F5] space-y-2.5">
+          {dailyPromptsLoading ? (
+            <p className="text-xs text-[#9CA3AF]">正在读取每日词库状态...</p>
+          ) : dailyPromptsStatus ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs space-y-0.5 min-w-0">
+                  {dailyPromptsStatus.pack.source === 'ai' ? (
+                    <p className="text-[#16A34A] font-medium flex items-center gap-1 flex-wrap">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {dailyPromptsStatus.generatedDateKey === dailyPromptsStatus.todayDateKey
+                          ? '今日已更新'
+                          : `沿用 ${dailyPromptsStatus.generatedDateKey} 词库`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#374151] tabular-nums">
+                        热词{' '}
+                        {dailyPromptsStatus.pack.praise.length +
+                          dailyPromptsStatus.pack.roast.length +
+                          dailyPromptsStatus.pack.neutral.length}{' '}
+                        条 / 引导语 {dailyPromptsStatus.pack.unratedPrompts.length} 条
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-[#6B7280] font-medium">
+                      {!dailyPromptsStatus.enabled
+                        ? '已关闭（当前使用本地 1,000+ 静态词库）'
+                        : !dailyPromptsStatus.configured
+                          ? '未配置 API Key（当前使用本地静态词库）'
+                          : '尚未生成 AI 词库（当前使用本地静态词库兜底）'}
+                    </p>
+                  )}
+
+                  <p className="text-[11px] text-[#9CA3AF] tabular-nums flex items-center gap-1.5 flex-wrap">
+                    {dailyPromptsStatus.pack.generatedAt && (
+                      <span>更新于 {formatTimeShort(dailyPromptsStatus.pack.generatedAt)}</span>
+                    )}
+                    {dailyPromptsStatus.tokenUsage && (
+                      <>
+                        {dailyPromptsStatus.pack.generatedAt && <span aria-hidden="true">·</span>}
+                        <span>
+                          上次消耗 {formatTokens(dailyPromptsStatus.tokenUsage.totalTokens)} tokens
+                        </span>
+                      </>
+                    )}
+                    {dailyPromptsStatus.model && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{dailyPromptsStatus.model}</span>
+                      </>
+                    )}
+                  </p>
+
+                  {dailyPromptsStatus.lastStatus === 'error' && dailyPromptsStatus.lastError && (
+                    <p className="text-[11px] text-[#C60100] pt-0.5">
+                      上次失败：{dailyPromptsStatus.lastError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {dailyPromptsStatus.pack.source === 'ai' && (
+                    <button
+                      type="button"
+                      onClick={() => setDailyPromptsPreviewOpen((v) => !v)}
+                      className="min-h-[34px] px-2.5 rounded-xl border border-[#E6E8EC] bg-[#F7F8FA] hover:bg-[#EFF1F5] text-xs font-semibold text-[#374151] inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <span>{dailyPromptsPreviewOpen ? '收起词库' : '预览词库'}</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${
+                          dailyPromptsPreviewOpen ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!dailyPromptsStatus.configured || refreshingDailyPrompts}
+                    onClick={() => void handleManualRefreshDailyPrompts()}
+                    className="min-h-[34px] px-3 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-50 text-xs font-semibold text-[#C60100] inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingDailyPrompts ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{refreshingDailyPrompts ? '生成中...' : '立即更新'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {dailyPromptsPreviewOpen && dailyPromptsStatus.pack.source === 'ai' && (
+                <div className="pt-2 border-t border-[#F0F2F5] space-y-2.5 text-xs">
+                  {(
+                    [
+                      {
+                        label: '夸赞热词',
+                        items: dailyPromptsStatus.pack.praise,
+                        chipClass: 'bg-[#FEF2F2] text-[#B91C1C]',
+                      },
+                      {
+                        label: '吐槽玩梗',
+                        items: dailyPromptsStatus.pack.roast,
+                        chipClass: 'bg-[#FFF7ED] text-[#C2410C]',
+                      },
+                      {
+                        label: '中立球风',
+                        items: dailyPromptsStatus.pack.neutral,
+                        chipClass: 'bg-[#F3F4F6] text-[#374151]',
+                      },
+                    ] as const
+                  ).map((group) => (
+                    <div key={group.label} className="space-y-1">
+                      <p className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                        {group.label}（{group.items.length}）
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.items.map((tag) => (
+                          <span
+                            key={tag}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${group.chipClass}`}
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                      卡片与输入框引导语（{dailyPromptsStatus.pack.unratedPrompts.length}）
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {dailyPromptsStatus.pack.unratedPrompts.map((prompt) => (
+                        <span
+                          key={prompt}
+                          className="px-2 py-0.5 rounded-md bg-[#F8F9FB] border border-[#E6E8EC] text-[11px] text-[#4B5563]"
+                        >
+                          {prompt}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
       </section>
 
       {/* 2. Super-Admin 5-Dimension AI Usage & Analytics Center */}
