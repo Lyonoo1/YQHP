@@ -1,6 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Shuffle } from 'lucide-react';
 import { renderHupuPosterDataUrl } from '../lib/hupuPosterRenderer';
+import {
+  canNativeShareFile,
+  detectPosterEnvironment,
+  getPosterSaveUiCopy,
+  preparePosterAsset,
+  savePosterImage,
+  type PreparedPosterAsset,
+} from '../lib/posterSave';
 import { pickRandomPosterTheme, type PosterBackdropTheme } from '../shared/posterThemes';
 import type { CommentRecord, PlayerSummary } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
@@ -26,12 +34,33 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
   onClose,
   onToast,
 }) => {
-  const [posterUrl, setPosterUrl] = useState<string | null>(null);
+  const [posterAsset, setPosterAsset] = useState<PreparedPosterAsset | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [highlightPoster, setHighlightPoster] = useState(false);
+  const highlightTimerRef = useRef<number | null>(null);
   const lastThemeIdRef = useRef<string | undefined>(undefined);
   const [activeTheme, setActiveTheme] = useState<PosterBackdropTheme>(() =>
     pickRandomPosterTheme(),
   );
+
+  const env = useMemo(() => detectPosterEnvironment(), []);
+  const canShareFile = useMemo(
+    () => canNativeShareFile(posterAsset?.file ?? null),
+    [posterAsset],
+  );
+  const uiCopy = useMemo(
+    () => getPosterSaveUiCopy({ env, canShareFile }),
+    [env, canShareFile],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || !player || !comment) return;
@@ -58,7 +87,10 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
       theme: activeTheme,
     })
       .then((url) => {
-        if (!cancelled) setPosterUrl(url);
+        if (!cancelled) {
+          const fileName = `园区亮回复-${player.nickname}-${currentDate}.png`;
+          setPosterAsset(preparePosterAsset(url, fileName));
+        }
       })
       .catch(() => {
         if (!cancelled) onToast('亮回复海报生成失败，请稍后重试');
@@ -79,37 +111,37 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
 
   if (!open || !player || !comment) return null;
 
-  const handleDownload = (toastMsg = '亮回复海报已开始保存') => {
-    if (!posterUrl) return;
-    const link = document.createElement('a');
-    link.href = posterUrl;
-    link.download = `园区亮回复-${player.nickname}-${currentDate}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    onToast(toastMsg);
+  const triggerPosterHighlight = () => {
+    setHighlightPoster(true);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightPoster(false);
+      highlightTimerRef.current = null;
+    }, 1800);
   };
 
-  const handleNativeShare = async () => {
-    if (!posterUrl) return;
-    try {
-      const res = await fetch(posterUrl);
-      const blob = await res.blob();
-      const file = new File([blob], `园区亮回复-${player.nickname}.png`, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: `园区亮回复 · ${player.nickname}`,
-          files: [file],
-        });
-        return;
-      }
-      handleDownload('亮回复海报已开始保存');
-    } catch (err) {
-      if ((err as Error)?.name !== 'AbortError') {
-        handleDownload('亮回复海报已开始保存');
-      }
-    }
+  const handleSavePoster = () => {
+    if (!posterAsset || saving) return;
+    setSaving(true);
+    // Call savePosterImage synchronously inside the click handler so iOS Safari
+    // preserves transient user activation for navigator.share({ files }).
+    void savePosterImage(posterAsset, env)
+      .then((result) => {
+        if (result.shouldHighlightPoster) {
+          triggerPosterHighlight();
+        }
+        if (result.message) {
+          onToast(result.message);
+        }
+      })
+      .finally(() => {
+        setSaving(false);
+      });
   };
+
+  const posterUrl = posterAsset?.dataUrl ?? null;
 
   return (
     <BottomSheetModal
@@ -153,7 +185,9 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
           <img
             src={posterUrl}
             alt={`园区亮回复：${player.nickname}（${activeTheme.label}）`}
-            className="w-auto max-w-full max-h-[60dvh] rounded-xl shadow-[0_10px_28px_rgba(15,23,42,0.18)] object-contain poster-longpress"
+            className={`w-auto max-w-full max-h-[60dvh] rounded-xl shadow-[0_10px_28px_rgba(15,23,42,0.18)] object-contain poster-longpress transition-shadow duration-300 ${
+              highlightPoster ? 'ring-2 ring-[#C60100]/80 ring-offset-2 ring-offset-[#F5F5F7]' : ''
+            }`}
           />
         ) : null}
       </div>
@@ -161,13 +195,18 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
       <div className="mt-3.5 shrink-0">
         <button
           type="button"
-          onClick={handleNativeShare}
-          disabled={!posterUrl}
+          onClick={handleSavePoster}
+          disabled={!posterAsset || saving}
           className="w-full h-11 rounded-xl bg-[#C60100] hover:bg-[#A60100] active:scale-[0.99] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition-all"
         >
           <Download className="w-4 h-4" />
-          保存图片
+          {uiCopy.buttonLabel}
         </button>
+        {uiCopy.hint ? (
+          <p className="mt-1.5 text-center text-[11px] leading-4 text-[#86868B]">
+            {uiCopy.hint}
+          </p>
+        ) : null}
       </div>
     </BottomSheetModal>
   );
