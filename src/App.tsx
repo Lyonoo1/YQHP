@@ -381,6 +381,7 @@ export default function App() {
       // Ignore network error on logout
     }
     setAuthToken(null);
+    setNotificationsOpen(false);
     await fetchBootstrap(true);
     showToast('已退出登录');
   }, [fetchBootstrap, showToast]);
@@ -579,19 +580,25 @@ export default function App() {
     [],
   );
 
-  const handleSelectNotificationDetail = useCallback((item: UserNotification) => {
-    setNotificationsOpen(false);
-    setSelectedPlayerId(item.playerId);
-    if (item.commentId || item.replyId) {
-      setFocusCommentTarget((prev) => ({
-        commentId: item.commentId,
-        replyId: item.replyId,
-        seq: (prev?.seq ?? 0) + 1,
-      }));
-    } else {
-      setFocusCommentTarget(null);
-    }
-  }, []);
+  const handleSelectNotificationDetail = useCallback(
+    (item: UserNotification) => {
+      if (data && !data.players.some((p) => p.id === item.playerId)) {
+        showToast('该球员信息已不存在');
+        return;
+      }
+      setSelectedPlayerId(item.playerId);
+      if (item.commentId || item.replyId) {
+        setFocusCommentTarget((prev) => ({
+          commentId: item.commentId,
+          replyId: item.replyId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      } else {
+        setFocusCommentTarget(null);
+      }
+    },
+    [data, showToast],
+  );
 
   const handleInstallAction = useCallback(async () => {
     if (pwaInstall.isInstallable) {
@@ -1153,6 +1160,7 @@ export default function App() {
             onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
             onViewActivity={handleViewActivity}
+            backLabel={notificationsOpen ? '返回消息提醒' : '返回球员列表'}
           />
         )}
 
@@ -1202,7 +1210,13 @@ export default function App() {
             notifications={notifications}
             unreadCount={unreadNotificationCount}
             currentUser={data.currentUser}
-            dismissDisabled={Boolean(selectedPlayer || activityPlayerId || rateComposerPlayer)}
+            dismissDisabled={Boolean(
+              selectedPlayer ||
+                activityPlayerId ||
+                rateComposerPlayer ||
+                shareCommentTarget ||
+                authModalOpen,
+            )}
             onClose={() => setNotificationsOpen(false)}
             onSelectNotificationDetail={handleSelectNotificationDetail}
             onNotificationsMarkedRead={handleNotificationsMarkedRead}

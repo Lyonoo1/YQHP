@@ -205,7 +205,9 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
 
   // Viewport exposure auto-read: unread item visible >= 65% for 700ms automatically turns read
   useEffect(() => {
-    if (!open || !currentUser || typeof IntersectionObserver === 'undefined') return;
+    if (!open || !currentUser || dismissDisabled || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
     const rootEl = listContainerRef.current;
     if (!rootEl) return;
 
@@ -257,7 +259,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
       }
       dwellTimersRef.current.clear();
     };
-  }, [open, currentUser, filtered, scheduleMarkIdsRead]);
+  }, [open, currentUser, dismissDisabled, filtered, scheduleMarkIdsRead]);
 
   // Flush any queued batch reads on sheet close or unmount
   useEffect(() => {

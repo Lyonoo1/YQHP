@@ -62,6 +62,7 @@ interface PlayerDetailSheetProps {
   onPlayerPatch?: (patch: PlayerPatchResponse) => void;
   onToast: ShowToastFn;
   onViewActivity: (playerId: string) => void;
+  backLabel?: string;
 }
 
 /**
@@ -118,6 +119,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onPlayerPatch,
   onToast,
   onViewActivity,
+  backLabel = '返回球员列表',
 }) => {
   const [sortBy, setSortBy] = useState<CommentSortMode>('latest');
   const [submittingRate, setSubmittingRate] = useState(false);
@@ -1006,7 +1008,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             <button
               type="button"
               onClick={onClose}
-              aria-label="返回球员列表"
+              aria-label={backLabel}
               className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#141518]"
             >
               <ChevronLeft className="w-6 h-6" />
