@@ -6,6 +6,7 @@ import {
   derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
   derivePlayerStyleTitleMap,
+  deriveRatingHeroRoomSpotlight,
   deriveUnratedCardPromptMap,
   expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
@@ -15,6 +16,7 @@ import {
   sampleHotCommentTags,
   setDynamicCommentPromptPack,
 } from './hotCommentTags';
+import type { MatchRoom, RoomSlotMember } from './types';
 
 test('hot comment tag bank contains at least 1000 unique tags and rich unrated prompts', () => {
   const bank = getHotCommentTagBank();
@@ -750,6 +752,142 @@ test('applyQuickCommentSentence replaces unmodified auto-filled sentences and cl
   const appended2 = applyQuickCommentSentence('老王今天太猛了！', s1, null, 200);
   assert.equal(appended2, `老王今天太猛了！${s1}`);
 });
+
+function makeHeroRoomMember(id: string): RoomSlotMember {
+  return {
+    userId: id,
+    nickname: `球友${id}`,
+    jerseyNumber: '11',
+    joinedAt: '2026-12-07T08:00:00.000Z',
+  };
+}
+
+function makeHeroTestRoom(overrides: Partial<MatchRoom>): MatchRoom {
+  return {
+    id: overrides.id ?? 'room_1',
+    roomKind: overrides.roomKind ?? 'basketball',
+    title: overrides.title ?? '下班全场拉满',
+    courtNote: overrides.courtNote ?? '园区南场',
+    courtType: overrides.courtType ?? 'full',
+    mode: overrides.mode ?? 'full_5v5',
+    teamSize: overrides.teamSize ?? 5,
+    benchLimit: overrides.benchLimit ?? 2,
+    status: overrides.status ?? 'recruiting',
+    creatorId: overrides.creatorId ?? 'u1',
+    creatorNickname: overrides.creatorNickname ?? '队长',
+    redTeam: overrides.redTeam ?? [
+      makeHeroRoomMember('r1'),
+      makeHeroRoomMember('r2'),
+      makeHeroRoomMember('r3'),
+      makeHeroRoomMember('r4'),
+      null,
+    ],
+    blueTeam: overrides.blueTeam ?? [
+      makeHeroRoomMember('b1'),
+      makeHeroRoomMember('b2'),
+      makeHeroRoomMember('b3'),
+      makeHeroRoomMember('b4'),
+      null,
+    ],
+    bench: overrides.bench ?? [],
+    scheduledAt: overrides.scheduledAt ?? '2026-12-07T11:30:00.000Z', // 19:30 Asia/Shanghai
+    createdAt: overrides.createdAt ?? '2026-12-07T05:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('deriveRatingHeroRoomSpotlight prioritizes playing > upcoming today > future and ignores dining/ended rooms', () => {
+  const nowMs = Date.parse('2026-12-07T10:00:00.000Z'); // 18:00 Asia/Shanghai
+
+  // Empty, ended, or dining rooms -> null
+  assert.equal(deriveRatingHeroRoomSpotlight([], '2026-12-07', nowMs), null);
+  assert.equal(
+    deriveRatingHeroRoomSpotlight(
+      [
+        makeHeroTestRoom({ id: 'ended_1', status: 'ended' }),
+        makeHeroTestRoom({ id: 'dining_1', roomKind: 'dining', mode: 'dining', title: '赛后烤肉局' }),
+      ],
+      '2026-12-07',
+      nowMs,
+    ),
+    null,
+  );
+
+  // Upcoming room within 2h shows countdown and missing seats + mode prefix when absent
+  const upcomingSoon = makeHeroTestRoom({
+    id: 'soon_1',
+    title: '园区南场夜战',
+    scheduledAt: '2026-12-07T10:35:00.000Z', // 35 mins later
+  });
+  const futureRoom = makeHeroTestRoom({
+    id: 'future_1',
+    title: '明晚5v5约战',
+    scheduledAt: '2026-12-08T11:00:00.000Z',
+  });
+  const soonSpotlight = deriveRatingHeroRoomSpotlight(
+    [futureRoom, upcomingSoon],
+    '2026-12-07',
+    nowMs,
+  );
+  assert.ok(soonSpotlight);
+  assert.equal(soonSpotlight.roomId, 'soon_1');
+  assert.equal(soonSpotlight.state, 'upcoming_today');
+  assert.equal(soonSpotlight.statusLabel, '35分钟后开打');
+  assert.equal(soonSpotlight.title, '5v5 园区南场夜战');
+  assert.equal(soonSpotlight.seatLabel, '8/10 差2人');
+  assert.equal(soonSpotlight.activeRoomCount, 2);
+
+  // Playing room overrides upcoming room regardless of input order
+  const playingRoom = makeHeroTestRoom({
+    id: 'live_1',
+    title: '5v5 巅峰对决',
+    status: 'playing',
+    redTeam: [
+      makeHeroRoomMember('r1'),
+      makeHeroRoomMember('r2'),
+      makeHeroRoomMember('r3'),
+      makeHeroRoomMember('r4'),
+      makeHeroRoomMember('r5'),
+    ],
+    blueTeam: [
+      makeHeroRoomMember('b1'),
+      makeHeroRoomMember('b2'),
+      makeHeroRoomMember('b3'),
+      makeHeroRoomMember('b4'),
+      makeHeroRoomMember('b5'),
+    ],
+  });
+  const liveSpotlight = deriveRatingHeroRoomSpotlight(
+    [upcomingSoon, playingRoom, futureRoom],
+    '2026-12-07',
+    nowMs,
+  );
+  assert.ok(liveSpotlight);
+  assert.equal(liveSpotlight.roomId, 'live_1');
+  assert.equal(liveSpotlight.state, 'playing');
+  assert.equal(liveSpotlight.statusLabel, '热战中');
+  assert.equal(liveSpotlight.title, '5v5 巅峰对决'); // no duplicate 5v5 prefix
+  assert.equal(liveSpotlight.seatLabel, '10人在场');
+  assert.equal(liveSpotlight.activeRoomCount, 3);
+
+  // Full upcoming room beyond 2h shows schedule label and full status
+  const fullLater = makeHeroTestRoom({
+    id: 'full_1',
+    mode: 'half_3v3',
+    courtType: 'half',
+    teamSize: 3,
+    title: '晚间3v3精英局',
+    scheduledAt: '2026-12-07T13:00:00.000Z', // 21:00 Asia/Shanghai (3h later)
+    redTeam: [makeHeroRoomMember('r1'), makeHeroRoomMember('r2'), makeHeroRoomMember('r3')],
+    blueTeam: [makeHeroRoomMember('b1'), makeHeroRoomMember('b2'), makeHeroRoomMember('b3')],
+  });
+  const fullSpotlight = deriveRatingHeroRoomSpotlight([fullLater], '2026-12-07', nowMs);
+  assert.ok(fullSpotlight);
+  assert.equal(fullSpotlight.state, 'upcoming_today');
+  assert.equal(fullSpotlight.statusLabel, '今天 21:00');
+  assert.equal(fullSpotlight.seatLabel, '6/6 已满');
+});
+
 
 
 

@@ -202,6 +202,38 @@ export default function App() {
     mainRef.current?.scrollTo({ top: 0 });
   }, [activeTab]);
 
+  // 评分首页禁止在顶部继续下拉触发 iOS/微信弹性露白，同时保留正常向上滚动浏览
+  useEffect(() => {
+    if (activeTab !== 'ratings') return;
+    const el = mainRef.current;
+    if (!el) return;
+
+    let startX = 0;
+    let startY = 0;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (el.scrollTop <= 0 && dy > 0 && Math.abs(dy) >= Math.abs(dx)) {
+        e.preventDefault();
+      }
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: true });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', handleTouchStart);
+      el.removeEventListener('touchmove', handleTouchMove);
+    };
+  }, [activeTab]);
+
   const handleJumpToRoom = useCallback((roomId: string) => {
     setActivityPlayerId(null);
     setSelectedPlayerId(null);
@@ -895,13 +927,33 @@ export default function App() {
         className="w-full max-w-[480px] h-full bg-[#F5F5F7] flex flex-col relative shadow-xl overflow-hidden"
       >
         {/* In-flow spacer matching fixed header height so scroll container & scrollbar stay cleanly below header */}
-        <div className="header-spacer-main shrink-0" aria-hidden="true" />
+        <div
+          className={`header-spacer-main shrink-0 ${
+            activeTab === 'ratings' && !ratingSearchQuery.trim() && !loading && !error && data
+              ? 'bg-[#C60100]'
+              : ''
+          }`}
+          aria-hidden="true"
+        />
 
-        {/* Main Scrollable Viewport (scrollbar strictly contained between header & bottom nav) */}
-        <main
-          ref={mainRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll scroll-pt-2 scroll-pb-4 pb-4"
-        >
+        {/* Scroll viewport wrapper: top-half #C60100 / bottom-half #F5F5F7 overscroll backing ensures zero gap on pull-down while keeping bottom overscroll gray */}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          {activeTab === 'ratings' && !ratingSearchQuery.trim() && !loading && !error && data && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-0 bg-[linear-gradient(180deg,#C60100_0%,#C60100_50%,#F5F5F7_50%,#F5F5F7_100%)]"
+            />
+          )}
+
+          {/* Main Scrollable Viewport (banner scrolls up naturally; pull-down disabled at top on ratings feed) */}
+          <main
+            ref={mainRef}
+            className={`relative z-[1] flex-1 min-h-0 overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
+              activeTab === 'ratings' && !loading && !error && data
+                ? 'overscroll-y-none'
+                : 'overscroll-y-contain pb-4'
+            }`}
+          >
           {loading ? (
             <div className="px-4 py-12 space-y-3">
               <div className="h-32 rounded-2xl bg-[#E5E7EB] animate-pulse" />
@@ -1019,7 +1071,8 @@ export default function App() {
               )}
             </>
           )}
-        </main>
+          </main>
+        </div>
 
         {/* Bottom Mobile Tab Bar (56px + safe-area, outside scroll container) */}
         <nav

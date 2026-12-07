@@ -14,8 +14,6 @@ import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
 
-const COURT_BANNER_URL = `${import.meta.env.BASE_URL}src/assets/images/nba_finals_arena_banner_1795752012511.jpg`;
-
 interface RatingFeedViewProps {
   players: PlayerSummary[];
   commentsByPlayer?: Record<string, CommentRecord[]>;
@@ -163,7 +161,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   promptPackVersion,
   installBanner,
 }) => {
-  const [bannerFailed, setBannerFailed] = useState(false);
   const lastStarZoneInteractAtRef = useRef(0);
 
   const markStarZoneInteract = () => {
@@ -233,45 +230,105 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
     });
   }, [rosterPlayers, trimmedQuery]);
 
+  const shortDate = currentDate.length >= 10 ? currentDate.slice(5) : currentDate;
+
   return (
-    <div className="pb-4">
-      {/* Lightweight Add-to-Home-Screen Nudge Strip at the very top of RatingFeedView */}
-      {!trimmedQuery && installBanner}
-
-      {/* Compact Arena Hero Strip */}
+    <div className="min-h-full flex flex-col">
+      {/* Plan Option 3 (Faithful & Compact): Velvet Crimson Tactical Header + Straight Edge, scrollable up & zero pull-down gap */}
       {!trimmedQuery ? (
-        <section className="relative h-[74px] bg-[#141518] overflow-hidden mb-3">
-          {!bannerFailed && (
-            <img
-              src={COURT_BANNER_URL}
-              alt="NBA总决赛氛围篮球场馆"
-              referrerPolicy="no-referrer"
-              onError={() => setBannerFailed(true)}
-              className="w-full h-full object-cover object-center opacity-80"
-            />
-          )}
+        <section
+          aria-label="今日赛后打分概览"
+          className="relative shrink-0 -mt-[1px] pt-[1px] text-white select-none"
+        >
+          {/* Upward solid #C60100 curtain extending above the banner so rubber-banding never reveals a gap */}
           <div
-            className="absolute inset-0 bg-gradient-to-b from-[#111317]/75 via-[#111317]/45 to-[#111317]/92"
             aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-full h-[500px] bg-[#C60100]"
           />
-          <div className="absolute inset-0 px-4 py-2 flex flex-col justify-between text-white">
-            <div className="flex items-center justify-between text-[10.5px] text-white/80">
-              <span className="tabular-nums font-medium">{currentDate} 赛后打分</span>
-              <span className="tabular-nums">周一0点清零 {countdownText}</span>
-            </div>
 
-            <div className="flex items-baseline justify-between gap-2">
-              <h1 className="text-[16px] font-bold tracking-tight leading-tight">
-                今日球手赛后打分
-              </h1>
-              <p className="text-[11px] text-white/85 tabular-nums whitespace-nowrap shrink-0">
-                {rosterPlayers.length}人 · {totalRatingsToday}评 · {totalCommentsToday}热评
-              </p>
+          {/* Pure solid #C60100 matching fixed header identically */}
+          <div className="relative overflow-hidden bg-[#C60100]">
+            {/* Clean minimalist white basketball half-court tactical lines on the right */}
+            <svg
+              viewBox="0 0 190 76"
+              fill="none"
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute right-0 top-0 h-full w-[190px] opacity-[0.18]"
+            >
+              {/* Three-point arc */}
+              <path
+                d="M190 5 H142 A46 46 0 0 0 142 71 H190"
+                stroke="#FFFFFF"
+                strokeWidth="1.35"
+              />
+              {/* Paint / key box */}
+              <rect
+                x="124"
+                y="19"
+                width="66"
+                height="38"
+                stroke="#FFFFFF"
+                strokeWidth="1.25"
+              />
+              {/* Free-throw circle */}
+              <path
+                d="M124 19 A19 19 0 0 0 124 57"
+                stroke="#FFFFFF"
+                strokeWidth="1.25"
+              />
+              <path
+                d="M124 19 A19 19 0 0 1 124 57"
+                stroke="#FFFFFF"
+                strokeWidth="1.25"
+                strokeDasharray="3 3"
+              />
+              {/* Restricted area & rim */}
+              <path
+                d="M177 28 A10 10 0 0 0 177 48"
+                stroke="#FFFFFF"
+                strokeWidth="1.2"
+              />
+              <line x1="182" y1="30" x2="182" y2="46" stroke="#FFFFFF" strokeWidth="1.4" />
+              <circle cx="176" cy="38" r="3.8" stroke="#FFFFFF" strokeWidth="1.25" />
+              <line x1="179.8" y1="38" x2="182" y2="38" stroke="#FFFFFF" strokeWidth="1.25" />
+            </svg>
+
+            {/* Compact 2-line editorial summary (~54px height, crisp straight bottom edge) */}
+            <div className="relative z-[1] px-3.5 pt-[8px] pb-[11px] flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h1 className="text-[16px] font-bold tracking-[-0.015em] leading-[1.2] text-white truncate">
+                  今日球手赛后打分
+                </h1>
+                <p className="mt-1 flex items-center gap-1 text-[11px] text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden">
+                  <span className="shrink-0">{shortDate}</span>
+                  <span aria-hidden="true" className="text-white/45">
+                    ·
+                  </span>
+                  <span className="shrink-0">{rosterPlayers.length}人</span>
+                  <span aria-hidden="true" className="text-white/45">
+                    ·
+                  </span>
+                  <span className="shrink-0">{totalRatingsToday}评</span>
+                  <span aria-hidden="true" className="text-white/45">
+                    ·
+                  </span>
+                  <span className="truncate">{totalCommentsToday}热评</span>
+                </p>
+              </div>
+
+              <div className="shrink-0 text-right">
+                <div className="text-[10px] font-normal text-white/75 leading-none">
+                  周一0点清零
+                </div>
+                <div className="mt-1 text-[12px] font-semibold text-white tabular-nums tracking-[-0.01em] leading-none whitespace-nowrap">
+                  {countdownText}
+                </div>
+              </div>
             </div>
           </div>
         </section>
       ) : (
-        <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-xs text-[#6B7280]">
+        <div className="shrink-0 px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-xs text-[#6B7280] bg-[#F5F5F7]">
           <span className="tabular-nums">
             搜索「<strong className="text-[#141518]">{trimmedQuery}</strong>」共找到{' '}
             {filteredPlayers.length} 位球手
@@ -285,6 +342,19 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           </button>
         </div>
       )}
+
+      {/* Clean Straight-Edge Opaque Feed Tray */}
+      <div
+        className={`relative z-[2] flex-1 bg-[#F5F5F7] pb-6 ${
+          !trimmedQuery ? 'pt-2.5' : 'pt-1'
+        }`}
+      >
+        {/* Lightweight Add-to-Home-Screen Nudge Card */}
+        {!trimmedQuery && installBanner && (
+          <div className="mx-3 mb-2.5 rounded-[8px] overflow-hidden border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] [&>div]:border-b-0">
+            {installBanner}
+          </div>
+        )}
 
       {/* 100% Hupu-Precision Player Cards (8px crisp card radius, 4px quote radius, star zone isolated from detail nav) */}
       <section aria-label="园区球员打分列表" className="px-3 space-y-2.5">
@@ -469,6 +539,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           })
         )}
       </section>
+      </div>
     </div>
   );
 };

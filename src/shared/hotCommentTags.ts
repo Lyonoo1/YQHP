@@ -1,6 +1,11 @@
 import {
+  ROOM_MODE_CONFIGS,
+  formatRoomScheduleLabel,
+  formatUpcomingCountdown,
   getRoomAllStarterMembers,
   getRoomDisplayState,
+  getRoomStartTimestampMs,
+  getRoomTotalStarterSlots,
   getShanghaiDateKey,
   getShanghaiWeekKeyFromDateKey,
   isDiningRoom,
@@ -1229,3 +1234,134 @@ export function derivePlayerCardMeta(
   items.push({ text: `热度${player.heatScore}` });
   return items;
 }
+
+export type RatingHeroRoomSpotlightState = 'playing' | 'upcoming_today' | 'upcoming_later';
+
+export interface RatingHeroRoomSpotlight {
+  roomId: string;
+  state: RatingHeroRoomSpotlightState;
+  statusLabel: string;
+  title: string;
+  seatLabel: string;
+  activeRoomCount: number;
+}
+
+const HERO_UPCOMING_COUNTDOWN_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * 为首页评分顶部氛围卡片推导当前最值得关注的实时篮球球局（排除约饭房与已结束房）：
+ * 优先级：热战中 > 今日即将开打（距开打最近优先）> 后续日期招募中（最早开打优先）
+ */
+export function deriveRatingHeroRoomSpotlight(
+  rooms: MatchRoom[] = [],
+  currentDate: string = getShanghaiDateKey(),
+  nowMs: number = Date.now(),
+): RatingHeroRoomSpotlight | null {
+  if (!Array.isArray(rooms) || rooms.length === 0) return null;
+
+  const nowDate = new Date(nowMs);
+  const candidates: Array<{
+    room: MatchRoom;
+    displayState: ReturnType<typeof getRoomDisplayState>;
+    priority: number;
+    startMs: number;
+    starterCount: number;
+    totalStarterSlots: number;
+    benchCount: number;
+    isToday: boolean;
+  }> = [];
+
+  for (const room of rooms) {
+    if (!room || isDiningRoom(room)) continue;
+    const displayState = getRoomDisplayState(room, nowDate);
+    if (displayState === 'ended') continue;
+
+    const startMs = getRoomStartTimestampMs(room);
+    const isPlaying = displayState === 'playing';
+    const isToday = Number.isFinite(startMs) && getShanghaiDateKey(new Date(startMs)) === currentDate;
+    const priority = isPlaying ? 0 : isToday ? 1 : 2;
+    const starterCount = getRoomAllStarterMembers(room).length;
+    const totalStarterSlots = getRoomTotalStarterSlots(room);
+    const benchCount = Array.isArray(room.bench) ? room.bench.length : 0;
+
+    candidates.push({
+      room,
+      displayState,
+      priority,
+      startMs,
+      starterCount,
+      totalStarterSlots,
+      benchCount,
+      isToday,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.priority === 0) {
+      const totalA = a.starterCount + a.benchCount;
+      const totalB = b.starterCount + b.benchCount;
+      if (totalB !== totalA) return totalB - totalA;
+      return a.startMs - b.startMs;
+    }
+    if (a.startMs !== b.startMs) return a.startMs - b.startMs;
+    return b.starterCount + b.benchCount - (a.starterCount + a.benchCount);
+  });
+
+  const top = candidates[0];
+  const modeCfg = ROOM_MODE_CONFIGS[top.room.mode];
+  const modeShort = modeCfg?.shortLabel ?? '';
+  const rawTitle = top.room.title.trim();
+  const baseTitle = rawTitle || modeCfg?.label || '园区球局';
+  const title =
+    modeShort && !baseTitle.toLowerCase().includes(modeShort.toLowerCase())
+      ? `${modeShort} ${baseTitle}`
+      : baseTitle;
+
+  const isPlaying = top.displayState === 'playing';
+  const state: RatingHeroRoomSpotlightState = isPlaying
+    ? 'playing'
+    : top.isToday
+      ? 'upcoming_today'
+      : 'upcoming_later';
+
+  let statusLabel: string;
+  if (isPlaying) {
+    statusLabel = '热战中';
+  } else {
+    const msUntilStart = top.startMs - nowMs;
+    if (msUntilStart > 0 && msUntilStart <= HERO_UPCOMING_COUNTDOWN_WINDOW_MS) {
+      statusLabel = formatUpcomingCountdown(msUntilStart, '开打');
+    } else {
+      statusLabel = formatRoomScheduleLabel(top.room.scheduledAt || top.room.createdAt, nowDate);
+    }
+  }
+
+  let seatLabel: string;
+  if (isPlaying) {
+    const totalJoined = top.starterCount + top.benchCount;
+    seatLabel = totalJoined > 0 ? `${totalJoined}人在场` : '去围观';
+  } else {
+    const missing = Math.max(0, top.totalStarterSlots - top.starterCount);
+    if (top.displayState === 'full' || missing === 0) {
+      seatLabel =
+        top.benchCount > 0
+          ? `满员+${top.benchCount}替补`
+          : `${top.starterCount}/${top.totalStarterSlots} 已满`;
+    } else {
+      seatLabel = `${top.starterCount}/${top.totalStarterSlots} 差${missing}人`;
+    }
+  }
+
+  return {
+    roomId: top.room.id,
+    state,
+    statusLabel,
+    title,
+    seatLabel,
+    activeRoomCount: candidates.length,
+  };
+}
+
