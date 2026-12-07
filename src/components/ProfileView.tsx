@@ -21,11 +21,11 @@ import type {
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
-import { AdminAiDashboard } from './AdminAiDashboard';
+import { AdminHome } from './admin/AdminHome';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { BottomSheetModal } from './BottomSheetModal';
 import { EditProfileModal } from './EditProfileModal';
-import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
+import { PlayerAvatar } from './PlayerAvatar';
 
 interface ProfileViewProps {
   currentUser: PublicPlayer | null;
@@ -62,7 +62,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
-  const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
   const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
   const [switchingToPlayer, setSwitchingToPlayer] = useState(false);
   const [devQuickLoginRole, setDevQuickLoginRole] = useState<'super_admin' | 'player' | null>(
@@ -137,6 +136,125 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
+  const devAndRulesSections = (
+    <>
+      {import.meta.env.DEV && (
+        <section className="bg-white rounded-2xl border border-dashed border-[#D1D5DB] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#141518]">
+              本地快速测试{currentUser ? '切号' : '登录'}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#C60100] text-[10px] font-semibold">
+              仅 DEV 可见
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={Boolean(devQuickLoginRole)}
+              onClick={() => void handleDevQuickLogin('super_admin')}
+              className="min-h-[40px] px-2.5 rounded-xl bg-[#141518] hover:bg-[#272930] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {devQuickLoginRole === 'super_admin' ? '切换中...' : '一键登录管理员'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(devQuickLoginRole)}
+              onClick={() => void handleDevQuickLogin('player')}
+              className="min-h-[40px] px-2.5 rounded-xl border border-[#DCE0E6] bg-[#F8F9FB] hover:bg-[#EFF1F5] active:scale-[0.98] text-[#141518] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
+            >
+              <User className="w-3.5 h-3.5 shrink-0 text-[#C60100]" aria-hidden="true" />
+              <span>
+                {devQuickLoginRole === 'player' ? '切换中...' : '一键登录测试球手'}
+              </span>
+            </button>
+          </div>
+
+          {onSelectDevInstallMock && (
+            <div className="pt-2.5 border-t border-dashed border-[#E5E7EB] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-semibold text-[#374151]">
+                  模拟「添加到桌面」机型提示
+                </span>
+                <span className="text-[10.5px] text-[#6B7280]">切换后立即生效</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { key: 'ios-safari', label: '苹果 Safari' },
+                    { key: 'ios-wechat', label: '苹果微信' },
+                    { key: 'android-native', label: '安卓一键' },
+                    { key: 'android-browser', label: '安卓浏览器' },
+                    { key: 'android-wechat', label: '安卓微信' },
+                    { key: 'off', label: '恢复真实' },
+                  ] as const
+                ).map((item) => {
+                  const active = devInstallMockMode === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => onSelectDevInstallMock(item.key)}
+                      className={`h-8 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+                        active
+                          ? 'bg-[#C60100] text-white shadow-xs'
+                          : 'bg-[#F5F6F8] text-[#374151] hover:bg-[#EAECEF]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Rules & Weekly Monday 00:00 Reset Card */}
+      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-2.5 text-xs text-[#4B5563]">
+        <div className="flex items-center gap-2 font-semibold text-[#141518]">
+          <Clock className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
+          <span className="tabular-nums">每周一 00:00 清零评分评论 · 距重置 {countdownText}</span>
+        </div>
+        <p className="leading-relaxed text-[#6B7280]">
+          每人每天可给每位球员打 1 次分，当天可修改、次日可再评，每次评分均独立计入本周均分；每周一零点清空上周的球员评分、热评回复与点赞数据；约球房间开打满 2 小时、约饭开饭满 1 小时后自动结束并归档至「记录」；已注册球手账号永久保留。
+        </p>
+        <div className="flex items-center gap-2 pt-1 text-[#6B7280]">
+          <ShieldCheck className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />
+          <span>纯园区虎扑评分与热评互动，不录入得分/篮板等复杂技术统计。</span>
+        </div>
+      </section>
+    </>
+  );
+
+  if (currentUser && isHiddenSuperAdmin) {
+    return (
+      <>
+        <AdminHome
+          currentUser={currentUser}
+          aiStatus={aiStatus}
+          onDataUpdate={onDataUpdate}
+          onToast={onToast}
+          onSelectRoom={onSelectRoom}
+          onOpenEditProfile={() => setEditOpen(true)}
+          onLogout={onLogout}
+          footerSlot={devAndRulesSections}
+        />
+        <EditProfileModal
+          open={editOpen}
+          currentUser={currentUser}
+          onClose={() => setEditOpen(false)}
+          onDataUpdate={onDataUpdate}
+          onToast={onToast}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="px-3 pt-3 pb-6 space-y-3">
       {!currentUser ? (
@@ -169,106 +287,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             请使用本人账号与密码登录；如尚未修改初始密码，登录后请及时在「编辑」中设置专属密码
           </p>
         </section>
-      ) : isHiddenSuperAdmin ? (
-        <>
-          {/* System Super Admin Identity Card */}
-          <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4">
-            <div className="flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-3 min-w-0">
-                <SuperAdminAvatar size="lg" />
-                <div className="min-w-0">
-                  <h1 className="text-lg font-bold text-[#141518] truncate">
-                    {currentUser.nickname}
-                  </h1>
-                  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                    <span className="px-1.5 py-0.5 rounded-md bg-[#141518] text-white text-[10px] font-semibold leading-none shrink-0">
-                      系统超管
-                    </span>
-                    <span className="text-xs text-[#6B7280] tabular-nums truncate">
-                      账号 {currentUser.account}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(true)}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-[#C60100]/35 bg-[#FEF2F2]/60 text-xs font-semibold text-[#C60100] hover:bg-[#FEF2F2] flex items-center gap-1 whitespace-nowrap"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>改密</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  aria-label="退出登录"
-                  className="min-h-[40px] px-2.5 rounded-xl border border-[#E6E8EC] text-xs font-medium text-[#6B7280] hover:text-[#141518] flex items-center gap-1 whitespace-nowrap"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>退出</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {/* Super Admin Workbench Mode Switcher */}
-          <div
-            role="tablist"
-            aria-label="超管后台模块"
-            className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-white border border-[#E6E8EC]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={superAdminTab === 'users'}
-              onClick={() => setSuperAdminTab('users')}
-              className={`min-h-[40px] rounded-xl text-xs font-bold transition-colors ${
-                superAdminTab === 'users'
-                  ? 'bg-[#141518] text-white'
-                  : 'text-[#6B7280] hover:text-[#141518]'
-              }`}
-            >
-              账号管理
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={superAdminTab === 'ai'}
-              onClick={() => setSuperAdminTab('ai')}
-              className={`min-h-[40px] rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1.5 ${
-                superAdminTab === 'ai'
-                  ? 'bg-[#C60100] text-white'
-                  : 'text-[#6B7280] hover:text-[#141518]'
-              }`}
-            >
-              <span>AI 中心与监控</span>
-              <span
-                className={`text-[10px] font-semibold ${
-                  superAdminTab === 'ai'
-                    ? 'text-white/85'
-                    : aiStatus.bubbleEnabled
-                      ? 'text-[#16A34A]'
-                      : 'text-[#6B7280]'
-                }`}
-              >
-                {aiStatus.bubbleEnabled ? '已开启' : '已关闭'}
-              </span>
-            </button>
-          </div>
-
-          {superAdminTab === 'users' ? (
-            <AdminUsersPanel
-              currentUser={currentUser}
-              onDataUpdate={onDataUpdate}
-              onToast={onToast}
-              onSelectRoom={onSelectRoom}
-            />
-          ) : (
-            <AdminAiDashboard onDataUpdate={onDataUpdate} onToast={onToast} />
-          )}
-        </>
       ) : (
         <>
           {/* Logged-in Player (or Player Admin) Jersey Card */}
@@ -443,96 +461,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </>
       )}
 
-      {import.meta.env.DEV && (
-        <section className="bg-white rounded-2xl border border-dashed border-[#D1D5DB] p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-[#141518]">
-              本地快速测试{currentUser ? '切号' : '登录'}
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#C60100] text-[10px] font-semibold">
-              仅 DEV 可见
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={Boolean(devQuickLoginRole)}
-              onClick={() => void handleDevQuickLogin('super_admin')}
-              className="min-h-[40px] px-2.5 rounded-xl bg-[#141518] hover:bg-[#272930] active:scale-[0.98] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
-            >
-              <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {devQuickLoginRole === 'super_admin' ? '切换中...' : '一键登录管理员'}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(devQuickLoginRole)}
-              onClick={() => void handleDevQuickLogin('player')}
-              className="min-h-[40px] px-2.5 rounded-xl border border-[#DCE0E6] bg-[#F8F9FB] hover:bg-[#EFF1F5] active:scale-[0.98] text-[#141518] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-all"
-            >
-              <User className="w-3.5 h-3.5 shrink-0 text-[#C60100]" aria-hidden="true" />
-              <span>
-                {devQuickLoginRole === 'player' ? '切换中...' : '一键登录测试球手'}
-              </span>
-            </button>
-          </div>
-
-          {onSelectDevInstallMock && (
-            <div className="pt-2.5 border-t border-dashed border-[#E5E7EB] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11.5px] font-semibold text-[#374151]">
-                  模拟「添加到桌面」机型提示
-                </span>
-                <span className="text-[10.5px] text-[#6B7280]">切换后立即生效</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { key: 'ios-safari', label: '苹果 Safari' },
-                    { key: 'ios-wechat', label: '苹果微信' },
-                    { key: 'android-native', label: '安卓一键' },
-                    { key: 'android-browser', label: '安卓浏览器' },
-                    { key: 'android-wechat', label: '安卓微信' },
-                    { key: 'off', label: '恢复真实' },
-                  ] as const
-                ).map((item) => {
-                  const active = devInstallMockMode === item.key;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => onSelectDevInstallMock(item.key)}
-                      className={`h-8 px-2 rounded-lg text-[11px] font-semibold transition-all ${
-                        active
-                          ? 'bg-[#C60100] text-white shadow-xs'
-                          : 'bg-[#F5F6F8] text-[#374151] hover:bg-[#EAECEF]'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Rules & Weekly Monday 00:00 Reset Card */}
-      <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-2.5 text-xs text-[#4B5563]">
-        <div className="flex items-center gap-2 font-semibold text-[#141518]">
-          <Clock className="w-4 h-4 text-[#C60100]" aria-hidden="true" />
-          <span className="tabular-nums">每周一 00:00 清零评分评论 · 距重置 {countdownText}</span>
-        </div>
-        <p className="leading-relaxed text-[#6B7280]">
-          每人每天可给每位球员打 1 次分，当天可修改、次日可再评，每次评分均独立计入本周均分；每周一零点清空上周的球员评分、热评回复与点赞数据；约球房间开打满 2 小时、约饭开饭满 1 小时后自动结束并归档至「记录」；已注册球手账号永久保留。
-        </p>
-        <div className="flex items-center gap-2 pt-1 text-[#6B7280]">
-          <ShieldCheck className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />
-          <span>纯园区虎扑评分与热评互动，不录入得分/篮板等复杂技术统计。</span>
-        </div>
-      </section>
+      {devAndRulesSections}
 
       {currentUser && (
         <EditProfileModal
