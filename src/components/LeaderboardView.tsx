@@ -205,7 +205,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
             </button>
           )}
           {archives.length > 0 ? (
-            <label className="relative inline-flex items-center gap-1 shrink-0 text-[11px] font-semibold text-[#141518] tabular-nums cursor-pointer rounded focus-within:ring-1 focus-within:ring-[#C60100]/40">
+            <label className="relative inline-flex items-center gap-1 shrink-0 text-[11px] font-semibold text-[#141518] tabular-nums cursor-pointer select-none">
               <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
               <span className="sr-only">选择榜单周期</span>
               <span>{selectedWeekLabel}</span>
@@ -214,8 +214,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                 aria-label="选择榜单周期"
                 data-testid="leaderboard-week-select"
                 value={selectedWeekKey}
-                onChange={(e) => setSelectedWeekKey(e.target.value)}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer appearance-none text-[16px]"
+                onChange={(e) => {
+                  setSelectedWeekKey(e.target.value);
+                  e.currentTarget.blur();
+                }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer appearance-none text-[16px] border-0 outline-none focus:outline-none focus-visible:outline-none"
               >
                 <option value="current">本周实时</option>
                 {archives.map((item) => (

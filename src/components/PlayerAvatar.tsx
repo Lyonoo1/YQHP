@@ -59,56 +59,82 @@ export function getCustomAvatarImageSrc(preset?: string): string | undefined {
 }
 
 /**
- * 园区虎扑默认评球徽记：极简红白篮球线条，与顶部 YBA 导航及红星评分主题呼应
+ * 园区虎扑专属兜底默认头像：极简冷灰球场底色 + 戴园区红发带球友剪影 + 迷你篮球徽记
  */
 export const DefaultCommentAvatar: React.FC<{ className?: string }> = ({
   className = 'w-7 h-7',
 }) => {
   const uid = useId().replace(/:/g, '');
-  const bgId = `park-ball-bg-${uid}`;
-  const ballFillId = `park-ball-fill-${uid}`;
-  const ballClipId = `park-ball-clip-${uid}`;
+  const bgId = `park-fallback-bg-${uid}`;
+  const ballId = `park-fallback-ball-${uid}`;
 
   return (
     <span
       aria-hidden="true"
-      className={`${className} rounded-full overflow-hidden inline-flex items-center justify-center shrink-0 ring-1 ring-[#F3D8D8] shadow-[0_1px_2px_rgba(198,1,0,0.06)]`}
+      className={`${className} rounded-full overflow-hidden inline-flex items-center justify-center shrink-0 ring-1 ring-[#E4E6EC] shadow-2xs`}
     >
       <svg viewBox="0 0 36 36" className="w-full h-full block" fill="none">
         <defs>
           <linearGradient id={bgId} x1="4" y1="2" x2="32" y2="34" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="100%" stopColor="#FEF2F2" />
+            <stop offset="0%" stopColor="#F8F9FB" />
+            <stop offset="100%" stopColor="#ECEEF3" />
           </linearGradient>
-          <linearGradient id={ballFillId} x1="9" y1="9" x2="27" y2="27" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FFF7F7" />
-            <stop offset="100%" stopColor="#FCE8E8" />
-          </linearGradient>
-          <clipPath id={ballClipId}>
-            <circle cx="18" cy="18" r="9.6" />
-          </clipPath>
+          <radialGradient id={ballId} cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stopColor="#FB923C" />
+            <stop offset="65%" stopColor="#EA580C" />
+            <stop offset="100%" stopColor="#C2410C" />
+          </radialGradient>
         </defs>
 
-        {/* Soft white-to-blush circular badge */}
+        {/* Clean Apple-gray circular backdrop with subtle half-court arc */}
         <circle cx="18" cy="18" r="18" fill={`url(#${bgId})`} />
+        <path
+          d="M5 12.5C9.5 8.5 26.5 8.5 31 12.5"
+          stroke="#DCE0E8"
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        />
 
-        {/* Minimal tilted crimson basketball emblem */}
-        <circle cx="18" cy="18" r="9.6" fill={`url(#${ballFillId})`} />
-        <g clipPath={`url(#${ballClipId})`} transform="rotate(-18 18 18)">
-          <path
-            d="M8 18H28M18 8V28"
-            stroke="#C60100"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-          <path
-            d="M11.1 10.1C14.5 13.7 14.5 22.3 11.1 25.9M24.9 10.1C21.5 13.7 21.5 22.3 24.9 25.9"
-            stroke="#C60100"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-        </g>
-        <circle cx="18" cy="18" r="9.6" stroke="#C60100" strokeWidth="1.65" />
+        {/* Park baller jersey shoulders (dark slate + crisp Hupu red collar trim) */}
+        <path
+          d="M6.8 34.5C7.9 27.6 11.7 23.6 17.5 23.6C23.3 23.6 27.1 27.6 28.2 34.5H6.8Z"
+          fill="#2B313E"
+        />
+        <path
+          d="M13.6 24.1L17.5 28.4L21.4 24.1"
+          stroke="#C60100"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M15.1 23.9L17.5 26.5L19.9 23.9H15.1Z"
+          fill="#F3F4F6"
+        />
+
+        {/* Baller head + signature Hupu crimson headband */}
+        <circle cx="17.5" cy="15.2" r="5.6" fill="#3A4150" />
+        <path
+          d="M12.1 13.6C13.7 12.6 21.3 12.6 22.9 13.6V15.5C21.2 14.7 13.8 14.7 12.1 15.5V13.6Z"
+          fill="#C60100"
+        />
+        {/* Tiny headband knot tail */}
+        <path
+          d="M22.7 14.2L25.2 13.4M22.7 14.9L24.9 15.6"
+          stroke="#C60100"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+        />
+
+        {/* Mini basketball badge tucked on lower-right */}
+        <circle cx="27.2" cy="25.6" r="4.8" fill={`url(#${ballId})`} stroke="#FFFFFF" strokeWidth="1.2" />
+        <path
+          d="M22.9 25.6H31.5M27.2 21.3V29.9M24.4 22.7C25.9 24.3 25.9 26.9 24.4 28.5M30 22.7C28.5 24.3 28.5 26.9 30 28.5"
+          stroke="#7C2D12"
+          strokeOpacity="0.65"
+          strokeWidth="0.75"
+          strokeLinecap="round"
+        />
       </svg>
     </span>
   );
