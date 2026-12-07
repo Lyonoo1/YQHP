@@ -3129,10 +3129,12 @@ export class ParkHupuStore {
    * 为当前登录用户一键生成一组覆盖多种类型与时间分区的模拟消息提醒（isMock: true），
    * 方便快速预览和体验通知交互，不影响其他用户，也可随时一键清空。
    */
-  public simulateNotifications(actor: PublicPlayer): {
-    ok: true;
-    createdCount: number;
-  } {
+  public simulateNotifications(
+    actor: PublicPlayer,
+  ): { ok: true; createdCount: number } | { ok: false; error: string } {
+    if (process.env.NODE_ENV === 'production') {
+      return { ok: false, error: '生产环境禁止模拟消息' };
+    }
     this.ensureDailyFreshness();
     if (!Array.isArray(this.db.notifications)) {
       this.db.notifications = [];

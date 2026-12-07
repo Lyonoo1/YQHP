@@ -245,6 +245,7 @@ test('simulateNotifications creates isolated mock alerts and clearSimulatedNotif
     // u1 triggers one-click simulation
     const simRes = store.simulateNotifications(u1.user);
     assert.equal(simRes.ok, true);
+    if (!simRes.ok) return;
     assert.equal(simRes.createdCount, 5);
 
     const u1Boot = store.getBootstrap(u1.user);
@@ -268,6 +269,20 @@ test('simulateNotifications creates isolated mock alerts and clearSimulatedNotif
     assert.equal(u1After.notifications?.[0]?.content, '这是一条真实评论提醒');
     assert.equal(u1After.notifications?.[0]?.isMock, undefined);
     assert.equal(u1After.unreadNotificationCount, 1);
+
+    // Hard-blocked when NODE_ENV === 'production'
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      const prodBlocked = store.simulateNotifications(u1.user);
+      assert.equal(prodBlocked.ok, false);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevEnv;
+      }
+    }
   } finally {
     cleanup();
   }

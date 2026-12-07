@@ -327,7 +327,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   };
 
   const handleSimulateNotifications = async () => {
-    if (simulating) return;
+    if (!import.meta.env.DEV || simulating) return;
     setSimulating(true);
     try {
       const next = await api.simulateNotifications();
@@ -343,7 +343,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
   };
 
   const handleClearSimulatedNotifications = async () => {
-    if (clearingMock || mockCount <= 0) return;
+    if (!import.meta.env.DEV || clearingMock || mockCount <= 0) return;
     setClearingMock(true);
     try {
       const next = await api.clearSimulatedNotifications();
@@ -821,35 +821,37 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
         )}
       </div>
 
-      {/* Subtle iOS Bottom Utility Toolbar: One-Click Simulate & Clear Mock */}
-      <div
-        className={`shrink-0 px-4 pt-2.5 pb-1 border-t border-black/[0.05] flex items-center gap-2 ${
-          mockCount > 0 ? 'justify-between' : 'justify-center'
-        }`}
-      >
-        <button
-          type="button"
-          data-testid="notifications-simulate-btn"
-          disabled={simulating}
-          onClick={handleSimulateNotifications}
-          className="min-h-[38px] px-4 rounded-full bg-white ring-1 ring-black/[0.06] text-[13px] font-medium text-[#141518] inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:bg-black/[0.04] transition-colors disabled:opacity-50"
+      {/* Dev-only iOS Bottom Utility Toolbar: One-Click Simulate & Clear Mock */}
+      {import.meta.env.DEV && (
+        <div
+          className={`shrink-0 px-4 pt-2.5 pb-1 border-t border-black/[0.05] flex items-center gap-2 ${
+            mockCount > 0 ? 'justify-between' : 'justify-center'
+          }`}
         >
-          <BellPlus className="w-3.5 h-3.5 text-[#C60100] shrink-0" strokeWidth={2.1} aria-hidden="true" />
-          <span>{simulating ? '正在模拟…' : '一键模拟消息'}</span>
-        </button>
-
-        {mockCount > 0 && (
           <button
             type="button"
-            data-testid="notifications-clear-mock-btn"
-            disabled={clearingMock}
-            onClick={handleClearSimulatedNotifications}
-            className="min-h-[38px] px-2.5 rounded-xl text-[13px] font-medium text-[#6E6E73] hover:text-[#C60100] active:opacity-50 transition-opacity whitespace-nowrap disabled:opacity-40"
+            data-testid="notifications-simulate-btn"
+            disabled={simulating}
+            onClick={handleSimulateNotifications}
+            className="min-h-[38px] px-4 rounded-full bg-white ring-1 ring-black/[0.06] text-[13px] font-medium text-[#141518] inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:bg-black/[0.04] transition-colors disabled:opacity-50"
           >
-            {clearingMock ? '清空中…' : `清空模拟 (${mockCount})`}
+            <BellPlus className="w-3.5 h-3.5 text-[#C60100] shrink-0" strokeWidth={2.1} aria-hidden="true" />
+            <span>{simulating ? '正在模拟…' : '一键模拟消息'}</span>
           </button>
-        )}
-      </div>
+
+          {mockCount > 0 && (
+            <button
+              type="button"
+              data-testid="notifications-clear-mock-btn"
+              disabled={clearingMock}
+              onClick={handleClearSimulatedNotifications}
+              className="min-h-[38px] px-2.5 rounded-xl text-[13px] font-medium text-[#6E6E73] hover:text-[#C60100] active:opacity-50 transition-opacity whitespace-nowrap disabled:opacity-40"
+            >
+              {clearingMock ? '清空中…' : `清空模拟 (${mockCount})`}
+            </button>
+          )}
+        </div>
+      )}
     </BottomSheetModal>
   );
 };

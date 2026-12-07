@@ -846,15 +846,21 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
-  router.post('/api/notifications/simulate', requireAuth, (req: AuthedRequest, res: Response) => {
-    store.simulateNotifications(req.user!);
-    res.status(201).json(store.getBootstrap(req.user!));
-  });
+  if (process.env.NODE_ENV !== 'production') {
+    router.post('/api/notifications/simulate', requireAuth, (req: AuthedRequest, res: Response) => {
+      const result = store.simulateNotifications(req.user!);
+      if (!result.ok) {
+        res.status(403).json({ error: result.error });
+        return;
+      }
+      res.status(201).json(store.getBootstrap(req.user!));
+    });
 
-  router.delete('/api/notifications/simulate', requireAuth, (req: AuthedRequest, res: Response) => {
-    store.clearSimulatedNotifications(req.user!);
-    res.json(store.getBootstrap(req.user!));
-  });
+    router.delete('/api/notifications/simulate', requireAuth, (req: AuthedRequest, res: Response) => {
+      store.clearSimulatedNotifications(req.user!);
+      res.json(store.getBootstrap(req.user!));
+    });
+  }
 
   router.delete(
     '/api/comments/:commentId',
