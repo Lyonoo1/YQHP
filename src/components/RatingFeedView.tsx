@@ -235,7 +235,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
       {/* Plan Option 3 (Faithful & Compact): Velvet Crimson Tactical Header + Straight Edge, scrollable up & zero pull-down gap */}
       {!trimmedQuery ? (
         <section
-          aria-label="今日赛后打分概览"
+          aria-label="本周评分概览"
           className="relative shrink-0 -mt-[1px] pt-[1px] text-white select-none"
         >
           {/* Upward solid #C60100 curtain extending above the banner so rubber-banding never reveals a gap */}
@@ -295,7 +295,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             {/* Ultra-compact single-line editorial summary (~34px height, crisp straight bottom edge) */}
             <div className="relative z-[1] px-4 pt-[4px] pb-[10px] flex items-baseline justify-between gap-2">
               <h1 className="text-[15px] font-bold tracking-[-0.015em] leading-[1.25] text-white whitespace-nowrap shrink-0">
-                今日球手赛后打分
+                本周评分
               </h1>
               <p className="min-w-0 flex items-center justify-end gap-1 text-[11px] font-medium text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden">
                 <span className="shrink-0">{shortDate}</span>
