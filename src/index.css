@@ -379,6 +379,50 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   animation: commentFocusHighlight 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes waterDropPop {
+  0% {
+    transform: scale(0.86, 1.16);
+  }
+  48% {
+    transform: scale(1.07, 0.93);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes waterDropRipple {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.42;
+  }
+  100% {
+    transform: scale(1.68);
+    opacity: 0;
+  }
+}
+
+@keyframes waterDropSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.water-drop-pop {
+  animation: waterDropPop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.water-drop-ripple {
+  animation: waterDropRipple 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.water-drop-spin {
+  animation: waterDropSpin 760ms linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .upcoming-breath-red,
   .upcoming-breath-gold,
@@ -389,7 +433,9 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   .ai-stream-fade,
   .ai-block-reveal,
   .ai-waiting-shimmer,
-  .comment-focus-highlight {
+  .comment-focus-highlight,
+  .water-drop-pop,
+  .water-drop-ripple {
     animation: none;
   }
   .ai-waiting-shimmer {

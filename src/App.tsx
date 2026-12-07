@@ -202,9 +202,9 @@ export default function App() {
     mainRef.current?.scrollTo({ top: 0 });
   }, [activeTab]);
 
-  // 评分首页禁止在顶部继续下拉触发 iOS/微信弹性露白，同时保留正常向上滚动浏览
+  // 评分首页在数据就绪前阻止顶部下拉露白（就绪后由 RatingFeedView 水滴下拉刷新接管）
   useEffect(() => {
-    if (activeTab !== 'ratings') return;
+    if (activeTab !== 'ratings' || (!loading && !error && data)) return;
     const el = mainRef.current;
     if (!el) return;
 
@@ -232,7 +232,7 @@ export default function App() {
       el.removeEventListener('touchstart', handleTouchStart);
       el.removeEventListener('touchmove', handleTouchMove);
     };
-  }, [activeTab]);
+  }, [activeTab, loading, error, data]);
 
   const handleJumpToRoom = useCallback((roomId: string) => {
     setActivityPlayerId(null);
@@ -295,6 +295,37 @@ export default function App() {
       if (!silent) setLoading(false);
     }
   }, []);
+
+  const handleRefreshRatings = useCallback(async (): Promise<boolean> => {
+    const startMutationSeq = mutationSeqRef.current;
+    try {
+      const [payload, promptPack] = await Promise.all([
+        api.bootstrap(),
+        api.getDailyCommentPrompts().catch(() => null),
+      ]);
+      if (!isValidBootstrapResponse(payload)) {
+        throw new Error('园区数据格式异常，请稍后重试');
+      }
+      if (startMutationSeq === mutationSeqRef.current) {
+        setData(payload);
+        setMsLeft(getMsUntilResetFromBootstrap(payload));
+      }
+      if (promptPack) {
+        if (promptPack.source === 'ai') {
+          setDynamicCommentPromptPack(promptPack);
+          saveCachedCommentPromptPack(promptPack);
+        } else {
+          setDynamicCommentPromptPack(null);
+          saveCachedCommentPromptPack(null);
+        }
+        setCommentPromptPackVersion((v) => v + 1);
+      }
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刷新失败，请稍后重试');
+      return false;
+    }
+  }, [showToast]);
 
   useEffect(() => {
     fetchBootstrap(false);
@@ -1014,6 +1045,18 @@ export default function App() {
                   optimisticStarsByPlayer={optimisticStarsByPlayer}
                   styleTitleByPlayer={styleTitleByPlayer}
                   promptPackVersion={commentPromptPackVersion}
+                  scrollContainerRef={mainRef}
+                  onRefresh={handleRefreshRatings}
+                  refreshDisabled={Boolean(
+                    selectedPlayerId ||
+                      rateComposerTarget ||
+                      shareCommentTarget ||
+                      activityPlayerId ||
+                      authModalOpen ||
+                      notificationsOpen ||
+                      aiChatOpen ||
+                      installGuideOpen,
+                  )}
                   installBanner={
                     pwaInstall.showLightBanner ? (
                       <InstallLightBanner

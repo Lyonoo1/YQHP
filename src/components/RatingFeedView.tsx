@@ -13,6 +13,10 @@ import { isRosterUser } from '../shared/scoring';
 import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
+import {
+  useWaterDropPullToRefresh,
+  WaterDropRefreshIndicator,
+} from './WaterDropPullToRefresh';
 
 interface RatingFeedViewProps {
   players: PlayerSummary[];
@@ -33,6 +37,9 @@ interface RatingFeedViewProps {
   styleTitleByPlayer?: Record<string, PlayerStyleTitle | null>;
   promptPackVersion?: number;
   installBanner?: React.ReactNode;
+  scrollContainerRef?: React.RefObject<HTMLElement | null>;
+  onRefresh?: () => Promise<boolean | void> | boolean | void;
+  refreshDisabled?: boolean;
 }
 
 const STYLE_TITLE_TONE_CLASSES: Record<'elite' | 'hype' | 'roast', string> = {
@@ -158,14 +165,30 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   styleTitleByPlayer,
   promptPackVersion,
   installBanner,
+  scrollContainerRef,
+  onRefresh,
+  refreshDisabled = false,
 }) => {
   const lastStarZoneInteractAtRef = useRef(0);
+  const {
+    phase: pullPhase,
+    pullDistance,
+    isDragging: isPullDragging,
+    shouldSuppressClick,
+  } = useWaterDropPullToRefresh({
+    scrollContainerRef,
+    onRefresh,
+    disabled: refreshDisabled,
+  });
 
   const markStarZoneInteract = () => {
     lastStarZoneInteractAtRef.current = Date.now();
   };
 
   const handleCardClick = (e: React.MouseEvent<HTMLElement>, playerId: string) => {
+    if (shouldSuppressClick()) {
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-rating-hotspot="true"]')) {
       return;
@@ -236,7 +259,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
       {!trimmedQuery ? (
         <section
           aria-label="本周评分概览"
-          className="relative shrink-0 -mt-[1px] pt-[1px] text-white select-none"
+          className="relative z-[3] shrink-0 -mt-[1px] pt-[1px] text-white select-none"
         >
           {/* Upward solid #C60100 curtain extending above the banner so rubber-banding never reveals a gap */}
           <div
@@ -331,12 +354,30 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
         </div>
       )}
 
-      {/* Clean Straight-Edge Opaque Feed Tray */}
-      <div
-        className={`relative z-[2] flex-1 bg-[#F5F5F7] pb-6 ${
-          !trimmedQuery ? 'pt-2.5' : 'pt-1'
-        }`}
-      >
+      {/* 下拉刷新容器：严格从「本周评分」红底区域下方开始下拉并呈现水滴效果 */}
+      <div className="relative flex-1 flex flex-col bg-[#F5F5F7]">
+        <WaterDropRefreshIndicator
+          phase={pullPhase}
+          pullDistance={pullDistance}
+          isDragging={isPullDragging}
+          hasRedEdge={!trimmedQuery}
+        />
+
+        {/* Clean Straight-Edge Opaque Feed Tray */}
+        <div
+          data-testid="rating-feed-tray"
+          className={`relative z-[2] flex-1 bg-[#F5F5F7] pb-6 ${
+            !trimmedQuery ? 'pt-2.5' : 'pt-1'
+          } ${isPullDragging ? 'select-none' : ''}`}
+          style={{
+            transform:
+              pullDistance > 0.5 ? `translate3d(0, ${pullDistance}px, 0)` : 'translate3d(0, 0, 0)',
+            transition: isPullDragging
+              ? 'none'
+              : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+            willChange: pullDistance > 0.5 || isPullDragging ? 'transform' : undefined,
+          }}
+        >
         {/* Lightweight Add-to-Home-Screen Nudge Card */}
         {!trimmedQuery && installBanner && (
           <div className="mx-3 mb-2.5 rounded-[8px] overflow-hidden border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] [&>div]:border-b-0">
@@ -527,6 +568,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           })
         )}
       </section>
+        </div>
       </div>
     </div>
   );
