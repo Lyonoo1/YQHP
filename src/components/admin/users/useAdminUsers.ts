@@ -97,7 +97,11 @@ export interface UseAdminUsersResult {
     newPassword: string,
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   toggleUserAiAccess: (userId: string, nextEnabled: boolean) => Promise<boolean>;
+  batchSetUsersAiAccess: (userIds: string[], nextEnabled: boolean) => Promise<boolean>;
   deleteUser: (userId: string) => Promise<boolean>;
+  batchDeleteUsers: (
+    userIds: string[],
+  ) => Promise<{ succeeded: number; failed: number; failedNames: string[] }>;
 }
 
 export function useAdminUsers({
@@ -367,6 +371,65 @@ export function useAdminUsers({
     [],
   );
 
+  const batchSetUsersAiAccess = useCallback(
+    async (userIds: string[], nextEnabled: boolean): Promise<boolean> => {
+      const uniqueIds = Array.from(
+        new Set(
+          userIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+        ),
+      );
+      if (uniqueIds.length === 0) return false;
+
+      const prevIds = aiDisabledUserIdsRef.current;
+      const nextSet = new Set(prevIds);
+      const userMap = new Map(usersRef.current.map((u) => [u.id, u]));
+
+      for (const id of uniqueIds) {
+        const target = userMap.get(id);
+        if (nextEnabled) {
+          nextSet.delete(id);
+        } else if (target?.role !== 'super_admin' && !target?.hiddenFromRoster) {
+          nextSet.add(id);
+        }
+      }
+      const nextIds = Array.from(nextSet);
+
+      const key = 'ai:batch';
+      setSavingKey(key);
+      if (externalAiDisabledUserIdsRef.current === undefined) {
+        setInternalAiDisabledUserIds(nextIds);
+      }
+      onAiDisabledUserIdsChangeRef.current?.(nextIds);
+
+      try {
+        const res = await api.adminSetUsersAiAccessBatch(uniqueIds, !nextEnabled);
+        if (mountedRef.current && externalAiDisabledUserIdsRef.current === undefined) {
+          setInternalAiDisabledUserIds(res.disabledUserIds);
+        }
+        onAiDisabledUserIdsChangeRef.current?.(res.disabledUserIds);
+        const countLabel = res.updatedCount > 0 ? `${res.updatedCount} 人` : '所选成员';
+        onToastRef.current(
+          nextEnabled
+            ? `已为 ${countLabel}开启顶部 AI 入口并恢复 AI 权限`
+            : `已为 ${countLabel}关闭顶部 AI 入口并暂停 AI 权限`,
+        );
+        return true;
+      } catch (err) {
+        if (mountedRef.current && externalAiDisabledUserIdsRef.current === undefined) {
+          setInternalAiDisabledUserIds(prevIds);
+        }
+        onAiDisabledUserIdsChangeRef.current?.(prevIds);
+        onToastRef.current(err instanceof Error ? err.message : '批量更新 AI 权限失败');
+        return false;
+      } finally {
+        if (mountedRef.current) {
+          setSavingKey((curr) => (curr === key ? null : curr));
+        }
+      }
+    },
+    [],
+  );
+
   const deleteUser = useCallback(async (userId: string): Promise<boolean> => {
     const key = `delete:${userId}`;
     setSavingKey(key);
@@ -388,6 +451,79 @@ export function useAdminUsers({
     }
   }, []);
 
+  const batchDeleteUsers = useCallback(
+    async (
+      userIds: string[],
+    ): Promise<{ succeeded: number; failed: number; failedNames: string[] }> => {
+      const uniqueIds = Array.from(
+        new Set(
+          userIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+        ),
+      );
+      if (uniqueIds.length === 0) {
+        return { succeeded: 0, failed: 0, failedNames: [] };
+      }
+
+      type AdminDeleteResponse = Awaited<ReturnType<typeof api.adminDeleteUser>>;
+      const nameById = new Map(
+        usersRef.current.map((u) => [u.id, u.nickname || u.account || u.id]),
+      );
+      const key = 'delete:batch';
+      setSavingKey(key);
+
+      let cursor = 0;
+      let succeeded = 0;
+      let failed = 0;
+      const failedNames: string[] = [];
+      const successes: AdminDeleteResponse[] = [];
+
+      const workerCount = Math.min(4, uniqueIds.length);
+      const runWorker = async () => {
+        while (cursor < uniqueIds.length) {
+          const idx = cursor;
+          cursor += 1;
+          const targetId = uniqueIds[idx];
+          try {
+            const res = await api.adminDeleteUser(targetId);
+            succeeded += 1;
+            successes.push(res);
+          } catch {
+            failed += 1;
+            failedNames.push(nameById.get(targetId) ?? targetId);
+          }
+        }
+      };
+
+      try {
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+        if (successes.length > 0) {
+          const latestSuccess = successes.reduce((best, item) =>
+            item.users.length <= best.users.length ? item : best,
+          );
+          if (mountedRef.current) {
+            setUsers(latestSuccess.users);
+          }
+          onDataUpdateRef.current(latestSuccess.bootstrap);
+        }
+
+        if (failed > 0) {
+          await reload();
+          onToastRef.current(`批量删除完成：成功 ${succeeded} / 失败 ${failed}`);
+        } else {
+          onToastRef.current(`已成功删除 ${succeeded} 个账号`);
+        }
+
+        return { succeeded, failed, failedNames };
+      } finally {
+        if (mountedRef.current) {
+          setSavingKey((curr) => (curr === key ? null : curr));
+        }
+      }
+    },
+    [reload],
+  );
+
   return useMemo(
     () => ({
       users,
@@ -401,7 +537,9 @@ export function useAdminUsers({
       patchUser,
       resetPassword,
       toggleUserAiAccess,
+      batchSetUsersAiAccess,
       deleteUser,
+      batchDeleteUsers,
     }),
     [
       users,
@@ -415,7 +553,9 @@ export function useAdminUsers({
       patchUser,
       resetPassword,
       toggleUserAiAccess,
+      batchSetUsersAiAccess,
       deleteUser,
+      batchDeleteUsers,
     ],
   );
 }

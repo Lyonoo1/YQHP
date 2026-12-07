@@ -21,11 +21,15 @@ import type {
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
-import { AdminHome } from './admin/AdminHome';
+import { AiDashboard } from './admin/ai/AiDashboard';
+import { AiAdminProvider, useAiAdminContext } from './admin/ai/useAiAdmin';
+import { PillTabs } from './admin/ui';
+import { UsersGrid } from './admin/users/UsersGrid';
+import { AdminUsersProvider } from './admin/users/useAdminUsers';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { BottomSheetModal } from './BottomSheetModal';
 import { EditProfileModal } from './EditProfileModal';
-import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 
 interface ProfileViewProps {
   currentUser: PublicPlayer | null;
@@ -43,6 +47,143 @@ interface ProfileViewProps {
   devInstallMockMode?: DevInstallMockMode;
   onSelectDevInstallMock?: (mode: DevInstallMockMode) => void;
 }
+
+interface SuperAdminWorkspaceBridgeProps {
+  currentUser: PublicPlayer;
+  aiStatus: AiPublicStatus;
+  activeTab: 'users' | 'ai';
+  onTabChange: (next: 'users' | 'ai') => void;
+  onDataUpdate: (next: BootstrapResponse) => void;
+  onToast: (msg: string) => void;
+  onSelectRoom: (roomId: string) => void;
+  onOpenEditProfile: () => void;
+  onLogout: () => void;
+  footerSlot: React.ReactNode;
+}
+
+const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
+  currentUser,
+  aiStatus,
+  activeTab,
+  onTabChange,
+  onDataUpdate,
+  onToast,
+  onSelectRoom,
+  onOpenEditProfile,
+  onLogout,
+  footerSlot,
+}) => {
+  const { disabledUserIds, syncDisabledUserIds, config } = useAiAdminContext();
+  const bubbleEnabled = config ? config.bubbleEnabled : aiStatus.bubbleEnabled;
+  const isAiTab = activeTab === 'ai';
+
+  return (
+    <AdminUsersProvider
+      currentUser={currentUser}
+      onDataUpdate={onDataUpdate}
+      onToast={onToast}
+      onSelectRoom={onSelectRoom}
+      externalAiDisabledUserIds={disabledUserIds}
+      onAiDisabledUserIdsChange={syncDisabledUserIds}
+    >
+      <div className="min-h-full bg-[#FAFBFD] px-3 pt-3 pb-6 space-y-3">
+        {/* Top Super Admin Locker Room Card */}
+        <section className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-3 min-w-0">
+              <SuperAdminAvatar size="lg" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <h1 className="text-[17px] font-bold text-[#141518] truncate">
+                    {currentUser.nickname}
+                  </h1>
+                  <span className="px-2 py-0.5 rounded-md bg-[#141518] text-white text-[10px] font-bold leading-none shrink-0">
+                    系统超管
+                  </span>
+                </div>
+                <p className="text-xs text-[#6B7280] tabular-nums truncate mt-1">
+                  账号 {currentUser.account}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenEditProfile}
+                className="min-h-[36px] px-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] hover:bg-[#F1F3F6] active:scale-[0.98] text-xs font-semibold text-[#141518] transition-all whitespace-nowrap cursor-pointer"
+              >
+                改密
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                aria-label="退出登录"
+                className="min-h-[36px] px-3 rounded-xl border border-[#E6E8EC] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] active:scale-[0.98] text-xs font-semibold text-[#6B7280] hover:text-[#C60100] transition-all whitespace-nowrap cursor-pointer"
+              >
+                退出
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Main Workspace Tabs: Users / AI */}
+        <PillTabs<'users' | 'ai'>
+          layoutId="super-admin-main-tab"
+          fullWidth
+          variant="red"
+          ariaLabel="超管工作台模块"
+          value={activeTab}
+          onChange={onTabChange}
+          options={[
+            { value: 'users', label: '账号' },
+            {
+              value: 'ai',
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>AI</span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                      isAiTab
+                        ? 'bg-white/20 text-white'
+                        : bubbleEnabled
+                          ? 'bg-[#DCFCE7] text-[#15803D]'
+                          : 'bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(20,21,24,0.06)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isAiTab
+                          ? bubbleEnabled
+                            ? 'bg-[#4ADE80]'
+                            : 'bg-white/60'
+                          : bubbleEnabled
+                            ? 'bg-[#16A34A]'
+                            : 'bg-[#9CA3AF]'
+                      }`}
+                    />
+                    <span>{bubbleEnabled ? '已开启' : '已关闭'}</span>
+                  </span>
+                </span>
+              ),
+            },
+          ]}
+        />
+
+        {activeTab === 'users' ? (
+          <UsersGrid className="!px-0 !pt-0 !pb-1" />
+        ) : (
+          <div className="-mx-3 -mt-1 -mb-4">
+            <AiDashboard />
+          </div>
+        )}
+
+        {footerSlot}
+      </div>
+    </AdminUsersProvider>
+  );
+};
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   currentUser,
@@ -62,6 +203,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
+  const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
   const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
   const [switchingToPlayer, setSwitchingToPlayer] = useState(false);
   const [devQuickLoginRole, setDevQuickLoginRole] = useState<'super_admin' | 'player' | null>(
@@ -234,16 +376,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   if (currentUser && isHiddenSuperAdmin) {
     return (
       <>
-        <AdminHome
-          currentUser={currentUser}
-          aiStatus={aiStatus}
+        <AiAdminProvider
+          enabled={true}
           onDataUpdate={onDataUpdate}
           onToast={onToast}
-          onSelectRoom={onSelectRoom}
-          onOpenEditProfile={() => setEditOpen(true)}
-          onLogout={onLogout}
-          footerSlot={devAndRulesSections}
-        />
+        >
+          <SuperAdminWorkspaceBridge
+            currentUser={currentUser}
+            aiStatus={aiStatus}
+            activeTab={superAdminTab}
+            onTabChange={setSuperAdminTab}
+            onDataUpdate={onDataUpdate}
+            onToast={onToast}
+            onSelectRoom={onSelectRoom}
+            onOpenEditProfile={() => setEditOpen(true)}
+            onLogout={onLogout}
+            footerSlot={devAndRulesSections}
+          />
+        </AiAdminProvider>
         <EditProfileModal
           open={editOpen}
           currentUser={currentUser}
