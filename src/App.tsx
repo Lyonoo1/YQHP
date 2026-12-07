@@ -756,11 +756,16 @@ export default function App() {
     if (meta) meta.content = color;
   }, [selectedPlayer]);
 
+  const activeLeaderboardIndex = Math.max(
+    0,
+    LEADERBOARD_HEADER_TABS.findIndex((tab) => tab.key === leaderboardSort),
+  );
+
   return (
     <div className="fixed inset-0 z-10 w-full bg-white sm:bg-[#E9ECEF] flex justify-center">
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
       <header className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe">
-        <div className="h-[52px] px-3 flex items-center justify-between gap-2">
+        <div className="h-[52px] px-4 flex items-center justify-between gap-3">
           {/* Left Brand Emblem */}
           <button
             type="button"
@@ -769,7 +774,7 @@ export default function App() {
             className="flex items-center gap-2 min-h-[44px] whitespace-nowrap shrink-0"
           >
             {!emblemFailed ? (
-              <span className="w-[24px] h-[36px] rounded-[6px] bg-white p-[1.5px] inline-flex shrink-0 shadow-xs">
+              <span className="w-[24px] h-[36px] rounded-[6px] bg-white p-[1.5px] inline-flex shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.12)]">
                 <span className="w-full h-full rounded-[4.5px] overflow-hidden block">
                   <img
                     src={EMBLEM_URL}
@@ -788,7 +793,7 @@ export default function App() {
               </span>
             )}
             {(activeTab === 'rooms' || activeTab === 'profile') && (
-              <span className="text-[16px] font-bold tracking-tight">
+              <span className="text-[16px] font-bold tracking-tight leading-none">
                 {activeTab === 'rooms' ? '约球房' : '园区虎扑'}
               </span>
             )}
@@ -798,7 +803,8 @@ export default function App() {
           {activeTab === 'ratings' && (
             <div className="relative flex-1 min-w-0 flex items-center">
               <Search
-                className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 pointer-events-none"
+                className="w-4 h-4 text-[#8E8E93] absolute left-3 pointer-events-none"
+                strokeWidth={2}
                 aria-hidden="true"
               />
               <label htmlFor="header-player-search" className="sr-only">
@@ -811,16 +817,18 @@ export default function App() {
                 value={ratingSearchQuery}
                 onChange={(e) => setRatingSearchQuery(e.target.value)}
                 placeholder="搜索球手昵称或球号"
-                className="w-full h-9 pl-8 pr-8 rounded-full bg-white/95 text-[13px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none focus:bg-white shadow-xs"
+                className="w-full h-9 pl-9 pr-9 rounded-full bg-white/95 text-[13.5px] leading-none text-[#141518] placeholder:text-[#8E8E93] focus:outline-none focus:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-colors [&::-webkit-search-cancel-button]:appearance-none"
               />
               {ratingSearchQuery && (
                 <button
                   type="button"
                   onClick={() => setRatingSearchQuery('')}
                   aria-label="清空搜索"
-                  className="absolute right-0.5 w-8 h-8 flex items-center justify-center text-[#9CA3AF] hover:text-[#141518]"
+                  className="absolute right-0 w-9 h-9 flex items-center justify-center group"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <span className="w-4 h-4 rounded-full bg-[#8E8E93]/20 group-hover:bg-[#8E8E93]/35 text-[#6E6E73] flex items-center justify-center transition-colors">
+                    <X className="w-2.5 h-2.5" strokeWidth={2.5} aria-hidden="true" />
+                  </span>
                 </button>
               )}
             </div>
@@ -830,8 +838,13 @@ export default function App() {
             <div
               role="tablist"
               aria-label="排行榜排序方式"
-              className="flex-1 min-w-0 grid grid-cols-3 gap-0.5 p-0.5 rounded-xl bg-black/20"
+              className="relative flex-1 min-w-0 h-9 p-[3px] rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] grid grid-cols-3 items-center"
             >
+              <span
+                aria-hidden="true"
+                style={{ transform: `translateX(${activeLeaderboardIndex * 100}%)` }}
+                className="pointer-events-none absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+              />
               {LEADERBOARD_HEADER_TABS.map((tab) => {
                 const active = leaderboardSort === tab.key;
                 return (
@@ -842,10 +855,10 @@ export default function App() {
                     data-testid={`leaderboard-tab-${tab.key}`}
                     aria-selected={active}
                     onClick={() => setLeaderboardSort(tab.key)}
-                    className={`h-8 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap px-1 ${
+                    className={`relative z-10 h-full rounded-full text-[12.5px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
                       active
-                        ? 'bg-white text-[#C60100] shadow-xs'
-                        : 'text-white/90 hover:text-white'
+                        ? 'text-[#C60100] font-semibold'
+                        : 'text-white/90 hover:text-white font-medium'
                     }`}
                   >
                     {tab.label}
@@ -856,15 +869,15 @@ export default function App() {
           )}
 
           {activeTab === 'rooms' && (
-            <div className="flex items-center gap-1.5 ml-auto shrink-0">
+            <div className="flex items-center gap-2 ml-auto shrink-0">
               <button
                 type="button"
                 data-testid="rooms-records-btn"
                 onClick={() => setRoomsRecordsSeq((s) => s + 1)}
                 aria-label="查看记录"
-                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-all"
+                className="h-8 px-3 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 text-white text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all"
               >
-                <History className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <History className="w-3.5 h-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
                 <span>记录</span>
               </button>
               {data?.currentUser?.role !== 'spectator' && (
@@ -872,9 +885,9 @@ export default function App() {
                   type="button"
                   data-testid="rooms-create-btn"
                   onClick={() => setRoomsCreateSeq((s) => s + 1)}
-                  className="h-8 px-2.5 rounded-lg bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-xs"
+                  className="h-8 px-3 rounded-full bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-[0_1px_2px_rgba(0,0,0,0.1)]"
                 >
-                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
                   <span>创建房间</span>
                 </button>
               )}
@@ -883,16 +896,20 @@ export default function App() {
 
           {/* Right Utility Icons (AI Scout + Notification Bell — only on 评分 & 我的) */}
           {(activeTab === 'ratings' || activeTab === 'profile') && (
-            <div className="flex items-center gap-0.5 shrink-0">
+            <div
+              className={`flex items-center gap-0 -mr-2 shrink-0 ${
+                activeTab === 'ratings' ? '-ml-2' : ''
+              }`}
+            >
               {aiAvailableForCurrentUser && (
                 <button
                   type="button"
                   data-testid="header-ai-btn"
                   onClick={() => setAiChatOpen(true)}
                   aria-label="打开 AI 球探对话"
-                  className="w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+                  className="w-9 h-9 rounded-full hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
                 >
-                  <Sparkles className="w-[18px] h-[18px] text-white" aria-hidden="true" />
+                  <Sparkles className="w-5 h-5 text-white" strokeWidth={1.9} aria-hidden="true" />
                 </button>
               )}
               <button
@@ -904,13 +921,13 @@ export default function App() {
                     ? `消息提醒，${unreadNotificationCount}条未读`
                     : '消息提醒'
                 }
-                className="relative w-9 h-9 rounded-lg hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+                className="relative w-9 h-9 rounded-full hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
               >
-                <Bell className="w-[19px] h-[19px] text-white" aria-hidden="true" />
+                <Bell className="w-5 h-5 text-white" strokeWidth={1.9} aria-hidden="true" />
                 {unreadNotificationCount > 0 && (
                   <span
                     data-testid="header-notifications-badge"
-                    className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#C60100] text-[10px] font-extrabold leading-4 text-center tabular-nums shadow-xs"
+                    className="absolute top-1 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#C60100] text-[10px] font-bold leading-4 text-center tabular-nums shadow-[0_1px_2px_rgba(0,0,0,0.16)] ring-[1.5px] ring-[#C60100]"
                   >
                     {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
                   </span>
@@ -983,7 +1000,6 @@ export default function App() {
                   roomHistory={data.roomHistory ?? []}
                   currentUserId={currentUserId}
                   currentDate={data.currentDate}
-                  countdownText={countdownText}
                   query={ratingSearchQuery}
                   onClearQuery={() => setRatingSearchQuery('')}
                   onSelectPlayer={(id) => {

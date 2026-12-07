@@ -21,7 +21,6 @@ interface RatingFeedViewProps {
   roomHistory?: MatchRoom[];
   currentUserId?: string | null;
   currentDate: string;
-  countdownText: string;
   query: string;
   onClearQuery: () => void;
   onSelectPlayer: (playerId: string) => void;
@@ -147,7 +146,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   roomHistory,
   currentUserId,
   currentDate,
-  countdownText,
   query,
   onClearQuery,
   onSelectPlayer,
@@ -294,7 +292,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             </svg>
 
             {/* Compact 2-line editorial summary (~54px height, crisp straight bottom edge) */}
-            <div className="relative z-[1] px-3.5 pt-[8px] pb-[11px] flex items-center justify-between gap-3">
+            <div className="relative z-[1] px-4 pt-[8px] pb-[11px] flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <h1 className="text-[16px] font-bold tracking-[-0.015em] leading-[1.2] text-white truncate">
                   今日球手赛后打分
@@ -314,15 +312,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                   </span>
                   <span className="truncate">{totalCommentsToday}热评</span>
                 </p>
-              </div>
-
-              <div className="shrink-0 text-right">
-                <div className="text-[10px] font-normal text-white/75 leading-none">
-                  周一0点清零
-                </div>
-                <div className="mt-1 text-[12px] font-semibold text-white tabular-nums tracking-[-0.01em] leading-none whitespace-nowrap">
-                  {countdownText}
-                </div>
               </div>
             </div>
           </div>
