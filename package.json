@@ -10,7 +10,12 @@
     "build:yqhp": "VITE_BASE_PATH=/yqhp/ vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "deploy": "bash ops/release.sh deploy",
+    "deploy:push": "bash ops/release.sh deploy --push",
+    "rollback": "bash ops/release.sh rollback",
+    "prod:status": "bash ops/release.sh status",
+    "prod:health": "bash ops/release.sh health"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
