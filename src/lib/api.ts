@@ -258,10 +258,11 @@ export const api = {
     stars: number,
     comment?: string,
     anonymous = false,
+    roomId?: string,
   ): Promise<BootstrapResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/rate`, {
       method: 'POST',
-      body: JSON.stringify({ stars, comment, anonymous }),
+      body: JSON.stringify({ stars, comment, anonymous, ...(roomId ? { roomId } : {}) }),
     });
   },
 
@@ -270,21 +271,24 @@ export const api = {
     stars: number,
     comment?: string,
     anonymous = false,
+    roomId?: string,
   ): Promise<PlayerPatchResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/rate?compact=1`, {
       method: 'POST',
-      body: JSON.stringify({ stars, comment, anonymous }),
+      body: JSON.stringify({ stars, comment, anonymous, ...(roomId ? { roomId } : {}) }),
     });
   },
 
-  deletePlayerRating(playerId: string): Promise<BootstrapResponse> {
-    return request(`/api/players/${encodeURIComponent(playerId)}/rate`, {
+  deletePlayerRating(playerId: string, roomId?: string): Promise<BootstrapResponse> {
+    const query = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
+    return request(`/api/players/${encodeURIComponent(playerId)}/rate${query}`, {
       method: 'DELETE',
     });
   },
 
-  deletePlayerRatingCompact(playerId: string): Promise<PlayerPatchResponse> {
-    return request(`/api/players/${encodeURIComponent(playerId)}/rate?compact=1`, {
+  deletePlayerRatingCompact(playerId: string, roomId?: string): Promise<PlayerPatchResponse> {
+    const query = roomId ? `?compact=1&roomId=${encodeURIComponent(roomId)}` : '?compact=1';
+    return request(`/api/players/${encodeURIComponent(playerId)}/rate${query}`, {
       method: 'DELETE',
     });
   },

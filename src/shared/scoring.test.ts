@@ -1772,8 +1772,63 @@ test('multi-team half-court 3v3/4v4 supports 2-6 teams, labels, joining, full st
   assert.equal(transferred.room?.creatorId, 'u7');
 });
 
+test('getRoomMatchDateKey and getRoomPostMatchRatingProgress compute match date and per-match completion accurately', async () => {
+  const { getRoomMatchDateKey, getRoomPostMatchRatingProgress } = await import('./scoring');
 
+  const mkSlot = (userId: string) => ({
+    userId,
+    nickname: userId,
+    jerseyNumber: '01',
+    joinedAt: '2026-12-05T10:00:00+08:00',
+  });
 
+  const room: MatchRoom = {
+    id: 'room_pm_1',
+    roomKind: 'basketball',
+    title: '园区全明星 VS 成都分行全明星',
+    courtNote: '园区主场',
+    courtType: 'full',
+    mode: 'full_5v5',
+    teamSize: 5,
+    benchLimit: 4,
+    status: 'ended',
+    creatorId: 'u_me',
+    creatorNickname: '我',
+    redTeam: [mkSlot('u_me'), mkSlot('u_a'), mkSlot('u_b'), null, null],
+    blueTeam: [mkSlot('u_c'), mkSlot('u_hidden'), null, null, null],
+    bench: [mkSlot('u_d')],
+    endedAt: '2026-12-05T21:30:00+08:00',
+    scheduledAt: '2026-12-05T19:30:00+08:00',
+    createdAt: '2026-12-05T12:00:00+08:00',
+    myMatchRatings: {
+      u_a: 5,
+      u_b: 4.5,
+    },
+  };
 
+  assert.equal(getRoomMatchDateKey(room), '2026-12-05');
 
+  const roster = [
+    { id: 'u_me', role: 'player' as const },
+    { id: 'u_a', role: 'player' as const },
+    { id: 'u_b', role: 'player' as const },
+    { id: 'u_c', role: 'player' as const },
+    { id: 'u_d', role: 'player' as const },
+    { id: 'u_hidden', role: 'spectator' as const },
+  ];
 
+  // Excludes self (u_me) and spectator (u_hidden) -> 4 rateable teammates, 2 rated
+  const partial = getRoomPostMatchRatingProgress(room, roster, 'u_me');
+  assert.deepEqual(partial, { total: 4, rated: 2, completed: false });
+
+  // All 4 rated -> completed = true
+  const completedRoom: MatchRoom = {
+    ...room,
+    myMatchRatings: { u_a: 5, u_b: 4.5, u_c: 4, u_d: 3.5 },
+  };
+  assert.deepEqual(getRoomPostMatchRatingProgress(completedRoom, roster, 'u_me'), {
+    total: 4,
+    rated: 4,
+    completed: true,
+  });
+});

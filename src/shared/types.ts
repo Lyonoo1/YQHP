@@ -115,6 +115,7 @@ export interface PlayerRatingRecord {
   stars: number; // 0 to 5 in 0.5 steps (Hupu score = stars * 2)
   anonymous?: boolean;
   ratingDate?: string; // YYYY-MM-DD in Asia/Shanghai
+  roomId?: string; // Optional associated match room ID when rated from PostMatchRateSheet
   updatedAt: string;
 }
 
@@ -258,6 +259,11 @@ export interface DiningInviteResolveResponse {
   invite?: RoomInviteRecord;
 }
 
+export interface RoomMatchRatingEntry {
+  stars: number;
+  updatedAt: string;
+}
+
 export interface MatchRoom {
   id: string;
   roomKind?: RoomKind;
@@ -290,6 +296,10 @@ export interface MatchRoom {
   startedAt?: string;
   endedAt?: string;
   createdAt: string;
+  /** Server-only persisted per-match ratings: raterUserId -> targetUserId -> entry. Stripped from client payloads. */
+  matchRatings?: Record<string, Record<string, RoomMatchRatingEntry>>;
+  /** Client-facing projection of the current user's saved per-match ratings: targetUserId -> stars. */
+  myMatchRatings?: Record<string, number>;
 }
 
 export interface AiPublicStatus {

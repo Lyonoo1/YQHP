@@ -377,3 +377,197 @@ test('deletePlayerRating removes only today rating, clears today comment stars a
     cleanup();
   }
 });
+
+test('per-match teammate ratings persist across days, reload, and Monday weekly reset while updating in-place and keeping privacy isolated', async () => {
+  const { getShanghaiDateKey, getShanghaiWeekKeyFromDateKey } = await import('../src/shared/scoring');
+  const { dir, store, cleanup } = createTempStore();
+  try {
+    const now = new Date();
+    const initialBoot = store.getBootstrap(null, now);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(initialBoot.currentDate);
+    // Day 1: Monday of current week (Asia/Shanghai), Day 2: Tuesday of current week, Next Monday: next week rollover
+    const day1 = new Date(`${currentWeekKey}T19:00:00+08:00`);
+    const day1End = new Date(`${currentWeekKey}T21:10:00+08:00`);
+    const day2 = new Date(day1.getTime() + 24 * 60 * 60 * 1000);
+    const nextMonday = new Date(Date.parse(initialBoot.resetAt) + 10 * 60 * 60 * 1000);
+    assert.notEqual(getShanghaiDateKey(day1End), getShanghaiDateKey(day2));
+
+    const meReg = store.register({ nickname: '球友甲', account: 'PM01', password: 'password123' });
+    const t1Reg = store.register({ nickname: '球友乙', account: 'PM02', password: 'password123' });
+    const t2Reg = store.register({ nickname: '球友丙', account: 'PM03', password: 'password123' });
+    const outsiderReg = store.register({ nickname: '路人丁', account: 'PM04', password: 'password123' });
+    assert.equal(meReg.ok && t1Reg.ok && t2Reg.ok && outsiderReg.ok, true);
+    if (!meReg.ok || !t1Reg.ok || !t2Reg.ok || !outsiderReg.ok) return;
+
+    const me = meReg.user;
+    const t1 = t1Reg.user;
+    const t2 = t2Reg.user;
+    const outsider = outsiderReg.user;
+
+    const futureSchedule = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const created = store.createRoom(me, {
+      title: '园区全明星 VS 成都分行全明星',
+      courtNote: '园区1号场',
+      mode: 'half_3v3',
+      scheduledAt: futureSchedule,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const roomId = created.room.id;
+
+    assert.equal(store.joinRoom(t1, roomId, 'red').ok, true);
+    assert.equal(store.joinRoom(t2, roomId, 'blue').ok, true);
+    assert.equal(store.updateRoomStatus(me, roomId, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(me, roomId, 'ended').ok, true);
+
+    // Pin endedAt/scheduledAt to Day 1 of current week for deterministic cross-day testing
+    const dbPath = path.join(dir, 'park-hupu-db.json');
+    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    const histRow = raw.roomHistory.find((r: { id: string }) => r.id === roomId);
+    assert.ok(histRow);
+    histRow.scheduledAt = day1.toISOString();
+    histRow.startedAt = day1.toISOString();
+    histRow.endedAt = day1End.toISOString();
+    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+
+    const storeAfterSetup = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+    storeAfterSetup.ensureDailyFreshness(day1End);
+
+    // Outsider cannot post-match rate in this room
+    const outsiderRes = storeAfterSetup.ratePlayer(outsider, t1.id, 5, undefined, false, day1End, roomId);
+    assert.equal(outsiderRes.ok, false);
+
+    // Day 1: me rates both teammates in this match
+    assert.equal(
+      storeAfterSetup.ratePlayer(me, t1.id, 5, undefined, false, day1End, roomId).ok,
+      true,
+    );
+    assert.equal(
+      storeAfterSetup.ratePlayer(me, t2.id, 4, undefined, false, day1End, roomId).ok,
+      true,
+    );
+
+    // Verify Day 1 bootstrap
+    let boot = storeAfterSetup.getBootstrap(me, day1End);
+    let histRoom = boot.roomHistory.find((r) => r.id === roomId)!;
+    assert.deepEqual(histRoom.myMatchRatings, { [t1.id]: 5, [t2.id]: 4 });
+    // Raw matchRatings must NEVER leak to client
+    assert.equal('matchRatings' in histRoom, false);
+    assert.equal(boot.players.find((p) => p.id === t1.id)?.ratingCount, 1);
+    assert.equal(boot.players.find((p) => p.id === t1.id)?.myStars, 5);
+
+    // Privacy isolation: t1 does NOT see me's match ratings
+    const t1Boot = storeAfterSetup.getBootstrap(t1, day1End);
+    const t1HistRoom = t1Boot.roomHistory.find((r) => r.id === roomId)!;
+    assert.equal(t1HistRoom.myMatchRatings, undefined);
+
+    // Day 2 (next day, same week): daily myStars resets to null, BUT room.myMatchRatings persists!
+    boot = storeAfterSetup.getBootstrap(me, day2);
+    histRoom = boot.roomHistory.find((r) => r.id === roomId)!;
+    assert.deepEqual(histRoom.myMatchRatings, { [t1.id]: 5, [t2.id]: 4 });
+    assert.equal(boot.players.find((p) => p.id === t1.id)?.myStars, null);
+
+    // Editing t1's match rating on Day 2 updates in-place (no duplicate weekly rating!)
+    assert.equal(
+      storeAfterSetup.ratePlayer(me, t1.id, 4.5, undefined, false, day2, roomId).ok,
+      true,
+    );
+    boot = storeAfterSetup.getBootstrap(me, day2);
+    histRoom = boot.roomHistory.find((r) => r.id === roomId)!;
+    assert.equal(histRoom.myMatchRatings?.[t1.id], 4.5);
+    const t1SummaryDay2 = boot.players.find((p) => p.id === t1.id)!;
+    assert.equal(t1SummaryDay2.ratingCount, 1);
+    assert.equal(t1SummaryDay2.averageScore, 9);
+    // Day 2's general daily rating remains untouched
+    assert.equal(t1SummaryDay2.myStars, null);
+
+    // Reload from disk -> persisted
+    const reloaded = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+    const reloadedBoot = reloaded.getBootstrap(me, day2);
+    assert.deepEqual(
+      reloadedBoot.roomHistory.find((r) => r.id === roomId)?.myMatchRatings,
+      { [t1.id]: 4.5, [t2.id]: 4 },
+    );
+
+    // Next Monday weekly reset: weekly leaderboard resets to 0, BUT historical match ratings STILL persist!
+    const mondayBoot = reloaded.getBootstrap(me, nextMonday);
+    assert.equal(mondayBoot.players.find((p) => p.id === t1.id)?.ratingCount, 0);
+    const mondayHistRoom = mondayBoot.roomHistory.find((r) => r.id === roomId)!;
+    assert.deepEqual(mondayHistRoom.myMatchRatings, { [t1.id]: 4.5, [t2.id]: 4 });
+
+    // Adjusting a previous-week match rating on Monday updates matchRatings without polluting new week leaderboard
+    const lateEdit = reloaded.ratePlayer(me, t2.id, 5, undefined, false, nextMonday, roomId);
+    assert.equal(lateEdit.ok, true);
+    if (lateEdit.ok) assert.equal(lateEdit.countedInWeekly, false);
+    const afterLateEdit = reloaded.getBootstrap(me, nextMonday);
+    assert.equal(afterLateEdit.roomHistory.find((r) => r.id === roomId)?.myMatchRatings?.[t2.id], 5);
+    assert.equal(afterLateEdit.players.find((p) => p.id === t2.id)?.ratingCount, 0);
+
+    // Undo per-match rating removes it from room.myMatchRatings
+    const undoRes = reloaded.deletePlayerRating(me, t2.id, nextMonday, roomId);
+    assert.equal(undoRes.ok, true);
+    if (undoRes.ok) assert.equal(undoRes.deleted, true);
+    const afterUndo = reloaded.getBootstrap(me, nextMonday);
+    assert.deepEqual(afterUndo.roomHistory.find((r) => r.id === roomId)?.myMatchRatings, {
+      [t1.id]: 4.5,
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('loadFromDisk backfills legacy in-week ratings into matching roomHistory matchRatings', async () => {
+  const { getShanghaiWeekKeyFromDateKey } = await import('../src/shared/scoring');
+  const { dir, store, cleanup } = createTempStore();
+  try {
+    const initialBoot = store.getBootstrap(null);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(initialBoot.currentDate);
+    const matchDay = new Date(`${currentWeekKey}T20:00:00+08:00`);
+    const nextDay = new Date(matchDay.getTime() + 14 * 60 * 60 * 1000);
+
+    const aReg = store.register({ nickname: '老球友A', account: 'BF01', password: 'password123' });
+    const bReg = store.register({ nickname: '老球友B', account: 'BF02', password: 'password123' });
+    assert.equal(aReg.ok && bReg.ok, true);
+    if (!aReg.ok || !bReg.ok) return;
+
+    const created = store.createRoom(aReg.user, {
+      title: '历史补录球局',
+      courtNote: '东区全场',
+      mode: 'half_2v2',
+      scheduledAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    assert.equal(store.joinRoom(bReg.user, created.room.id, 'blue').ok, true);
+    assert.equal(store.updateRoomStatus(aReg.user, created.room.id, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(aReg.user, created.room.id, 'ended').ok, true);
+
+    // Simulate legacy DB state: rating without roomId on the same date, room without matchRatings
+    const dbPath = path.join(dir, 'park-hupu-db.json');
+    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    raw.currentDate = currentWeekKey;
+    const histRoom = raw.roomHistory.find((r: { id: string }) => r.id === created.room.id);
+    histRoom.scheduledAt = matchDay.toISOString();
+    histRoom.endedAt = `${currentWeekKey}T22:00:00+08:00`;
+    delete histRoom.matchRatings;
+    raw.ratings = [
+      {
+        id: 'legacy_match_r1',
+        playerId: bReg.user.id,
+        authorId: aReg.user.id,
+        stars: 4.5,
+        ratingDate: currentWeekKey,
+        updatedAt: `${currentWeekKey}T22:15:00+08:00`,
+      },
+    ];
+    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+
+    const reloaded = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
+    const boot = reloaded.getBootstrap(aReg.user, nextDay);
+    const room = boot.roomHistory.find((r) => r.id === created.room.id)!;
+    assert.deepEqual(room.myMatchRatings, { [bReg.user.id]: 4.5 });
+  } finally {
+    cleanup();
+  }
+});
+

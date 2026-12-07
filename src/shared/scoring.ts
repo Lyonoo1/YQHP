@@ -2488,3 +2488,67 @@ export function formatRoomInviteShareText(
     url,
   ].join('\n');
 }
+
+export function getRoomMatchDateKey(
+  room: Pick<MatchRoom, 'endedAt' | 'startedAt' | 'scheduledAt' | 'createdAt'>,
+  fallbackDateKey?: string,
+): string {
+  const candidates = [room.endedAt, room.startedAt, room.scheduledAt, room.createdAt];
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const parsed = new Date(iso);
+    if (Number.isFinite(parsed.getTime())) {
+      return getShanghaiDateKey(parsed);
+    }
+  }
+  return fallbackDateKey ?? getShanghaiDateKey(new Date());
+}
+
+export interface RoomPostMatchRatingProgress {
+  total: number;
+  rated: number;
+  completed: boolean;
+}
+
+export function getRoomPostMatchRatingProgress(
+  room: MatchRoom | null | undefined,
+  rosterPlayers: ReadonlyArray<Pick<PublicPlayer, 'id' | 'role' | 'hiddenFromRoster'>>,
+  currentUserId: string | null | undefined,
+): RoomPostMatchRatingProgress {
+  if (!room || isDiningRoom(room)) {
+    return { total: 0, rated: 0, completed: false };
+  }
+  const rosterIds = new Set(rosterPlayers.filter(isRosterUser).map((p) => p.id));
+  const seen = new Set<string>();
+  const myMatchRatings = room.myMatchRatings ?? {};
+  let total = 0;
+  let rated = 0;
+
+  const inspectUser = (userId: string | undefined) => {
+    if (!userId || seen.has(userId)) return;
+    if (currentUserId && userId === currentUserId) return;
+    if (!rosterIds.has(userId)) return;
+    seen.add(userId);
+    total += 1;
+    const stars = myMatchRatings[userId];
+    if (typeof stars === 'number' && Number.isFinite(stars)) {
+      rated += 1;
+    }
+  };
+
+  for (const team of getRoomTeams(room)) {
+    for (const slot of team.members) {
+      if (slot) inspectUser(slot.userId);
+    }
+  }
+  for (const slot of room.bench) {
+    inspectUser(slot.userId);
+  }
+
+  return {
+    total,
+    rated,
+    completed: total > 0 && rated >= total,
+  };
+}
+

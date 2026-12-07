@@ -1,5 +1,4 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
 import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
@@ -29,7 +28,6 @@ interface RatingFeedViewProps {
   onSelectPlayer: (playerId: string) => void;
   onQuickRate: (player: PlayerSummary, stars: number) => void;
   onOpenCommentComposer: (player: PlayerSummary) => void;
-  onShareTopComment: (player: PlayerSummary) => void;
   onRequireAuth: () => void;
   onViewActivity: (playerId: string) => void;
   ratingPlayerId?: string | null;
@@ -156,7 +154,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   onSelectPlayer,
   onQuickRate,
   onOpenCommentComposer,
-  onShareTopComment,
   onRequireAuth,
   onViewActivity,
   ratingPlayerId,
@@ -415,9 +412,9 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                   </div>
                 </div>
 
-                {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip with subtle top-left “ watermark + right share icon */}
+                {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip with subtle top-left “ watermark */}
                 {player.topComment ? (
-                  <div className="mt-[10px] flex items-center justify-between gap-2.5">
+                  <div className="mt-[10px] flex items-center">
                     <div className="min-w-0 flex-1 flex items-center">
                       <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-[#FDF6EE] text-left overflow-hidden transition-colors">
                         <svg
@@ -436,18 +433,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                         </span>
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid={`share-top-comment-${player.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onShareTopComment(player);
-                      }}
-                      aria-label={`分享 ${player.nickname} 的亮回复海报`}
-                      className="w-7 h-7 -mr-1 rounded-[5px] text-[#8E8E93] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] active:scale-95 flex items-center justify-center shrink-0 transition-all"
-                    >
-                      <ExternalLink className="w-[15px] h-[15px] stroke-[1.65]" aria-hidden="true" />
-                    </button>
                   </div>
                 ) : hasNoComments ? (
                   <div className="mt-[12px]">

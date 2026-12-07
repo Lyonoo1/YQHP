@@ -455,28 +455,6 @@ export default function App() {
     setShareCommentTarget({ playerId: player.id, comment });
   }, []);
 
-  const handleShareTopComment = useCallback(
-    (player: PlayerSummary) => {
-      if (!player.topComment) return;
-      const list = data?.commentsByPlayer[player.id] ?? [];
-      const exact = list.find((c) => c.id === player.topComment?.id);
-      const commentRecord: CommentRecord = exact ?? {
-        id: player.topComment.id,
-        playerId: player.id,
-        authorId: player.topComment.anonymous ? 'anonymous' : '',
-        authorNickname: player.topComment.authorNickname,
-        authorStars: null,
-        anonymous: Boolean(player.topComment.anonymous),
-        content: player.topComment.content,
-        createdAt: new Date().toISOString(),
-        likedBy: Array.from({ length: player.topComment.likeCount }, (_, i) => `like_${i}`),
-        replies: [],
-      };
-      setShareCommentTarget({ playerId: player.id, comment: commentRecord });
-    },
-    [data?.commentsByPlayer],
-  );
-
   const handleUndoDirectCardRate = useCallback(
     async (player: PlayerSummary, prevStars: number | null) => {
       setDirectRatingPlayerId(player.id);
@@ -962,7 +940,6 @@ export default function App() {
                   }}
                   onQuickRate={handleDirectCardRate}
                   onOpenCommentComposer={handleOpenCommentComposer}
-                  onShareTopComment={handleShareTopComment}
                   onRequireAuth={handleRequireLogin}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   ratingPlayerId={directRatingPlayerId}

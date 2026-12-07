@@ -722,7 +722,7 @@ async function startServer() {
 
   // Rating & comments routes (Auth required)
   router.post('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { stars, comment, anonymous } = req.body ?? {};
+    const { stars, comment, anonymous, roomId } = req.body ?? {};
     const targetPlayerId = String(req.params.playerId);
     const result = store.ratePlayer(
       req.user!,
@@ -730,6 +730,8 @@ async function startServer() {
       Number(stars),
       typeof comment === 'string' ? comment : undefined,
       Boolean(anonymous),
+      undefined,
+      typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined,
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -740,7 +742,11 @@ async function startServer() {
 
   router.delete('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
     const targetPlayerId = String(req.params.playerId);
-    const result = store.deletePlayerRating(req.user!, targetPlayerId);
+    const roomId =
+      typeof req.query.roomId === 'string' && req.query.roomId.trim()
+        ? req.query.roomId.trim()
+        : undefined;
+    const result = store.deletePlayerRating(req.user!, targetPlayerId, undefined, roomId);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;

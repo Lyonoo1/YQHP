@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ShowToastFn } from '../lib/toast';
@@ -42,7 +42,14 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
   dismissDisabled = false,
 }) => {
   const [submittingPlayerId, setSubmittingPlayerId] = useState<string | null>(null);
-  const [optimisticStarsByPlayer, setOptimisticStarsByPlayer] = useState<Record<string, number>>({});
+  const [optimisticStarsByPlayer, setOptimisticStarsByPlayer] = useState<
+    Record<string, number | null>
+  >({});
+
+  useEffect(() => {
+    setOptimisticStarsByPlayer({});
+    setSubmittingPlayerId(null);
+  }, [room?.id]);
 
   const playersById = useMemo(
     () => new Map(players.filter(isRosterUser).map((p) => [p.id, p])),
@@ -81,23 +88,35 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 
   if (!room) return null;
 
-  const ratedCount = members.filter((m) => m.player.myStars !== null).length;
+  const getSavedMatchStars = (userId: string): number | null => {
+    const val = room.myMatchRatings?.[userId];
+    return typeof val === 'number' && Number.isFinite(val) ? val : null;
+  };
 
-  const handleUndoRate = async (target: PlayerSummary, prevStars: number | null) => {
+  const getDisplayStars = (userId: string): number | null =>
+    userId in optimisticStarsByPlayer
+      ? optimisticStarsByPlayer[userId]
+      : getSavedMatchStars(userId);
+
+  const ratedCount = members.filter((m) => getDisplayStars(m.userId) !== null).length;
+
+  const handleUndoRate = async (
+    roomId: string,
+    target: PlayerSummary,
+    prevStars: number | null,
+  ) => {
     setSubmittingPlayerId(target.id);
-    if (prevStars !== null) {
-      setOptimisticStarsByPlayer((prev) => ({ ...prev, [target.id]: prevStars }));
-    }
+    setOptimisticStarsByPlayer((prev) => ({ ...prev, [target.id]: prevStars }));
     try {
       const next =
         prevStars !== null
-          ? await api.ratePlayer(target.id, prevStars, undefined, false)
-          : await api.deletePlayerRating(target.id);
+          ? await api.ratePlayer(target.id, prevStars, undefined, false, roomId)
+          : await api.deletePlayerRating(target.id, roomId);
       onDataUpdate(next);
       onToast(
         prevStars !== null
-          ? `已撤销，恢复对 ${target.nickname} 的 ${starsToHupuScore(prevStars)} 分`
-          : `已撤销对 ${target.nickname} 的今日打分`,
+          ? `已撤销，恢复对 ${target.nickname} 的本场 ${starsToHupuScore(prevStars)} 分`
+          : `已撤销对 ${target.nickname} 的本场打分`,
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '撤销失败，请稍后重试');
@@ -114,21 +133,22 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 
   const handleRate = async (target: PlayerSummary, stars: number) => {
     if (!currentUser) return;
-    const prevStars = target.myStars;
+    const activeRoomId = room.id;
+    const prevStars = getSavedMatchStars(target.id);
     setOptimisticStarsByPlayer((prev) => ({ ...prev, [target.id]: stars }));
     setSubmittingPlayerId(target.id);
     try {
-      const next = await api.ratePlayer(target.id, stars, undefined, false);
+      const next = await api.ratePlayer(target.id, stars, undefined, false, activeRoomId);
       onDataUpdate(next);
       const score = starsToHupuScore(stars);
       onToast(
         prevStars !== null
-          ? `已更新今日对 ${target.nickname} 的评分为 ${score} 分`
-          : `已给 ${target.nickname} 打出今日 ${score} 分`,
+          ? `已更新对 ${target.nickname} 的本场评分为 ${score} 分`
+          : `已给 ${target.nickname} 打出本场 ${score} 分`,
         {
           actionLabel: '撤销',
           onAction: () => {
-            void handleUndoRate(target, prevStars);
+            void handleUndoRate(activeRoomId, target, prevStars);
           },
         },
       );
@@ -164,7 +184,8 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
             <h2 className="text-base font-bold text-[#141518] truncate">给本场球友打分</h2>
           </div>
           <p className="text-[11px] text-[#6B7280] mt-0.5 truncate tabular-nums">
-            {room.title} · 今日已评 {ratedCount}/{members.length} 人
+            {room.title} · 本场已评 {ratedCount}/{members.length} 人
+            {members.length > 0 && ratedCount === members.length ? ' · 已评完' : ''}
           </p>
         </div>
       </div>
@@ -178,10 +199,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
         ) : (
           members.map(({ userId, teamLabel, teamTone, player }) => {
             const busy = submittingPlayerId === userId;
-            const displayStars =
-              optimisticStarsByPlayer[userId] !== undefined
-                ? optimisticStarsByPlayer[userId]
-                : player.myStars;
+            const displayStars = getDisplayStars(userId);
             return (
               <div
                 key={userId}
@@ -219,7 +237,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
                     </div>
                     <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums">
                       {displayStars !== null
-                        ? `今日已评 ${starsToHupuScore(displayStars)} 分`
+                        ? `本场已评 ${starsToHupuScore(displayStars)} 分`
                         : '点击星星打分'}
                     </p>
                   </div>

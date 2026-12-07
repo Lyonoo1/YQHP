@@ -55,6 +55,7 @@ import {
   getRoomCaptainId,
   getRoomDisplayState,
   getRoomModeChangeBlockReason,
+  getRoomPostMatchRatingProgress,
   getRoomTeamCount,
   getRoomTeamCountChangeBlockReason,
   getRoomTeamLabel,
@@ -1213,6 +1214,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   typeof endedRoom.scoreRed === 'number' &&
                   typeof endedRoom.scoreBlue === 'number';
                 const endedTeamCount = getRoomTeamCount(endedRoom);
+                const endedProgress = getRoomPostMatchRatingProgress(
+                  endedRoom,
+                  players,
+                  currentUser?.id,
+                );
                 return (
                   <div
                     key={endedRoom.id}
@@ -1250,10 +1256,25 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         type="button"
                         data-testid={`open-post-match-rate-${endedRoom.id}`}
                         onClick={() => setPostMatchRateRoomId(endedRoom.id)}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                        className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap tabular-nums ${
+                          endedProgress.completed
+                            ? 'bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] hover:bg-[#DCFCE7]'
+                            : 'bg-[#C60100] hover:bg-[#A00100] text-white'
+                        }`}
                       >
-                        <Star className="w-3.5 h-3.5 fill-white" aria-hidden="true" />
-                        <span>给球友打分</span>
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            endedProgress.completed ? 'fill-[#15803D]' : 'fill-white'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {endedProgress.completed
+                            ? `已评完 ${endedProgress.rated}/${endedProgress.total}`
+                            : endedProgress.rated > 0
+                              ? `继续打分 ${endedProgress.rated}/${endedProgress.total}`
+                              : '给球友打分'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2526,6 +2547,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     {(() => {
                       const canRateHistoryMatch =
                         !dining && isMemberInRoom(room, currentUser?.id);
+                      const historyRateProgress = canRateHistoryMatch
+                        ? getRoomPostMatchRatingProgress(room, players, currentUser?.id)
+                        : { total: 0, rated: 0, completed: false };
                       const hasScore =
                         room.mode === 'full_5v5' &&
                         typeof room.scoreRed === 'number' &&
@@ -2545,10 +2569,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 type="button"
                                 data-testid={`history-rate-btn-${room.id}`}
                                 onClick={() => setPostMatchRateRoomId(room.id)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] hover:bg-[#FEE2E2] font-semibold inline-flex items-center gap-1 shrink-0"
+                                className={`min-h-[34px] px-2.5 rounded-lg border font-semibold inline-flex items-center gap-1 shrink-0 tabular-nums ${
+                                  historyRateProgress.completed
+                                    ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D] hover:bg-[#DCFCE7]'
+                                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#C60100] hover:bg-[#FEE2E2]'
+                                }`}
                               >
-                                <Star className="w-3.5 h-3.5 fill-[#C60100]" aria-hidden="true" />
-                                <span>给本场球友打分</span>
+                                <Star
+                                  className={`w-3.5 h-3.5 ${
+                                    historyRateProgress.completed
+                                      ? 'fill-[#15803D]'
+                                      : 'fill-[#C60100]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {historyRateProgress.completed
+                                    ? `已评完 ${historyRateProgress.rated}/${historyRateProgress.total}`
+                                    : historyRateProgress.rated > 0
+                                      ? `继续打分 ${historyRateProgress.rated}/${historyRateProgress.total}`
+                                      : '给本场球友打分'}
+                                </span>
                               </button>
                             )}
                             {canRecordScore && (
