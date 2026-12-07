@@ -230,4 +230,48 @@ test('Players can select crow_plane avatar preset in profile edit and switch bac
   }
 });
 
+test('simulateNotifications creates isolated mock alerts and clearSimulatedNotifications preserves real alerts', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const u1 = store.register({ nickname: '模拟体验者', account: 'MK01', password: 'password123' });
+    const u2 = store.register({ nickname: '真实球友', account: 'MK02', password: 'password123' });
+    assert.equal(u1.ok && u2.ok, true);
+    if (!u1.ok || !u2.ok) return;
+
+    // Create 1 real notification for u1 first
+    const realComment = store.addComment(u2.user, u1.user.id, '这是一条真实评论提醒', false);
+    assert.equal(realComment.ok, true);
+
+    // u1 triggers one-click simulation
+    const simRes = store.simulateNotifications(u1.user);
+    assert.equal(simRes.ok, true);
+    assert.equal(simRes.createdCount, 5);
+
+    const u1Boot = store.getBootstrap(u1.user);
+    const u2Boot = store.getBootstrap(u2.user);
+    assert.equal(u1Boot.notifications?.length, 6);
+    assert.equal((u1Boot.notifications ?? []).filter((n) => n.isMock).length, 5);
+    assert.equal(u1Boot.unreadNotificationCount, 5); // 1 real unread + 4 mock unread
+    // u2 is completely unaffected
+    assert.equal(u2Boot.notifications?.length ?? 0, 0);
+
+    // u2 attempting to clear mocks does NOT remove u1's mocks
+    const u2Clear = store.clearSimulatedNotifications(u2.user);
+    assert.equal(u2Clear.removedCount, 0);
+    assert.equal(store.getBootstrap(u1.user).notifications?.length, 6);
+
+    // u1 clears mocks -> only mock alerts removed, real alert preserved
+    const u1Clear = store.clearSimulatedNotifications(u1.user);
+    assert.equal(u1Clear.removedCount, 5);
+    const u1After = store.getBootstrap(u1.user);
+    assert.equal(u1After.notifications?.length, 1);
+    assert.equal(u1After.notifications?.[0]?.content, '这是一条真实评论提醒');
+    assert.equal(u1After.notifications?.[0]?.isMock, undefined);
+    assert.equal(u1After.unreadNotificationCount, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+
 

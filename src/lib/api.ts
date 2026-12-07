@@ -418,6 +418,18 @@ export const api = {
     });
   },
 
+  simulateNotifications(): Promise<BootstrapResponse> {
+    return request('/api/notifications/simulate', {
+      method: 'POST',
+    });
+  },
+
+  clearSimulatedNotifications(): Promise<BootstrapResponse> {
+    return request('/api/notifications/simulate', {
+      method: 'DELETE',
+    });
+  },
+
   createRoom(payload: {
     title: string;
     courtNote: string;

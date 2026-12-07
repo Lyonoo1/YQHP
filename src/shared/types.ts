@@ -556,6 +556,7 @@ export interface UserNotification {
   content?: string;
   quoteContent?: string;
   read: boolean;
+  isMock?: boolean;
   createdAt: string;
 }
 

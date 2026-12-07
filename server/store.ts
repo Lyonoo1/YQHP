@@ -3125,6 +3125,184 @@ export class ParkHupuStore {
     };
   }
 
+  /**
+   * 为当前登录用户一键生成一组覆盖多种类型与时间分区的模拟消息提醒（isMock: true），
+   * 方便快速预览和体验通知交互，不影响其他用户，也可随时一键清空。
+   */
+  public simulateNotifications(actor: PublicPlayer): {
+    ok: true;
+    createdCount: number;
+  } {
+    this.ensureDailyFreshness();
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
+
+    const visiblePlayers = this.db.users.filter(
+      (u) => !u.hiddenFromRoster && u.role !== 'spectator',
+    );
+    const selfOnRoster = visiblePlayers.find((u) => u.id === actor.id);
+    const targetPlayer = selfOnRoster ?? visiblePlayers[0] ?? null;
+    const targetPlayerId = targetPlayer?.id ?? actor.id;
+    const targetPlayerNickname = targetPlayer?.nickname ?? actor.nickname;
+
+    const teammates = visiblePlayers.filter((u) => u.id !== actor.id);
+    const pickTeammate = (idx: number, fallbackNickname: string, fallbackJersey: string) => {
+      const mate = teammates[idx % Math.max(1, teammates.length)];
+      if (mate) {
+        return {
+          actorId: mate.id,
+          actorNickname: mate.nickname,
+          actorJerseyNumber: formatJerseyNumber(mate.jerseyNumber),
+          actorAvatarBg: mate.avatarBg,
+          actorAvatarPreset: resolveUserAvatarPreset(mate),
+          actorRole: mate.role,
+          actorHiddenFromRoster: Boolean(mate.hiddenFromRoster),
+        };
+      }
+      return {
+        actorId: `mock_actor_${idx + 1}`,
+        actorNickname: fallbackNickname,
+        actorJerseyNumber: fallbackJersey,
+        actorAvatarBg: '#1D2432',
+      };
+    };
+
+    const mateA = pickTeammate(0, '园区汤神', '11');
+    const mateB = pickTeammate(1, '地板流老陈', '03');
+    const mateC = pickTeammate(2, '东门艾弗森', '07');
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const yesterdayEvening = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      21,
+      15,
+      0,
+    );
+    const earlierDay = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 3,
+      20,
+      30,
+      0,
+    );
+
+    const makeId = () => `ntf_mock_${crypto.randomUUID().slice(0, 8)}`;
+
+    const mockItems: UserNotification[] = [
+      {
+        id: makeId(),
+        recipientId: actor.id,
+        kind: 'rating',
+        ...mateA,
+        playerId: targetPlayerId,
+        playerNickname: targetPlayerNickname,
+        stars: 4.5,
+        read: false,
+        isMock: true,
+        createdAt: new Date(nowMs - 15 * 1000).toISOString(),
+      },
+      {
+        id: makeId(),
+        recipientId: actor.id,
+        kind: 'comment',
+        ...mateB,
+        playerId: targetPlayerId,
+        playerNickname: targetPlayerNickname,
+        content: '今天底角三分手感滚烫，第四节关键两记直接终结悬念！',
+        read: false,
+        isMock: true,
+        createdAt: new Date(nowMs - 18 * 60 * 1000).toISOString(),
+      },
+      {
+        id: makeId(),
+        recipientId: actor.id,
+        kind: 'reply',
+        actorId: 'anonymous',
+        actorNickname: ANONYMOUS_DISPLAY_NAME,
+        anonymous: true,
+        playerId: targetPlayerId,
+        playerNickname: targetPlayerNickname,
+        content: '确实稳，最后那记后撤步干拔把防守人晃飞了',
+        quoteContent: '今晚手感还行，明天继续约全场 5v5',
+        read: false,
+        isMock: true,
+        createdAt: new Date(nowMs - 2 * 60 * 60 * 1000).toISOString(),
+      },
+      {
+        id: makeId(),
+        recipientId: actor.id,
+        kind: 'rating',
+        ...mateC,
+        playerId: targetPlayerId,
+        playerNickname: targetPlayerNickname,
+        stars: 4,
+        read: false,
+        isMock: true,
+        createdAt: yesterdayEvening.toISOString(),
+      },
+      {
+        id: makeId(),
+        recipientId: actor.id,
+        kind: 'weekly_settlement',
+        actorId: 'system',
+        actorNickname: '园区虎扑周榜',
+        playerId: targetPlayerId,
+        playerNickname: targetPlayerNickname,
+        weekKey: getShanghaiDateKey(earlierDay),
+        content: '上周综合评分 8.8 分，位列园区热度榜第 2 名，状态火热！',
+        read: true,
+        isMock: true,
+        createdAt: earlierDay.toISOString(),
+      },
+    ];
+
+    this.db.notifications = [...mockItems, ...this.db.notifications];
+
+    // Enforce existing recipient/global cap to keep storage bounded
+    const perRecipientCount = new Map<string, number>();
+    const pruned: UserNotification[] = [];
+    for (const item of this.db.notifications) {
+      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
+      if (cnt < 100) {
+        perRecipientCount.set(item.recipientId, cnt + 1);
+        pruned.push(item);
+      }
+      if (pruned.length >= 800) break;
+    }
+    this.db.notifications = pruned;
+    this.saveToDisk();
+
+    return { ok: true, createdCount: mockItems.length };
+  }
+
+  /**
+   * 仅清空当前登录用户自己的模拟提醒（isMock: true），保留所有真实业务提醒
+   */
+  public clearSimulatedNotifications(actor: PublicPlayer): {
+    ok: true;
+    removedCount: number;
+  } {
+    this.ensureDailyFreshness();
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+      return { ok: true, removedCount: 0 };
+    }
+    const before = this.db.notifications.length;
+    this.db.notifications = this.db.notifications.filter(
+      (n) => !(n.recipientId === actor.id && n.isMock),
+    );
+    const removedCount = before - this.db.notifications.length;
+    if (removedCount > 0) {
+      this.saveToDisk();
+    }
+    return { ok: true, removedCount };
+  }
+
   public getUserPublicById(userId: string): PublicPlayer | null {
     const found = this.db.users.find((u) => u.id === userId);
     return found ? toPublicPlayer(found) : null;
