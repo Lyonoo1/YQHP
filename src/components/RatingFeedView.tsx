@@ -249,9 +249,10 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             {/* Clean minimalist white basketball half-court tactical lines on the right */}
             <svg
               viewBox="0 0 190 76"
+              preserveAspectRatio="xMaxYMid slice"
               fill="none"
               aria-hidden="true"
-              className="pointer-events-none select-none absolute right-0 top-0 h-full w-[190px] opacity-[0.18]"
+              className="pointer-events-none select-none absolute right-0 top-1/2 -translate-y-1/2 h-[48px] w-[140px] opacity-[0.13]"
             >
               {/* Three-point arc */}
               <path
@@ -291,28 +292,26 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
               <line x1="179.8" y1="38" x2="182" y2="38" stroke="#FFFFFF" strokeWidth="1.25" />
             </svg>
 
-            {/* Compact 2-line editorial summary (~54px height, crisp straight bottom edge) */}
-            <div className="relative z-[1] px-4 pt-[8px] pb-[11px] flex items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <h1 className="text-[16px] font-bold tracking-[-0.015em] leading-[1.2] text-white truncate">
-                  今日球手赛后打分
-                </h1>
-                <p className="mt-1 flex items-center gap-1 text-[11px] text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden">
-                  <span className="shrink-0">{shortDate}</span>
-                  <span aria-hidden="true" className="text-white/45">
-                    ·
-                  </span>
-                  <span className="shrink-0">{rosterPlayers.length}人</span>
-                  <span aria-hidden="true" className="text-white/45">
-                    ·
-                  </span>
-                  <span className="shrink-0">{totalRatingsToday}评</span>
-                  <span aria-hidden="true" className="text-white/45">
-                    ·
-                  </span>
-                  <span className="truncate">{totalCommentsToday}热评</span>
-                </p>
-              </div>
+            {/* Ultra-compact single-line editorial summary (~34px height, crisp straight bottom edge) */}
+            <div className="relative z-[1] px-4 pt-[4px] pb-[10px] flex items-baseline justify-between gap-2">
+              <h1 className="text-[15px] font-bold tracking-[-0.015em] leading-[1.25] text-white whitespace-nowrap shrink-0">
+                今日球手赛后打分
+              </h1>
+              <p className="min-w-0 flex items-center justify-end gap-1 text-[11px] font-medium text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden">
+                <span className="shrink-0">{shortDate}</span>
+                <span aria-hidden="true" className="text-white/45">
+                  ·
+                </span>
+                <span className="shrink-0">{rosterPlayers.length}人</span>
+                <span aria-hidden="true" className="text-white/45">
+                  ·
+                </span>
+                <span className="shrink-0">{totalRatingsToday}评</span>
+                <span aria-hidden="true" className="text-white/45">
+                  ·
+                </span>
+                <span className="truncate">{totalCommentsToday}热评</span>
+              </p>
             </div>
           </div>
         </section>
