@@ -2710,7 +2710,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         : 'border-[#DCE0E6] bg-white text-[#4B5563]'
                     }`}
                   >
-                    {allowCreateDining ? '全场 5v5' : '全场（5v5 可设替补）'}
+                    {allowCreateDining ? '全场 5v5' : '全场（5v5）'}
                   </button>
                   {allowCreateDining && (
                     <button
