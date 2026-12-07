@@ -96,7 +96,11 @@ export interface UseAdminUsersResult {
     userId: string,
     newPassword: string,
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
-  toggleUserAiAccess: (userId: string, nextEnabled: boolean) => Promise<boolean>;
+  toggleUserAiAccess: (
+    userId: string,
+    nextEnabled: boolean,
+    options?: { silent?: boolean },
+  ) => Promise<boolean>;
   batchSetUsersAiAccess: (userIds: string[], nextEnabled: boolean) => Promise<boolean>;
   deleteUser: (userId: string) => Promise<boolean>;
   batchDeleteUsers: (
@@ -326,7 +330,11 @@ export function useAdminUsers({
   );
 
   const toggleUserAiAccess = useCallback(
-    async (userId: string, nextEnabled: boolean): Promise<boolean> => {
+    async (
+      userId: string,
+      nextEnabled: boolean,
+      options?: { silent?: boolean },
+    ): Promise<boolean> => {
       const prevIds = aiDisabledUserIdsRef.current;
       const nextSet = new Set(prevIds);
       if (nextEnabled) {
@@ -349,11 +357,13 @@ export function useAdminUsers({
           setInternalAiDisabledUserIds(res.disabledUserIds);
         }
         onAiDisabledUserIdsChangeRef.current?.(res.disabledUserIds);
-        onToastRef.current(
-          nextEnabled
-            ? '已开启该成员顶部 AI 入口并恢复其 AI 权限'
-            : '已关闭该成员顶部 AI 入口并暂停其 AI 权限',
-        );
+        if (!options?.silent) {
+          onToastRef.current(
+            nextEnabled
+              ? '已开启该成员顶部 AI 入口并恢复其 AI 权限'
+              : '已关闭该成员顶部 AI 入口并暂停其 AI 权限',
+          );
+        }
         return true;
       } catch (err) {
         if (mountedRef.current && externalAiDisabledUserIdsRef.current === undefined) {

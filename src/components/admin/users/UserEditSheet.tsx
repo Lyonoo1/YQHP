@@ -78,18 +78,23 @@ function getRoleBadgeStyle(role: UserRole): string {
   return 'bg-[#F3F4F6] text-[#4B5563]';
 }
 
-function resolveAvatarStyleLabel(user: AdminUserAccount): string {
-  if (isUploadedAvatarPreset(user.avatarPreset)) {
+function resolveAvatarStyleLabel(
+  avatarPreset: string,
+  role: UserRole,
+  userId: string,
+  nickname: string,
+): string {
+  if (isUploadedAvatarPreset(avatarPreset)) {
     return '自定义上传';
   }
-  const customId = normalizeCustomAvatarPreset(user.avatarPreset);
+  const customId = normalizeCustomAvatarPreset(avatarPreset);
   if (customId) {
     return CUSTOM_AVATAR_PRESETS.find((p) => p.id === customId)?.label ?? customId;
   }
-  if (user.role === 'spectator') {
+  if (role === 'spectator') {
     const specId =
-      normalizeSpectatorAvatarPreset(user.avatarPreset) ??
-      getDefaultSpectatorAvatarPreset(user.id || user.nickname);
+      normalizeSpectatorAvatarPreset(avatarPreset) ??
+      getDefaultSpectatorAvatarPreset(userId || nickname);
     return SPECTATOR_AVATAR_PRESETS.find((p) => p.id === specId)?.label ?? '游客徽章';
   }
   return '默认球衣号';
@@ -105,7 +110,6 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
     users,
     loading,
     aiDisabledUserIds,
-    savingKey,
     patchUser,
     resetPassword,
     toggleUserAiAccess,
@@ -120,15 +124,21 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
     [users, userId],
   );
 
-  // Text form draft state
+  // Local draft state for all editable fields (only saved when clicking "完成")
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [accountDraft, setAccountDraft] = useState('');
   const [jerseyDraft, setJerseyDraft] = useState('');
-  const [textError, setTextError] = useState<string | null>(null);
-  const [savingText, setSavingText] = useState(false);
+  const [avatarBgDraft, setAvatarBgDraft] = useState(AVATAR_BG_PALETTE[0].hex);
+  const [avatarPresetDraft, setAvatarPresetDraft] = useState('');
+  const [roleDraft, setRoleDraft] = useState<UserRole>('player');
+  const [canCreateDiningDraft, setCanCreateDiningDraft] = useState(false);
+  const [aiEnabledDraft, setAiEnabledDraft] = useState(true);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [savingChanges, setSavingChanges] = useState(false);
   const [copiedAccount, setCopiedAccount] = useState(false);
 
-  // Collapsible password reset state
+  // Collapsible password reset state (kept independent)
   const [pwdExpanded, setPwdExpanded] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -138,9 +148,12 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
   // Nested overlays
   const [activityOpen, setActivityOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const initializedUserIdRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -150,10 +163,34 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
     };
   }, []);
 
-  // Reset UI states when switching target user
+  // Reset UI & draft state only when opening/switching target user
   useEffect(() => {
-    setTextError(null);
-    setSavingText(false);
+    if (!userId) {
+      initializedUserIdRef.current = null;
+      return;
+    }
+    if (!user || initializedUserIdRef.current === user.id) {
+      return;
+    }
+    initializedUserIdRef.current = user.id;
+
+    setNicknameDraft(user.nickname);
+    setAccountDraft(user.account);
+    setJerseyDraft(
+      user.hiddenFromRoster || user.role === 'spectator' || user.jerseyNumber === '--'
+        ? ''
+        : user.jerseyNumber,
+    );
+    setAvatarBgDraft(
+      user.avatarBg ?? getDefaultAvatarBgHex(user.nickname, user.jerseyNumber),
+    );
+    setAvatarPresetDraft(user.avatarPreset ?? '');
+    setRoleDraft(user.role);
+    setCanCreateDiningDraft(Boolean(user.canCreateDining));
+    setAiEnabledDraft(!aiDisabledUserIds.includes(user.id));
+
+    setFormError(null);
+    setSavingChanges(false);
     setCopiedAccount(false);
     setPwdExpanded(false);
     setNewPassword('');
@@ -162,20 +199,15 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
     setResettingPwd(false);
     setActivityOpen(false);
     setDeleteConfirmOpen(false);
+    setDiscardConfirmOpen(false);
     setDeleting(false);
-  }, [userId]);
+  }, [userId, user, aiDisabledUserIds]);
 
-  // Keep text field drafts synced with server user snapshot
   useEffect(() => {
-    if (!user) return;
-    setNicknameDraft(user.nickname);
-    setAccountDraft(user.account);
-    setJerseyDraft(
-      user.hiddenFromRoster || user.role === 'spectator' || user.jerseyNumber === '--'
-        ? ''
-        : user.jerseyNumber,
-    );
-  }, [user?.id, user?.nickname, user?.account, user?.jerseyNumber, user?.role, user?.hiddenFromRoster]);
+    if (formError) {
+      errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [formError]);
 
   useEffect(() => {
     if (userId && !loading && !user) {
@@ -224,20 +256,23 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
   const canChangeRole = canManageTargetAccount(currentUser, user, 'change_role').allowed;
   const canDelete = canManageTargetAccount(currentUser, user, 'delete').allowed;
   const showPermissionsSection = canChangeRole || (isSuperAdmin && !user.hiddenFromRoster);
-  const showJerseyField = !user.hiddenFromRoster && user.role !== 'spectator';
+  const canSaveAny = canEdit || showPermissionsSection;
+  const showJerseyField = !user.hiddenFromRoster && roleDraft !== 'spectator';
 
   const bigDisplayNumber =
-    user.hiddenFromRoster || user.role === 'super_admin'
+    user.hiddenFromRoster || roleDraft === 'super_admin'
       ? 'ADM'
-      : user.role === 'spectator'
+      : roleDraft === 'spectator'
         ? '--'
-        : formatJerseyNumber(user.jerseyNumber);
+        : jerseyDraft.trim()
+          ? formatJerseyNumber(jerseyDraft)
+          : user.role === 'spectator'
+            ? '自动'
+            : '--';
 
-  const resolvedAvatarBg =
-    user.avatarBg ?? getDefaultAvatarBgHex(user.nickname, user.jerseyNumber);
-  const hasCustomImagePreset =
-    Boolean(normalizeCustomAvatarPreset(user.avatarPreset)) ||
-    isUploadedAvatarPreset(user.avatarPreset);
+  const hasCustomImagePresetDraft =
+    Boolean(normalizeCustomAvatarPreset(avatarPresetDraft)) ||
+    isUploadedAvatarPreset(avatarPresetDraft);
 
   const normalizedDraftNick = nicknameDraft.trim().replace(/\s+/g, ' ');
   const normalizedDraftAccount = accountDraft.trim().toUpperCase();
@@ -246,16 +281,52 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
       ? formatJerseyNumber(jerseyDraft)
       : ''
     : '';
-  const currentServerJersey = showJerseyField ? formatJerseyNumber(user.jerseyNumber) : '';
 
-  const isTextDirty =
-    normalizedDraftNick !== user.nickname ||
-    normalizedDraftAccount !== user.account ||
-    (showJerseyField && normalizedDraftJersey !== currentServerJersey);
+  const serverAvatarBg =
+    user.avatarBg ?? getDefaultAvatarBgHex(user.nickname, user.jerseyNumber);
+  const serverAvatarPreset = user.avatarPreset ?? '';
+  const serverJersey =
+    !user.hiddenFromRoster && user.role !== 'spectator'
+      ? formatJerseyNumber(user.jerseyNumber)
+      : '';
+  const serverAiEnabled = !aiDisabledUserIds.includes(user.id);
 
-  const isPatchingThisUser = savingKey === `patch:${user.id}`;
-  const isTogglingAi = savingKey === `ai:${user.id}`;
-  const isSheetBusy = savingText || resettingPwd || deleting;
+  const nicknameChanged = canEdit && normalizedDraftNick !== user.nickname;
+  const accountChanged = canEdit && normalizedDraftAccount !== user.account;
+  const jerseyChanged = !canEdit
+    ? false
+    : roleDraft === 'spectator'
+      ? false
+      : user.role === 'spectator'
+        ? normalizedDraftJersey !== ''
+        : normalizedDraftJersey !== serverJersey;
+  const avatarBgChanged =
+    !user.hiddenFromRoster &&
+    canEdit &&
+    avatarBgDraft.toUpperCase() !== serverAvatarBg.toUpperCase();
+  const avatarPresetChanged =
+    !user.hiddenFromRoster && canEdit && avatarPresetDraft !== serverAvatarPreset;
+  const roleChanged = canChangeRole && roleDraft !== user.role;
+  const diningChanged =
+    isSuperAdmin &&
+    !user.hiddenFromRoster &&
+    roleDraft !== 'spectator' &&
+    canCreateDiningDraft !== Boolean(user.canCreateDining);
+
+  const profileChanged =
+    nicknameChanged ||
+    accountChanged ||
+    jerseyChanged ||
+    avatarBgChanged ||
+    avatarPresetChanged ||
+    roleChanged ||
+    diningChanged;
+
+  const aiChanged =
+    isSuperAdmin && !user.hiddenFromRoster && aiEnabledDraft !== serverAiEnabled;
+
+  const hasAnyChanges = profileChanged || aiChanged;
+  const isSheetBusy = savingChanges || resettingPwd || deleting;
 
   const activitySubtitle = user.hiddenFromRoster
     ? '系统账号'
@@ -263,57 +334,131 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
       ? `发评 ${user.authoredCommentsCount} · 约饭 ${user.joinedRoomsCount}`
       : `本周收评 ${user.receivedRatingsCount} · 发评 ${user.authoredCommentsCount} · 房间 ${user.joinedRoomsCount}`;
 
-  const handleSaveTextFields = async (e?: React.FormEvent) => {
+  const handleRequestClose = () => {
+    if (isSheetBusy) return;
+    if (hasAnyChanges) {
+      setDiscardConfirmOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleRoleDraftChange = (next: UserRole) => {
+    if (!canChangeRole || isSheetBusy || next === roleDraft) return;
+    setRoleDraft(next);
+    if (next === 'spectator') {
+      setCanCreateDiningDraft(false);
+    } else if (normalizeSpectatorAvatarPreset(avatarPresetDraft)) {
+      setAvatarPresetDraft('');
+    }
+    if (formError) setFormError(null);
+  };
+
+  const handleComplete = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!canEdit || savingText || !isTextDirty) return;
-    setTextError(null);
-
-    if (!normalizedDraftNick) {
-      setTextError('昵称不能为空');
-      return;
-    }
-    if (showJerseyField && !jerseyDraft.trim()) {
-      setTextError('球衣号码需为 0-99 的 1-2 位数字');
-      return;
-    }
-
-    const validation = validateProfileUpdateInput(
-      {
-        nickname: normalizedDraftNick,
-        account: normalizedDraftAccount,
-        jerseyNumber: showJerseyField ? normalizedDraftJersey : undefined,
-      },
-      users,
-      user.id,
-    );
-    if (!validation.valid) {
-      setTextError(validation.error ?? '资料格式有误');
-      return;
-    }
+    if (!canSaveAny || isSheetBusy || !hasAnyChanges) return;
+    setFormError(null);
 
     const payload: UserPatchPayload = {};
     const optimistic: Partial<AdminUserAccount> = {};
-    if (normalizedDraftNick !== user.nickname) {
-      payload.nickname = normalizedDraftNick;
-      optimistic.nickname = normalizedDraftNick;
-    }
-    if (normalizedDraftAccount !== user.account) {
-      payload.account = normalizedDraftAccount;
-      optimistic.account = normalizedDraftAccount;
-    }
-    if (showJerseyField && normalizedDraftJersey !== currentServerJersey) {
-      payload.jerseyNumber = normalizedDraftJersey;
-      optimistic.jerseyNumber = normalizedDraftJersey;
+
+    if (profileChanged) {
+      if (nicknameChanged && !normalizedDraftNick) {
+        setFormError('昵称不能为空');
+        return;
+      }
+      if (
+        showJerseyField &&
+        user.role !== 'spectator' &&
+        !jerseyDraft.trim()
+      ) {
+        setFormError('球衣号码需为 0-99 的 1-2 位数字');
+        return;
+      }
+
+      const validation = validateProfileUpdateInput(
+        {
+          nickname: nicknameChanged ? normalizedDraftNick : undefined,
+          account: accountChanged ? normalizedDraftAccount : undefined,
+          jerseyNumber:
+            showJerseyField && jerseyChanged && normalizedDraftJersey
+              ? normalizedDraftJersey
+              : undefined,
+          avatarBg: avatarBgChanged ? avatarBgDraft : undefined,
+          avatarPreset:
+            avatarPresetChanged && !isUploadedAvatarPreset(avatarPresetDraft)
+              ? avatarPresetDraft
+              : undefined,
+        },
+        users,
+        user.id,
+      );
+      if (!validation.valid) {
+        setFormError(validation.error ?? '资料格式有误');
+        return;
+      }
+
+      if (nicknameChanged) {
+        payload.nickname = normalizedDraftNick;
+        optimistic.nickname = normalizedDraftNick;
+      }
+      if (accountChanged) {
+        payload.account = normalizedDraftAccount;
+        optimistic.account = normalizedDraftAccount;
+      }
+      if (showJerseyField && jerseyChanged && normalizedDraftJersey) {
+        payload.jerseyNumber = normalizedDraftJersey;
+        optimistic.jerseyNumber = normalizedDraftJersey;
+      }
+      if (avatarBgChanged) {
+        payload.avatarBg = avatarBgDraft;
+        optimistic.avatarBg = avatarBgDraft;
+      }
+      if (avatarPresetChanged) {
+        payload.avatarPreset = avatarPresetDraft;
+        optimistic.avatarPreset = avatarPresetDraft || undefined;
+      }
+      if (roleChanged) {
+        payload.role = roleDraft;
+        optimistic.role = roleDraft;
+        if (roleDraft === 'spectator') {
+          optimistic.canCreateDining = false;
+          optimistic.jerseyNumber = '--';
+        }
+      }
+      if (diningChanged) {
+        payload.canCreateDining = canCreateDiningDraft;
+        optimistic.canCreateDining = canCreateDiningDraft;
+      }
     }
 
-    setSavingText(true);
+    setSavingChanges(true);
     try {
-      await patchUser(user.id, payload, {
-        optimistic,
-        successToast: '已保存基本资料',
-      });
+      if (profileChanged) {
+        const okProfile = await patchUser(user.id, payload, {
+          optimistic,
+          successToast: aiChanged ? '' : '已保存成员修改',
+        });
+        if (!okProfile) {
+          return;
+        }
+      }
+
+      if (aiChanged) {
+        const okAi = await toggleUserAiAccess(user.id, aiEnabledDraft, {
+          silent: profileChanged,
+        });
+        if (!okAi) {
+          return;
+        }
+        if (profileChanged) {
+          onToast('已保存成员修改');
+        }
+      }
+
+      onClose();
     } finally {
-      setSavingText(false);
+      setSavingChanges(false);
     }
   };
 
@@ -357,7 +502,8 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
   };
 
   const nestedOverlays =
-    typeof document !== 'undefined' && (activityOpen || deleteConfirmOpen)
+    typeof document !== 'undefined' &&
+    (activityOpen || deleteConfirmOpen || discardConfirmOpen)
       ? createPortal(
           <div className="contents" onPointerDown={(e) => e.stopPropagation()}>
             {activityOpen && (
@@ -401,6 +547,21 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
               confirmLabel={deleting ? '删除中…' : '确认永久删除'}
               onConfirm={handleConfirmDelete}
             />
+
+            <ConfirmSheet
+              open={discardConfirmOpen}
+              onClose={() => setDiscardConfirmOpen(false)}
+              zIndexClass="z-[60]"
+              destructive
+              title="放弃未保存的修改？"
+              description="你对该成员的修改尚未点击「完成」保存，离开后将不会生效。"
+              cancelLabel="继续编辑"
+              confirmLabel="放弃修改"
+              onConfirm={() => {
+                setDiscardConfirmOpen(false);
+                onClose();
+              }}
+            />
           </div>,
           document.body,
         )
@@ -410,40 +571,89 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
     <>
       <BottomSheetModal
         ariaLabel={`编辑成员 ${user.nickname}`}
-        onClose={() => {
-          if (!isSheetBusy) onClose();
-        }}
+        onClose={onClose}
         zIndexClass={zIndexClass}
-        dismissDisabled={isSheetBusy}
+        dismissDisabled={isSheetBusy || hasAnyChanges}
+        onDismissAttempt={() => {
+          if (!isSheetBusy && hasAnyChanges) {
+            setDiscardConfirmOpen(true);
+          }
+        }}
         panelClassName="w-full max-w-[460px] max-h-[90dvh] bg-[#FAFBFD] rounded-t-[24px] sm:rounded-[20px] pt-1.5 pb-safe shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Text-only Header (No X close icon) */}
         <header
           data-sheet-drag-zone="true"
-          className="flex items-center justify-between px-4 pb-2.5 border-b border-[#E6E8EC] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          className="grid grid-cols-[1fr_auto_1fr] items-center px-4 pb-2.5 border-b border-[#E6E8EC] shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center justify-start">
+            {canSaveAny ? (
+              <button
+                type="button"
+                disabled={isSheetBusy}
+                onClick={handleRequestClose}
+                className="min-h-[36px] px-2 -ml-1 rounded-full text-[14px] font-medium text-[#6B7280] hover:text-[#141518] active:opacity-60 disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                取消
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center justify-center gap-1.5 min-w-0 px-2">
             <h2 className="text-[16px] font-bold text-[#141518] tracking-tight truncate">
-              {canEdit ? '成员编辑' : '成员资料'}
+              {canSaveAny ? '成员编辑' : '成员资料'}
             </h2>
-            {isPatchingThisUser && (
-              <Loader2 className="w-3.5 h-3.5 text-[#C60100] animate-spin shrink-0" />
+            {hasAnyChanges && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[10px] font-bold leading-none shrink-0">
+                待保存
+              </span>
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={isSheetBusy}
-            onClick={onClose}
-            className="min-h-[36px] px-2.5 -mr-1 rounded-full text-[14px] font-semibold text-[#6B7280] hover:text-[#141518] active:opacity-60 disabled:opacity-40 cursor-pointer"
-          >
-            关闭
-          </button>
+          <div className="flex items-center justify-end">
+            {canSaveAny ? (
+              <button
+                type="button"
+                data-testid="edit-user-complete-btn"
+                disabled={!hasAnyChanges || isSheetBusy}
+                onClick={() => void handleComplete()}
+                className={`min-h-[36px] px-2.5 -mr-1 rounded-full text-[14px] font-bold inline-flex items-center gap-1 transition-all whitespace-nowrap ${
+                  hasAnyChanges && !isSheetBusy
+                    ? 'text-[#C60100] hover:text-[#A00100] active:opacity-60 cursor-pointer'
+                    : 'text-[#9CA3AF] cursor-not-allowed'
+                }`}
+              >
+                {savingChanges && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{savingChanges ? '保存中…' : '完成'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSheetBusy}
+                onClick={handleRequestClose}
+                className="min-h-[36px] px-2.5 -mr-1 rounded-full text-[14px] font-semibold text-[#6B7280] hover:text-[#141518] active:opacity-60 disabled:opacity-40 cursor-pointer"
+              >
+                关闭
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Scrollable Content */}
         <div className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer px-4 pt-4 pb-6 space-y-3.5">
-          {/* 1. Profile Header + Avatar Customization Card */}
+          {/* Validation Error Banner */}
+          {formError && (
+            <div
+              ref={errorRef}
+              role="alert"
+              className="flex items-start gap-2 px-3.5 py-2.5 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[12.5px] font-medium"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {/* 1. Profile Header (Real-time Draft Preview) + Avatar Customization Card */}
           <section className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-4">
             <div className="flex items-start gap-3.5">
               <div className="relative shrink-0">
@@ -451,11 +661,17 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                   <SuperAdminAvatar size="lg" />
                 ) : (
                   <PlayerAvatar
-                    nickname={user.nickname}
-                    jerseyNumber={user.jerseyNumber}
-                    avatarBg={user.avatarBg}
-                    avatarPreset={user.avatarPreset}
-                    role={user.role}
+                    nickname={normalizedDraftNick || user.nickname}
+                    jerseyNumber={
+                      roleDraft === 'spectator'
+                        ? '--'
+                        : jerseyDraft.trim()
+                          ? formatJerseyNumber(jerseyDraft)
+                          : '--'
+                    }
+                    avatarBg={avatarBgDraft}
+                    avatarPreset={avatarPresetDraft || undefined}
+                    role={roleDraft}
                     size="lg"
                   />
                 )}
@@ -474,21 +690,22 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     {bigDisplayNumber}
                   </span>
                   <h3 className="text-[18px] font-bold text-[#141518] leading-tight truncate max-w-[190px]">
-                    {user.nickname}
+                    {normalizedDraftNick || user.nickname}
                   </h3>
                 </div>
 
                 <p className="text-[12px] text-[#6B7280] tabular-nums truncate">
-                  账号 {user.account} · 注册于 {formatShortDate(user.createdAt)}
+                  账号 {normalizedDraftAccount || user.account} · 注册于{' '}
+                  {formatShortDate(user.createdAt)}
                 </p>
 
                 <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                   <span
                     className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold leading-none ${getRoleBadgeStyle(
-                      user.role,
+                      roleDraft,
                     )}`}
                   >
-                    {getRoleLabel(user.role)}
+                    {getRoleLabel(roleDraft)}
                   </span>
 
                   {user.isOnline && (
@@ -508,16 +725,16 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
               </div>
             </div>
 
-            {/* Avatar Color Swatches & Preset Picker */}
+            {/* Avatar Color Swatches & Preset Picker (Draft only) */}
             {!user.hiddenFromRoster && canEdit && (
               <div className="pt-3.5 border-t border-[#F0F2F5] space-y-3.5">
                 {/* Color Swatches */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-semibold text-[#6B7280]">头像底色</span>
-                    {hasCustomImagePreset && (
+                    {hasCustomImagePresetDraft && (
                       <span className="text-[11px] text-[#9CA3AF]">
-                        点选色板将切换为{user.role === 'spectator' ? '徽章' : '球衣号'}底色
+                        点选色板将切换为{roleDraft === 'spectator' ? '徽章' : '球衣号'}底色
                       </span>
                     )}
                   </div>
@@ -528,8 +745,8 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                   >
                     {AVATAR_BG_PALETTE.map((opt) => {
                       const selected =
-                        !hasCustomImagePreset &&
-                        resolvedAvatarBg.toUpperCase() === opt.hex.toUpperCase();
+                        !hasCustomImagePresetDraft &&
+                        avatarBgDraft.toUpperCase() === opt.hex.toUpperCase();
                       const bgClass =
                         AVATAR_BG_CLASS_MAP[opt.hex] ?? 'bg-[#1D2432] text-white';
                       return (
@@ -540,36 +757,20 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                           aria-checked={selected}
                           aria-label={opt.label}
                           title={opt.label}
+                          disabled={isSheetBusy}
                           onClick={() => {
                             if (selected) return;
-                            if (hasCustomImagePreset) {
-                              const nextPreset =
-                                user.role === 'spectator'
+                            setAvatarBgDraft(opt.hex);
+                            if (hasCustomImagePresetDraft) {
+                              setAvatarPresetDraft(
+                                roleDraft === 'spectator'
                                   ? getDefaultSpectatorAvatarPreset(user.id || user.nickname)
-                                  : '';
-                              void patchUser(
-                                user.id,
-                                { avatarBg: opt.hex, avatarPreset: nextPreset },
-                                {
-                                  optimistic: {
-                                    avatarBg: opt.hex,
-                                    avatarPreset: nextPreset || undefined,
-                                  },
-                                  successToast: '已更新头像底色',
-                                },
-                              );
-                            } else {
-                              void patchUser(
-                                user.id,
-                                { avatarBg: opt.hex },
-                                {
-                                  optimistic: { avatarBg: opt.hex },
-                                  successToast: '已更新头像底色',
-                                },
+                                  : '',
                               );
                             }
+                            if (formError) setFormError(null);
                           }}
-                          className={`h-7 rounded-full ${bgClass} flex items-center justify-center transition-transform active:scale-90 cursor-pointer ${
+                          className={`h-7 rounded-full ${bgClass} flex items-center justify-center transition-transform active:scale-90 cursor-pointer disabled:opacity-50 ${
                             selected
                               ? 'ring-2 ring-offset-2 ring-[#C60100]'
                               : 'opacity-90 hover:opacity-100'
@@ -588,40 +789,43 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-semibold text-[#6B7280]">
-                      头像样式 · <span className="text-[#141518]">{resolveAvatarStyleLabel(user)}</span>
+                      头像样式 ·{' '}
+                      <span className="text-[#141518]">
+                        {resolveAvatarStyleLabel(
+                          avatarPresetDraft,
+                          roleDraft,
+                          user.id,
+                          normalizedDraftNick || user.nickname,
+                        )}
+                      </span>
                     </span>
-                    {user.role !== 'spectator' && (
+                    {roleDraft !== 'spectator' && (
                       <button
                         type="button"
+                        disabled={isSheetBusy}
                         onClick={() => {
-                          if (!hasCustomImagePreset) return;
-                          void patchUser(
-                            user.id,
-                            { avatarPreset: '' },
-                            {
-                              optimistic: { avatarPreset: undefined },
-                              successToast: '已恢复默认球衣号头像',
-                            },
-                          );
+                          if (!hasCustomImagePresetDraft) return;
+                          setAvatarPresetDraft('');
+                          if (formError) setFormError(null);
                         }}
                         className={`text-[12px] font-semibold cursor-pointer ${
-                          !hasCustomImagePreset
+                          !hasCustomImagePresetDraft
                             ? 'text-[#9CA3AF]'
                             : 'text-[#C60100] hover:text-[#A00100]'
                         }`}
                       >
-                        {!hasCustomImagePreset ? '当前：默认球衣号' : '恢复默认球衣号'}
+                        {!hasCustomImagePresetDraft ? '当前：默认球衣号' : '恢复默认球衣号'}
                       </button>
                     )}
                   </div>
 
-                  {isUploadedAvatarPreset(user.avatarPreset) && (
+                  {isUploadedAvatarPreset(avatarPresetDraft) && (
                     <p className="px-3 py-2 rounded-xl bg-[#FAFBFD] border border-[#E6E8EC] text-[11.5px] text-[#6B7280] leading-snug">
                       该成员当前使用自定义上传头像；点选下方样式将覆盖原头像。
                     </p>
                   )}
 
-                  {user.role === 'spectator' && (
+                  {roleDraft === 'spectator' && (
                     <div
                       className="grid grid-cols-3 gap-2"
                       role="radiogroup"
@@ -629,13 +833,13 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     >
                       {SPECTATOR_AVATAR_PRESETS.map((opt) => {
                         const currentSpectatorPreset =
-                          normalizeSpectatorAvatarPreset(user.avatarPreset) ??
-                          (hasCustomImagePreset
+                          normalizeSpectatorAvatarPreset(avatarPresetDraft) ??
+                          (hasCustomImagePresetDraft
                             ? undefined
                             : getDefaultSpectatorAvatarPreset(user.id || user.nickname));
                         const selected = currentSpectatorPreset === opt.id;
                         const bgClass =
-                          AVATAR_BG_CLASS_MAP[resolvedAvatarBg] ?? 'bg-[#1D2432] text-white';
+                          AVATAR_BG_CLASS_MAP[avatarBgDraft] ?? 'bg-[#1D2432] text-white';
                         return (
                           <button
                             key={opt.id}
@@ -643,18 +847,13 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                             role="radio"
                             aria-checked={selected}
                             aria-label={opt.label}
+                            disabled={isSheetBusy}
                             onClick={() => {
                               if (selected) return;
-                              void patchUser(
-                                user.id,
-                                { avatarPreset: opt.id },
-                                {
-                                  optimistic: { avatarPreset: opt.id },
-                                  successToast: `已更新头像：${opt.label}`,
-                                },
-                              );
+                              setAvatarPresetDraft(opt.id);
+                              if (formError) setFormError(null);
                             }}
-                            className={`min-h-[38px] px-2 py-1 rounded-xl border flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                            className={`min-h-[38px] px-2 py-1 rounded-xl border flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
                               selected
                                 ? 'border-[#C60100] bg-[#FEF2F2] ring-1 ring-[#C60100]/30'
                                 : 'border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#D1D5DB]'
@@ -684,25 +883,21 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     aria-label="选择精选头像"
                   >
                     {CUSTOM_AVATAR_PRESETS.map((opt) => {
-                      const selected = normalizeCustomAvatarPreset(user.avatarPreset) === opt.id;
+                      const selected =
+                        normalizeCustomAvatarPreset(avatarPresetDraft) === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           role="radio"
                           aria-checked={selected}
+                          disabled={isSheetBusy}
                           onClick={() => {
                             if (selected) return;
-                            void patchUser(
-                              user.id,
-                              { avatarPreset: opt.id },
-                              {
-                                optimistic: { avatarPreset: opt.id },
-                                successToast: `已更新头像：${opt.label}`,
-                              },
-                            );
+                            setAvatarPresetDraft(opt.id);
+                            if (formError) setFormError(null);
                           }}
-                          className={`rounded-xl overflow-hidden flex flex-col text-center transition-all active:scale-[0.97] cursor-pointer ${
+                          className={`rounded-xl overflow-hidden flex flex-col text-center transition-all active:scale-[0.97] cursor-pointer disabled:opacity-50 ${
                             selected
                               ? 'ring-2 ring-[#C60100] bg-[#FEF2F2]'
                               : 'ring-1 ring-[#E6E8EC] bg-[#FAFBFD] hover:ring-[#D1D5DB]'
@@ -732,47 +927,35 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
             )}
           </section>
 
-          {/* 2. Immediate Toggles (Role, Dining, AI Access) */}
+          {/* 2. Role & Permissions (Draft only, saved on "完成") */}
           {showPermissionsSection && (
             <section className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-3.5">
-              <h3 className="text-[13px] font-bold text-[#141518]">角色与权限</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-bold text-[#141518]">角色与权限</h3>
+                <span className="text-[11px] text-[#9CA3AF]">点右上角「完成」生效</span>
+              </div>
 
               {canChangeRole && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-semibold text-[#6B7280]">账号角色</span>
-                    <span className="text-[11px] text-[#9CA3AF]">切换后立即生效</span>
-                  </div>
+                  <span className="block text-[12px] font-semibold text-[#6B7280]">账号角色</span>
                   <PillTabs<UserRole>
                     layoutId={roleTabsLayoutId}
                     ariaLabel="切换账号角色"
                     size="sm"
                     variant="red"
                     fullWidth
-                    value={user.role}
-                    onChange={(next) => {
-                      if (!canChangeRole || next === user.role) return;
-                      void patchUser(
-                        user.id,
-                        { role: next },
-                        {
-                          optimistic:
-                            next === 'spectator'
-                              ? { role: next, canCreateDining: false, jerseyNumber: '--' }
-                              : { role: next },
-                        },
-                      );
-                    }}
+                    value={roleDraft}
+                    onChange={handleRoleDraftChange}
                     options={ROLE_OPTIONS.map((opt) => ({
                       value: opt.value,
                       label: opt.label,
-                      disabled: !canChangeRole || isPatchingThisUser,
+                      disabled: !canChangeRole || isSheetBusy,
                     }))}
                   />
                 </div>
               )}
 
-              {isSuperAdmin && !user.hiddenFromRoster && user.role !== 'spectator' && (
+              {isSuperAdmin && !user.hiddenFromRoster && roleDraft !== 'spectator' && (
                 <div className="pt-2.5 border-t border-[#F0F2F5] flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-[13px] font-semibold text-[#141518]">可建饭局</p>
@@ -781,20 +964,14 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     </p>
                   </div>
                   <Toggle
-                    checked={Boolean(user.canCreateDining)}
-                    loading={isPatchingThisUser}
+                    checked={canCreateDiningDraft}
+                    disabled={isSheetBusy}
                     dataTestId={`toggle-dining-${user.account}`}
                     ariaLabel="约饭发起权限"
                     size="sm"
                     onChange={(next) => {
-                      void patchUser(
-                        user.id,
-                        { canCreateDining: next },
-                        {
-                          optimistic: { canCreateDining: next },
-                          successToast: next ? '已开通约饭发起权限' : '已收回约饭发起权限',
-                        },
-                      );
+                      setCanCreateDiningDraft(next);
+                      if (formError) setFormError(null);
                     }}
                   />
                 </div>
@@ -809,13 +986,14 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     </p>
                   </div>
                   <Toggle
-                    checked={!aiDisabledUserIds.includes(user.id)}
-                    loading={isTogglingAi}
+                    checked={aiEnabledDraft}
+                    disabled={isSheetBusy}
                     dataTestId={`toggle-ai-${user.account}`}
                     ariaLabel="AI 助手入口"
                     size="sm"
                     onChange={(next) => {
-                      void toggleUserAiAccess(user.id, next);
+                      setAiEnabledDraft(next);
+                      if (formError) setFormError(null);
                     }}
                   />
                 </div>
@@ -823,34 +1001,12 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
             </section>
           )}
 
-          {/* 3. Text Fields Card with Dedicated Save Button */}
+          {/* 3. Text Fields Card (Saved together via header "完成") */}
           <form
-            onSubmit={(e) => void handleSaveTextFields(e)}
+            onSubmit={(e) => void handleComplete(e)}
             className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-3"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[13px] font-bold text-[#141518]">基本资料</h3>
-              {canEdit && (
-                <button
-                  type="submit"
-                  disabled={!isTextDirty || savingText}
-                  className="min-h-[32px] px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] text-white text-[12px] font-bold inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-all active:scale-95"
-                >
-                  {savingText && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{savingText ? '保存中…' : '保存'}</span>
-                </button>
-              )}
-            </div>
-
-            {textError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 px-3 py-2 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#C60100] text-[12px] font-medium"
-              >
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{textError}</span>
-              </div>
-            )}
+            <h3 className="text-[13px] font-bold text-[#141518]">基本资料</h3>
 
             <div className="space-y-2.5">
               <div>
@@ -864,11 +1020,11 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                   id="edit-user-nickname"
                   type="text"
                   value={nicknameDraft}
-                  disabled={!canEdit || savingText}
+                  disabled={!canEdit || isSheetBusy}
                   maxLength={16}
                   onChange={(e) => {
                     setNicknameDraft(e.target.value);
-                    if (textError) setTextError(null);
+                    if (formError) setFormError(null);
                   }}
                   placeholder="1-16 个字符"
                   className="w-full h-10 px-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-[14px] text-[#141518] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#C60100] focus:bg-white disabled:opacity-60 transition-colors"
@@ -887,14 +1043,14 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     id="edit-user-account"
                     type="text"
                     value={accountDraft}
-                    disabled={!canEdit || savingText}
+                    disabled={!canEdit || isSheetBusy}
                     maxLength={20}
                     autoCapitalize="characters"
                     autoCorrect="off"
                     spellCheck={false}
                     onChange={(e) => {
                       setAccountDraft(e.target.value);
-                      if (textError) setTextError(null);
+                      if (formError) setFormError(null);
                     }}
                     placeholder="2-20 位字母、数字或下划线"
                     className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-[14px] text-[#141518] placeholder:text-[#9CA3AF] tabular-nums focus:outline-none focus:border-[#C60100] focus:bg-white disabled:opacity-60 transition-colors"
@@ -935,12 +1091,14 @@ export const UserEditSheet: React.FC<UserEditSheetProps> = ({
                     inputMode="numeric"
                     maxLength={2}
                     value={jerseyDraft}
-                    disabled={!canEdit || savingText}
+                    disabled={!canEdit || isSheetBusy}
                     onChange={(e) => {
                       setJerseyDraft(e.target.value.replace(/\D/g, '').slice(0, 2));
-                      if (textError) setTextError(null);
+                      if (formError) setFormError(null);
                     }}
-                    placeholder="00-99"
+                    placeholder={
+                      user.role === 'spectator' ? '00-99，留空自动分配' : '00-99'
+                    }
                     className="w-full h-10 px-3 rounded-xl border border-[#E6E8EC] bg-[#FAFBFD] text-[14px] text-[#141518] placeholder:text-[#9CA3AF] tabular-nums focus:outline-none focus:border-[#C60100] focus:bg-white disabled:opacity-60 transition-colors"
                   />
                 </div>
