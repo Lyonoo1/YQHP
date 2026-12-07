@@ -351,7 +351,8 @@ probe_http_and_api() {
   local api_file="/tmp/yqhp-health-api.$$"
   local html_code api_code js_path js_code
 
-  html_code="$(curl -sS --max-time 5 -o "$html_file" -w '%{http_code}' "${base_url}/" 2>/dev/null || echo "000")"
+  html_code="$(curl -sS --max-time 5 -o "$html_file" -w '%{http_code}' "${base_url}/" 2>/dev/null || true)"
+  html_code="${html_code:-000}"
   if [ "$html_code" != "200" ]; then
     rm -f "$html_file" "$api_file"
     echo "HTML_HTTP=${html_code}"
@@ -371,14 +372,16 @@ probe_http_and_api() {
     return 1
   fi
 
-  js_code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${APP_PORT}${js_path}" 2>/dev/null || echo "000")"
+  js_code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${APP_PORT}${js_path}" 2>/dev/null || true)"
+  js_code="${js_code:-000}"
   if [ "$js_code" != "200" ]; then
     rm -f "$html_file" "$api_file"
     echo "ASSET_JS_HTTP=${js_code} (${js_path})"
     return 1
   fi
 
-  api_code="$(curl -sS --max-time 5 --compressed -o "$api_file" -w '%{http_code}' "${base_url}/api/bootstrap" 2>/dev/null || echo "000")"
+  api_code="$(curl -sS --max-time 5 --compressed -o "$api_file" -w '%{http_code}' "${base_url}/api/bootstrap" 2>/dev/null || true)"
+  api_code="${api_code:-000}"
   if [ "$api_code" != "200" ]; then
     rm -f "$html_file" "$api_file"
     echo "API_HTTP=${api_code}"
@@ -449,7 +452,8 @@ health_check() {
   fi
 
   local nginx_code
-  nginx_code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Host: 124.221.147.57' "http://127.0.0.1${APP_BASE_PATH}/" 2>/dev/null || echo "000")"
+  nginx_code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Host: 124.221.147.57' "http://127.0.0.1${APP_BASE_PATH}/" 2>/dev/null || true)"
+  nginx_code="${nginx_code:-000}"
   if [ "$nginx_code" = "200" ]; then
     echo "🌐 Nginx 本机入口抽检通过 (HTTP 200)"
   else
