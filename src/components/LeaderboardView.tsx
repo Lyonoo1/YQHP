@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, ChevronRight, Clock, Flame } from 'lucide-react';
+import { Calendar, ChevronDown, ChevronRight, Clock, Flame } from 'lucide-react';
 import { api } from '../lib/api';
 import { isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
@@ -16,6 +16,7 @@ interface LeaderboardViewProps {
   currentDate: string;
   resetAt?: string;
   msUntilReset?: number;
+  weeklyArchives?: WeeklyArchiveIndexItem[];
   sortMode: LeaderboardSort;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
@@ -36,26 +37,32 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   currentDate: _currentDate,
   resetAt,
   msUntilReset,
+  weeklyArchives,
   sortMode,
   onSelectPlayer,
   onViewActivity,
 }) => {
-  const [archives, setArchives] = useState<WeeklyArchiveIndexItem[]>(
+  const [fetchedArchives, setFetchedArchives] = useState<WeeklyArchiveIndexItem[]>(
     () => cachedLeaderboardArchives ?? [],
   );
+  const archives = weeklyArchives ?? fetchedArchives;
   const [selectedWeekKey, setSelectedWeekKey] = useState<string>('current');
   const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
   const [loadingArchive, setLoadingArchive] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
+    if (Array.isArray(weeklyArchives)) {
+      cachedLeaderboardArchives = weeklyArchives;
+      return;
+    }
     let active = true;
     api
       .listArchives()
       .then((res) => {
         if (active && Array.isArray(res.archives)) {
           cachedLeaderboardArchives = res.archives;
-          setArchives(res.archives);
+          setFetchedArchives(res.archives);
         }
       })
       .catch(() => {
@@ -64,7 +71,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [weeklyArchives]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -165,6 +172,12 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return `距离本周结算还剩 ${hours} 小时 ${mins} 分`;
   }, [isArchiveMode, resetAt, msUntilReset, nowMs]);
 
+  const selectedWeekLabel = useMemo(() => {
+    if (selectedWeekKey === 'current') return '本周实时';
+    const matched = archives.find((item) => item.weekKey === selectedWeekKey);
+    return matched ? `${matched.range.start.slice(5)} ~ ${matched.range.end.slice(5)}` : '往期榜单';
+  }, [selectedWeekKey, archives]);
+
   return (
     <div className="px-3 pt-2.5 pb-6 space-y-2.5">
       {/* Compact Unboxed Meta Caption + Past Week Selector */}
@@ -192,15 +205,17 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
             </button>
           )}
           {archives.length > 0 ? (
-            <label className="inline-flex items-center gap-1 shrink-0 text-[#4B5563] font-medium">
+            <label className="relative inline-flex items-center gap-1 shrink-0 text-[11px] font-semibold text-[#141518] tabular-nums cursor-pointer rounded focus-within:ring-1 focus-within:ring-[#C60100]/40">
               <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
               <span className="sr-only">选择榜单周期</span>
+              <span>{selectedWeekLabel}</span>
+              <ChevronDown className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
               <select
                 aria-label="选择榜单周期"
                 data-testid="leaderboard-week-select"
                 value={selectedWeekKey}
                 onChange={(e) => setSelectedWeekKey(e.target.value)}
-                className="bg-transparent text-[11px] font-semibold text-[#141518] focus:outline-none cursor-pointer tabular-nums"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer appearance-none text-[16px]"
               >
                 <option value="current">本周实时</option>
                 {archives.map((item) => (

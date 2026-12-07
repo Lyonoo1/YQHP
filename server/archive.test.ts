@@ -94,6 +94,11 @@ test('Monday rollover writes permanent weekly archive, pushes weekly_settlement 
     assert.ok(expectedRank >= 1);
 
     const targetBoot = store.getBootstrap(targetReg.user, nextMonday);
+    assert.ok(Array.isArray(targetBoot.weeklyArchives));
+    assert.equal(
+      targetBoot.weeklyArchives.some((item) => item.weekKey === currentWeekKey),
+      true,
+    );
     const settlementNotifs = (targetBoot.notifications ?? []).filter(
       (n) => n.kind === 'weekly_settlement',
     );

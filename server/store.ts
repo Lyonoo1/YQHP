@@ -2931,6 +2931,7 @@ export class ParkHupuStore {
         ),
       notifications: myNotifications,
       unreadNotificationCount,
+      weeklyArchives: this.listWeeklyArchives(),
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
     };
   }

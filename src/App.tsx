@@ -965,6 +965,7 @@ export default function App() {
                   currentDate={data.currentDate}
                   resetAt={data.resetAt}
                   msUntilReset={data.msUntilReset}
+                  weeklyArchives={data.weeklyArchives}
                   sortMode={leaderboardSort}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}

@@ -572,6 +572,7 @@ export interface BootstrapResponse {
   roomHistory: MatchRoom[];
   notifications?: UserNotification[];
   unreadNotificationCount?: number;
+  weeklyArchives?: WeeklyArchiveIndexItem[];
   aiStatus: AiPublicStatus;
 }
 
