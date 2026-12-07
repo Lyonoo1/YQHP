@@ -8,6 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const rawBase = process.env.VITE_BASE_PATH || '/';
   const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  let resolvedOutDir = path.resolve(__dirname, 'dist');
 
   return {
     base: normalizedBase,
@@ -104,11 +105,14 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
+        configResolved(config) {
+          resolvedOutDir = path.resolve(config.root, config.build.outDir);
+        },
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = resolvedOutDir;
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
