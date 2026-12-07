@@ -29,16 +29,20 @@ const SORT_DESC: Record<LeaderboardSort, string> = {
 
 const SETTLEMENT_COUNTDOWN_WINDOW_MS = 28 * 60 * 60 * 1000;
 
+let cachedLeaderboardArchives: WeeklyArchiveIndexItem[] | null = null;
+
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
-  currentDate,
+  currentDate: _currentDate,
   resetAt,
   msUntilReset,
   sortMode,
   onSelectPlayer,
   onViewActivity,
 }) => {
-  const [archives, setArchives] = useState<WeeklyArchiveIndexItem[]>([]);
+  const [archives, setArchives] = useState<WeeklyArchiveIndexItem[]>(
+    () => cachedLeaderboardArchives ?? [],
+  );
   const [selectedWeekKey, setSelectedWeekKey] = useState<string>('current');
   const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
   const [loadingArchive, setLoadingArchive] = useState(false);
@@ -50,6 +54,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       .listArchives()
       .then((res) => {
         if (active && Array.isArray(res.archives)) {
+          cachedLeaderboardArchives = res.archives;
           setArchives(res.archives);
         }
       })
@@ -206,7 +211,10 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
               </select>
             </label>
           ) : (
-            <span className="tabular-nums shrink-0">{currentDate}</span>
+            <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-semibold text-[#141518] tabular-nums">
+              <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
+              <span>本周实时</span>
+            </span>
           )}
         </div>
       </div>

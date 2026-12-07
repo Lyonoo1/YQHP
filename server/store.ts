@@ -3172,9 +3172,6 @@ export class ParkHupuStore {
       if (isDiningRoom(targetRoom)) {
         return { ok: false, error: '约饭局不支持赛后打分' };
       }
-      if (getMemberRoomTeam(targetRoom, author.id) === null) {
-        return { ok: false, error: '仅本场参与球友可进行赛后打分' };
-      }
       if (getMemberRoomTeam(targetRoom, playerId) === null) {
         return { ok: false, error: '该球手不在本场球局中' };
       }

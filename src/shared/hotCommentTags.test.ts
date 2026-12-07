@@ -202,7 +202,7 @@ test('derivePlayerCardMeta prioritizes room status, today ratings, sentiment, co
     ['0热评', '0亮', '热度135'],
   );
 
-  // Brand new player with 0 data still gets at least 3 items with heat last
+  // Brand new player with 0 data still gets at least 3 items with heat last (without 本周待评)
   const fresh = derivePlayerCardMeta({
     ratingCount: 0,
     todayRatingCount: 0,
@@ -213,8 +213,22 @@ test('derivePlayerCardMeta prioritizes room status, today ratings, sentiment, co
   });
   assert.deepEqual(
     fresh.map((i) => i.text),
-    ['本周待评', '0热评', '热度0'],
+    ['0热评', '0亮', '热度0'],
   );
+});
+
+test('static tag bank, unrated prompts, and style titles exclude obscure CBA/NBA player names', () => {
+  const bank = getHotCommentTagBank();
+  const titles = getStaticStyleTitleBank();
+  const banned = ['姜伟泽', '齐麟', '张宁', '杜润旺', '程帅澎', '付豪', '范子铭', '任骏飞', '李晓旭', 'CBA名宿', 'CBA外援', '波兰名宿'];
+  const combined = [...bank.all, ...bank.unratedPrompts, ...titles.all];
+  for (const name of banned) {
+    assert.equal(
+      combined.some((entry) => entry.includes(name)),
+      false,
+      `Did not expect obscure reference "${name}" in comment tags, prompts, or titles`,
+    );
+  }
 });
 
 test('derivePlayerRoomStatusMap aggregates basketball rooms only and respects priority', () => {

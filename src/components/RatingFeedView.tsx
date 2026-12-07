@@ -416,19 +416,19 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 {player.topComment ? (
                   <div className="mt-[10px] flex items-center">
                     <div className="min-w-0 flex-1 flex items-center">
-                      <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-[#FDF6EE] text-left overflow-hidden transition-colors">
+                      <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
                         <svg
                           viewBox="0 0 24 18"
                           fill="none"
                           aria-hidden="true"
-                          className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#EDD8C5]"
+                          className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#F5E6DA]"
                         >
                           <path
                             d="M9.7 2.2C6.8 3.2 4.9 5.5 4.4 8.6C5.1 8.2 5.9 8 6.7 8C8.9 8 10.6 9.7 10.6 11.9C10.6 14.2 8.8 16 6.4 16C3.6 16 1.5 13.7 1.5 10.4C1.5 5.6 4.4 2.1 8.8 0.8L9.7 2.2ZM21.3 2.2C18.4 3.2 16.5 5.5 16 8.6C16.7 8.2 17.5 8 18.3 8C20.5 8 22.2 9.7 22.2 11.9C22.2 14.2 20.4 16 18 16C15.2 16 13.1 13.7 13.1 10.4C13.1 5.6 16 2.1 20.4 0.8L21.3 2.2Z"
                             fill="currentColor"
                           />
                         </svg>
-                        <span className="relative z-[1] text-[13px] font-normal text-[#896A55] leading-[1.35] truncate block min-w-0">
+                        <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
                           {player.topComment.content}
                         </span>
                       </span>

@@ -21,6 +21,7 @@ interface PostMatchRateSheetProps {
   onSelectPlayer: (playerId: string) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: ShowToastFn;
+  onRequireAuth?: () => void;
   dismissDisabled?: boolean;
 }
 
@@ -39,6 +40,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
   onSelectPlayer,
   onDataUpdate,
   onToast,
+  onRequireAuth,
   dismissDisabled = false,
 }) => {
   const [submittingPlayerId, setSubmittingPlayerId] = useState<string | null>(null);
@@ -248,6 +250,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
                     value={displayStars}
                     onCommit={(stars) => handleRate(player, stars)}
                     disabled={busy}
+                    onRequireAuth={!currentUser ? onRequireAuth : undefined}
                   />
                 </div>
               </div>

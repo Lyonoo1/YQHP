@@ -230,7 +230,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const dismissedStorageKey = currentUser
     ? `yqhp_dismissed_ended_rooms_${currentUser.id}`
-    : null;
+    : 'yqhp_dismissed_ended_rooms_guest';
 
   const [dismissedEndedRoomIds, setDismissedEndedRoomIds] = useState<string[]>(() => {
     if (!dismissedStorageKey || typeof window === 'undefined') return [];
@@ -279,19 +279,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   );
 
   const recentEndedRateableMatches = useMemo(() => {
-    if (!currentUser) return [];
     const dismissedSet = new Set(dismissedEndedRoomIds);
     const result: Array<{ room: MatchRoom; label: '刚结束' | '昨晚结束' }> = [];
     for (const r of roomHistory) {
       if (isDiningRoom(r) || dismissedSet.has(r.id)) continue;
       const banner = getRecentEndedMatchBannerState(r.endedAt ?? r.scheduledAt ?? r.createdAt, now);
       if (!banner.visible) continue;
-      if (getMemberRoomTeam(r, currentUser.id) === null) continue;
+      if (getRoomPostMatchRatingProgress(r, players, currentUser?.id).total === 0) continue;
       result.push({ room: r, label: banner.label });
       if (result.length >= 2) break;
     }
     return result;
-  }, [roomHistory, currentUser, now, dismissedEndedRoomIds]);
+  }, [roomHistory, players, currentUser?.id, now, dismissedEndedRoomIds]);
 
   const openScoreEditor = (room: MatchRoom) => {
     setScoreModalRoom(room);
@@ -2545,11 +2544,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     )}
 
                     {(() => {
-                      const canRateHistoryMatch =
-                        !dining && isMemberInRoom(room, currentUser?.id);
-                      const historyRateProgress = canRateHistoryMatch
+                      const historyRateProgress = !dining
                         ? getRoomPostMatchRatingProgress(room, players, currentUser?.id)
                         : { total: 0, rated: 0, completed: false };
+                      const canRateHistoryMatch = !dining && historyRateProgress.total > 0;
                       const hasScore =
                         room.mode === 'full_5v5' &&
                         typeof room.scoreRed === 'number' &&
@@ -3890,6 +3888,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         onSelectPlayer={onSelectPlayer}
         onDataUpdate={onDataUpdate}
         onToast={onToast}
+        onRequireAuth={onRequireAuth}
       />
     </div>
   );

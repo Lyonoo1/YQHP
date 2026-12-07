@@ -433,9 +433,27 @@ test('per-match teammate ratings persist across days, reload, and Monday weekly 
     const storeAfterSetup = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
     storeAfterSetup.ensureDailyFreshness(day1End);
 
-    // Outsider cannot post-match rate in this room
-    const outsiderRes = storeAfterSetup.ratePlayer(outsider, t1.id, 5, undefined, false, day1End, roomId);
-    assert.equal(outsiderRes.ok, false);
+    // Any authenticated user (even non-participant outsider) CAN post-match rate players in this room
+    const outsiderRes = storeAfterSetup.ratePlayer(outsider, t1.id, 4.5, undefined, false, day1End, roomId);
+    assert.equal(outsiderRes.ok, true);
+    const outsiderBoot = storeAfterSetup.getBootstrap(outsider, day1End);
+    assert.deepEqual(outsiderBoot.roomHistory.find((r) => r.id === roomId)?.myMatchRatings, {
+      [t1.id]: 4.5,
+    });
+    // Undo outsider's rating so subsequent assertions on me's single weekly rating stay exact
+    assert.equal(storeAfterSetup.deletePlayerRating(outsider, t1.id, day1End, roomId).ok, true);
+
+    // Rating a player who was NOT in the match room is still rejected
+    const nonParticipantTargetRes = storeAfterSetup.ratePlayer(
+      me,
+      outsider.id,
+      4,
+      undefined,
+      false,
+      day1End,
+      roomId,
+    );
+    assert.equal(nonParticipantTargetRes.ok, false);
 
     // Day 1: me rates both teammates in this match
     assert.equal(

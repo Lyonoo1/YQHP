@@ -49,21 +49,22 @@ const STORE_VERSION = 3;
 
 const PRIVACY_DENY_PATTERN =
   /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者|微信号|手机号|身份证|真实姓名)/;
-const OFF_TOPIC_TAG_PATTERN = /(私生活|网络暴力|黑粉狂欢|喷子聚集|花边新闻|锁喉)/;
+const OFF_TOPIC_TAG_PATTERN =
+  /(私生活|网络暴力|黑粉狂欢|喷子聚集|花边新闻|锁喉|姜伟泽|齐麟|张宁|杜润旺|程帅澎|付豪|范子铭|高诗岩|任骏飞|李晓旭|翟晓川|方硕|韩德君|原帅|阿不都|曾凡博|廖三宁|林葳|刘炜|周鹏|王哲林|周琦|胡明轩|徐杰|张镇麟|吴前|孙铭徽|郭艾伦|赵继伟|胡金秋|赵睿|朱芳雨|孙悦|丁彦雨航|王治郅|巴特尔|杨瀚森|崔永熙|波兰名宿|CBA名宿|CBA外援|范弗里特|库兹马|哈里斯|兰德尔|戈贝尔|普尔|西蒙斯|麦基|贝弗利|卡鲁索|霍勒迪|布伦森|哈利伯顿|福克斯|申京|阿门|文班|亚历山大|狄龙)/;
 
 const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const;
 
 const DAILY_STYLE_THEMES = [
-  '复古NBA名宿与硬核球评',
-  'CBA喜剧名场面与熟人互损',
+  '外线手感与关键三分雨',
+  '熟人局球场互损与欢乐整活',
   '末节大心脏与绝杀硬解',
   '铁血防守大闸与打铁文学',
   '园区野球夜场与赛后宵夜局',
-  '季后赛高强度对抗与体能梗',
-  '三分雨射手与空间魔法',
+  '高强度对抗与体能拉满',
+  '神准射手与空间拉开',
   '团队组织喂饼与球商拉满',
   '养生篮球与场边吃瓜氛围',
-  '五大囧欢乐整活与反转夸奖',
+  '五大囧欢乐瞬间与反转夸奖',
 ] as const;
 
 export const SYSTEM_DAILY_PROMPTS_USER: PublicPlayer = {
@@ -836,9 +837,9 @@ export function buildDailyCommentPromptRequest(params: {
   const theme = pickDailyStyleTheme(params.dateKey);
 
   const systemPrompt = [
-    '你是园区虎扑篮球社区老JR文案官。请先联网检索近期虎扑、NBA、CBA热门球评梗与球星名场面，再结合园区野球熟人局口语氛围，严格只输出1个合法紧凑JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>虎扑口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>虎扑玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"g":[${DAILY_LLM_UNRATED_PROMPT_COUNT}句引导打分/锐评互动语,10-20字],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分封神称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
-    '写作硬要求：p/r/n每条的「短词=>句子」必须像真人在球场边随手敲出的虎扑高赞亮评（口语化、有画面感、带球场细节如手封脸上/底角放一步/物业修篮筐/传球键抠掉），严禁播音腔、官话总结或机械复读短词；严禁私生活八卦、网暴/黑粉/喷子等场外词；所有称号严格2-6字且互不重复；严禁提站内人名、账号或隐私。',
+    '你是园区虎扑篮球社区文案官。紧扣园区熟人打球实战场景，严格只输出1个合法紧凑JSON对象，不要解释或Markdown：',
+    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>球场口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>球场玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"g":[${DAILY_LLM_UNRATED_PROMPT_COUNT}句引导用户打分评论的互动语,10-20字],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分球风称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
+    '硬要求：所有词条、引导语和称号必须贴近普通球友的实战表现（投篮/防守/传球/体能/关键球/熟人互动），目的是引导大家开心评论打分；严禁生僻冷门CBA/NBA球员名字、无关赛事新闻或场外八卦；称号侧重通俗球风角色且2-6字互不重复；口语自然不官话；严禁提站内人名或隐私。',
   ].join('\n');
 
   const userLines = [
@@ -999,6 +1000,8 @@ export class DailyCommentPromptService {
               v.length >= 10 &&
               v.length <= 72 &&
               v !== k &&
+              !PRIVACY_DENY_PATTERN.test(k) &&
+              !OFF_TOPIC_TAG_PATTERN.test(k) &&
               !PRIVACY_DENY_PATTERN.test(v) &&
               !OFF_TOPIC_TAG_PATTERN.test(v)
             ) {
