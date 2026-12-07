@@ -1,7 +1,7 @@
 # online-anti-yqhp 操作指南
 
-本指南用于手机端远程使用 **Antigravity** 开发、验证并部署 **园区虎扑（YQHP）** 项目。
-**每次重新登录或新开对话时，直接发一句：`先看 online-anti-yqhp.md`，即可让 Antigravity 快速恢复项目部署约定与开发规范。**
+本指南用于手机端远程使用 **Antigravity** 开发、验证、上线及应急回滚 **园区虎扑（YQHP）** 项目。
+**每次重新登录或新开对话时，直接发一句：`先看 online-anti-yqhp.md`，即可让 Antigravity 快速恢复项目部署约定、开发规范与回滚方案。**
 
 ---
 
@@ -25,7 +25,7 @@
 
 给 Antigravity 下达需求后，Antigravity 应按以下顺序完成：
 1. 阅读 `PROJECT_GUIDELINES.md`，确保改动符合项目视觉与弹窗规范。
-2. 完成代码修改。
+2. 完成代码修改；如涉及 `data/park-hupu-db.json` 结构变更，必须做好**向后兼容**，并主动提醒上线前备份数据。
 3. 执行构建与类型检查，确保无报错：
    ```bash
    npm run lint && npm run build:yqhp
@@ -39,53 +39,111 @@
    git add -A && git commit -m "简明提交说明" && git push origin main
    ```
 
-### 第二步：在线上服务器拉取并更新部署
+### 第二步：在线上服务器安全拉取并部署
 
 > 说明：云端 Antigravity 无法直接 SSH 登录线上服务器，推送完成后需在腾讯云 **OrcaTerm 终端**执行以下命令。
 
-**标准更新部署命令（一键复制）：**
+**推荐：带备份与版本留底的安全上线命令（一键复制）：**
+```bash
+cd yqhp && git rev-parse HEAD > ~/yqhp_last_good_commit && (cp data/park-hupu-db.json "data/park-hupu-db.json.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true) && git pull origin main && npm install && npm run build:yqhp && pm2 restart yqhp && sleep 2 && pm2 status yqhp
+```
+> 作用：自动把当前稳定版本的 commit 写入 `~/yqhp_last_good_commit`，同时备份 `data/park-hupu-db.json`，再执行拉取、安装、构建、重启。全程使用 `&&` 串联，任何前置步骤失败都会中止，不会误重启线上服务。
+
+**精简更新命令（确认无数据风险、仅小改动时可用）：**
 ```bash
 cd yqhp && git pull origin main && npm install && npm run build:yqhp && pm2 restart yqhp
 ```
 
----
+### 第三步：上线后快速验收
 
-## 3. 常用线上运维命令（OrcaTerm 终端）
-
-- **查看服务运行状态**：
-  ```bash
-  pm2 status yqhp
-  ```
-- **查看最近 100 行日志（排查报错用）**：
-  ```bash
-  pm2 logs yqhp --lines 100
-  ```
-- **首次启动或环境变量变更后重载**：
-  ```bash
-  cd ~/yqhp && pm2 start ecosystem.config.cjs --update-env
-  ```
-- **大改前手动备份本地数据**：
-  ```bash
-  cp ~/yqhp/data/park-hupu-db.json ~/yqhp/data/park-hupu-db.json.bak.$(date +%Y%m%d_%H%M%S)
-  ```
+部署完成后建议确认以下三项：
+```bash
+pm2 status yqhp && curl -I http://127.0.0.1:3108/yqhp/ && pm2 logs yqhp --lines 30 --nostream
+```
+- `pm2 status yqhp` 状态为 `online`，且重启次数 `↺` 没有持续飙升；
+- `curl -I` 返回 `200 OK`（或正常跳转），无 `502`/`500`；
+- 日志无明显异常报错，手机打开线上页面快速点一遍核心功能。
 
 ---
 
-## 4. 手机端高频快捷指令（直接复制发给 Antigravity）
+## 3. 异常上线与回滚方案
+
+### 场景 A：拉取或构建阶段失败（`npm install` / `npm run build:yqhp` 报错）
+- **影响范围**：由于命令使用 `&&` 串联，构建失败时**不会触发 `pm2 restart yqhp`**，线上老版本仍在正常运行。
+- **处理方式**：
+  1. 无需恐慌，直接把终端报错截图或文本发给 Antigravity 修复并重新推送。
+  2. 如果已拉下问题代码想先还原本地代码目录，执行场景 B 的回滚命令即可。
+
+### 场景 B：重启后服务崩溃、接口报错或页面白屏（紧急回滚代码）
+- **方式 1：一键回滚到上线前的稳定版本**（配合上面的「安全上线命令」使用）：
+  ```bash
+  cd yqhp && git reset --hard "$(cat ~/yqhp_last_good_commit)" && npm install && npm run build:yqhp && pm2 restart yqhp && pm2 status yqhp
+  ```
+- **方式 2：手动指定任意历史稳定 commit 回滚**：
+  1. 查看最近 10 条提交记录：
+     ```bash
+     cd yqhp && git log -n 10 --oneline
+     ```
+  2. 回滚到目标 `<commit_hash>`：
+     ```bash
+     cd yqhp && git reset --hard <commit_hash> && npm install && npm run build:yqhp && pm2 restart yqhp
+     ```
+- **回滚后必做（GitHub 层面同步撤销）**：
+  线上紧急恢复服务后，在手机上通知 Antigravity 对 `main` 分支执行 `git revert <问题提交>` 并 `git push origin main`，防止下次 `git pull` 再次把有问题的提交拉回线上。
+
+### 场景 C：新版本导致本地数据异常/损坏（回滚数据文件）
+> 注意：必须**先停 pm2 再覆盖数据文件**，防止运行中的进程把内存脏数据写回磁盘。
+
+1. 查看最近的数据备份：
+   ```bash
+   cd yqhp && ls -lt data/park-hupu-db.json.bak.* | head -n 5
+   ```
+2. 停服、恢复指定备份并重启（替换 `<备份文件名>`）：
+   ```bash
+   cd yqhp && pm2 stop yqhp && cp data/<备份文件名> data/park-hupu-db.json && pm2 start yqhp && pm2 status yqhp
+   ```
+
+### 场景 D：`git pull` 提示本地文件冲突导致无法拉取
+1. 先查看变更状态：`cd yqhp && git status`
+2. 确认线上无需要保留的手工修改后，强制与远程 `origin/main` 对齐并重新部署（不影响 `.gitignore` 中的 `data/` 和 `.env`）：
+   ```bash
+   cd yqhp && git fetch origin && git reset --hard origin/main && npm install && npm run build:yqhp && pm2 restart yqhp
+   ```
+
+### 场景 E：`pm2` 进程丢失或环境变量未生效
+```bash
+cd yqhp && pm2 start ecosystem.config.cjs --update-env && pm2 save
+```
+
+---
+
+## 4. 常用线上运维命令速查（OrcaTerm 终端）
+
+- **查看服务状态**：`pm2 status yqhp`
+- **查看实时日志**：`pm2 logs yqhp --lines 100`
+- **查看当前线上运行版本**：`cd yqhp && git log -n 1 --oneline`
+- **清理过旧的数据备份（只保留最近 10 份）**：
+  ```bash
+  cd yqhp && ls -t data/park-hupu-db.json.bak.* | tail -n +11 | xargs -r rm -f
+  ```
+
+---
+
+## 5. 手机端高频快捷指令（直接复制发给 Antigravity）
 
 - **新对话恢复记忆**：
   > 先看 online-anti-yqhp.md 和 PROJECT_GUIDELINES.md
 - **提需求并自动推送**：
-  > 按 online-anti-yqhp.md 流程，帮我实现「具体需求」，检查构建通过后直接 push 到 main，并给我线上更新命令。
-- **只看线上部署命令**：
-  > 给我 yqhp 的线上拉取部署命令
+  > 按 online-anti-yqhp.md 流程，帮我实现「具体需求」，检查构建通过后直接 push 到 main，并给我线上安全上线命令。
 - **线上报错排查**：
   > 线上部署/运行报这个错，帮我排查并修复 push：【粘贴 pm2 logs 输出】
+- **线上已紧急回滚，让 GitHub 同步撤销**：
+  > 线上刚回滚了，帮我检查最新提交并 revert 掉有问题的 commit，push 到 main。
 
 ---
 
-## 5. 注意事项
+## 6. 注意事项
 
-1. **不要改动或删除线上 `data/park-hupu-db.json` 与 `.env`**，二者已被 `.gitignore` 忽略，拉取代码不会覆盖。
-2. 线上带 `/yqhp/` 子路径，构建**必须**使用 `npm run build:yqhp`；切勿误用 `npm run build` 覆盖线上静态资源，否则静态资源路径会 404。
-3. 若线上 `git pull` 提示本地有未提交冲突（通常不该出现），先用 `git status` 检查，确认无重要改动后再处理。
+1. **不要改动或删除线上 `data/park-hupu-db.json` 与 `.env`**，二者已被 `.gitignore` 忽略，`git pull` / `git reset --hard` 不会覆盖它们。
+2. 线上带 `/yqhp/` 子路径，构建**必须**使用 `npm run build:yqhp`；切勿误用 `npm run build` 覆盖线上静态资源，否则页面资源会 404。
+3. 每次大功能上线或数据结构调整前，务必使用带备份的「安全上线命令」，确保代码与数据都能秒级回滚。
