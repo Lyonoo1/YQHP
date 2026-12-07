@@ -3,6 +3,7 @@ import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
   derivePlayerStyleTitleMap,
+  deriveUnratedCardPromptMap,
   getUnratedCardPrompt,
   type PlayerCardMetaItem,
   type PlayerCardMetaTone,
@@ -195,6 +196,15 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
     [styleTitleByPlayer, rosterPlayers, commentsByPlayer, currentDate, promptPackVersion],
   );
 
+  const unratedPromptByPlayer = useMemo(
+    () =>
+      deriveUnratedCardPromptMap(
+        rosterPlayers.map((p) => p.id),
+        currentDate,
+      ),
+    [rosterPlayers, currentDate],
+  );
+
   const totalRatingsToday = useMemo(
     () => rosterPlayers.reduce((acc, p) => acc + p.ratingCount, 0),
     [rosterPlayers],
@@ -295,7 +305,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             const styleTitle = resolvedStyleTitleByPlayer[player.id] ?? null;
             const hasNoComments = player.commentCount === 0 && !player.topComment;
             const unratedPrompt = hasNoComments
-              ? getUnratedCardPrompt(player.id, currentDate)
+              ? (unratedPromptByPlayer[player.id] ?? getUnratedCardPrompt(player.id, currentDate))
               : null;
             const metaItems = derivePlayerCardMeta(player, roomStatusByPlayer[player.id]);
 

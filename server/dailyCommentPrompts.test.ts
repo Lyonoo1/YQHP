@@ -288,9 +288,9 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
       service.checkAndRefreshIfDue(() => bootstrap),
     ]);
     assert.equal(upstreamCalls, 1);
-    assert.equal(capturedInputs[0].enableSearch, true);
-    assert.equal(capturedInputs[0].forcedSearch, true);
-    assert.equal(capturedInputs[0].searchStrategy, 'turbo');
+    assert.equal(capturedInputs[0].enableSearch, false);
+    assert.equal(capturedInputs[0].forcedSearch, false);
+    assert.equal(capturedInputs[0].searchStrategy, undefined);
 
     const packDay1 = service.getPublicPack();
     assert.equal(packDay1.source, 'ai');
@@ -308,8 +308,8 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
         packDay1.styleTitles.hype.length,
       DAILY_TITLE_TOTAL_TARGET,
     );
-    assert.equal(packDay1.webSearchUsed, true);
-    assert.equal(service.getAdminStatus().webSearchUsed, true);
+    assert.equal(packDay1.webSearchUsed, false);
+    assert.equal(service.getAdminStatus().webSearchUsed, false);
 
     // Simulate server restart at 23:59:50 same day -> reloads from disk, 0 upstream calls
     nowMs = Date.parse('2026-12-04T23:59:50+08:00');
@@ -324,7 +324,7 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
     assert.equal(upstreamCalls, 1);
     assert.equal(restarted.getPublicPack().praise[0], 'D1夸1');
     assert.equal(restarted.getPublicPack().styleTitles.elite[0], 'D1神1');
-    assert.equal(restarted.getPublicPack().webSearchUsed, true);
+    assert.equal(restarted.getPublicPack().webSearchUsed, false);
 
     // Cross Shanghai midnight -> 2026-12-05T00:00:02+08:00 -> triggers exactly 1 new call
     nowMs = Date.parse('2026-12-05T00:00:02+08:00');
@@ -487,11 +487,11 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
     assert.equal(backfill.triggered, true);
     assert.equal(calls, 1);
     assert.equal(service.getPublicPack().styleTitles.elite[0], 'V2神1');
-    assert.equal(service.getPublicPack().webSearchUsed, true);
+    assert.equal(service.getPublicPack().webSearchUsed, false);
 
-    // Persisted file is now version 3
+    // Persisted file is now version 4
     const persisted = JSON.parse(fs.readFileSync(legacyV1File, 'utf8')) as { version: number };
-    assert.equal(persisted.version, 3);
+    assert.equal(persisted.version, 4);
 
     // Subsequent check (even after restart) same day MUST NOT trigger again
     const restarted = new DailyCommentPromptService({
@@ -500,7 +500,7 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
       dataDir: dir,
       executor: async () => {
         calls += 1;
-        return { content: makeValidCompactOutput('BAD'), webSearchUsed: true };
+        return { content: makeValidCompactOutput('BAD'), webSearchUsed: false };
       },
     });
     const second = await restarted.checkAndRefreshIfDue();
@@ -511,7 +511,94 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
   }
 });
 
-test('topUpDailyPackToTargets keeps AI items first and fills shortfall cleanly to 100 praise, 100 roast, and 100 titles (80/12/8)', () => {
+test('DailyCommentPromptService purges legacy web-search dirty prompts on load and refreshes v3 webSearchUsed cache once to v4', async () => {
+  const dir = createTempDir();
+  try {
+    const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
+    aiStore.updateAdminConfig({
+      apiKey: 'sk-test-v3-purge-key-123456',
+      dailyCommentPromptsEnabled: true,
+    });
+
+    const storeFile = path.join(dir, 'ai-comment-prompts.json');
+    fs.writeFileSync(
+      storeFile,
+      JSON.stringify({
+        version: 3,
+        generatedDateKey: '2026-12-07',
+        generatedAt: '2026-12-07T00:00:05+08:00',
+        lastAttemptDateKey: '2026-12-07',
+        lastAttemptAt: '2026-12-07T00:00:01+08:00',
+        lastStatus: 'completed',
+        lastError: null,
+        model: 'qwen3.7-flash',
+        webSearchUsed: true,
+        praise: ['无解干拔', '神准三分', '大心脏', '铁血防守', '郭导战术'],
+        roast: ['打铁匠', '眼神防守', '北控篮板', '艾伦琼斯'],
+        neutral: ['中规中矩', '养生局'],
+        unratedPrompts: [
+          '你觉得郭导该下课吗?',
+          '北控篮板怎么补?',
+          '艾伦琼斯这赛季行不行?',
+        ],
+        styleTitles: {
+          elite: ['园区库里'],
+          roast: ['打铁匠'],
+          hype: ['话题王'],
+        },
+        tagSentences: {},
+      }),
+      'utf8',
+    );
+
+    const nowMs = Date.parse('2026-12-07T10:00:00+08:00');
+    let calls = 0;
+    const service = new DailyCommentPromptService({
+      aiStore,
+      nowFn: () => nowMs,
+      dataDir: dir,
+      executor: async () => {
+        calls += 1;
+        return {
+          content: JSON.stringify({
+            p: ['底角冷箭=>底角一给空位就进，今天篮筐真像大海！', '铁血大锁', '攻防一体', '大心脏'],
+            r: ['投篮包欠费', '礼貌防守', '失误大王'],
+            n: ['养生局', '团队拼图'],
+            te: ['园区战神', '末节死神', '冷血杀手'],
+            tr: ['打铁匠', '喜剧人'],
+            th: ['话题王', '热评焦点'],
+          }),
+          promptTokens: 180,
+          completionTokens: 320,
+          totalTokens: 500,
+          webSearchUsed: false,
+        };
+      },
+    });
+
+    // Even BEFORE refresh runs, disk load already purged dirty prompts & off-topic CBA tags
+    const beforeRefresh = service.getPublicPack();
+    assert.equal(beforeRefresh.praise.includes('郭导战术'), false);
+    assert.equal(beforeRefresh.roast.includes('北控篮板'), false);
+    assert.equal(beforeRefresh.roast.includes('艾伦琼斯'), false);
+    assert.equal(
+      beforeRefresh.unratedPrompts.some((p) => /郭导|北控|艾伦|琼斯/.test(p)),
+      false,
+    );
+    assert.equal(beforeRefresh.unratedPrompts.length, 20);
+
+    // One-time v4 refresh triggers for v3 webSearchUsed cache (succeeds without LLM outputting g)
+    const refresh = await service.checkAndRefreshIfDue();
+    assert.equal(refresh.triggered, true);
+    assert.equal(calls, 1);
+    assert.equal(service.getPublicPack().webSearchUsed, false);
+    assert.equal(service.getPublicPack().unratedPrompts.length, 20);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('topUpDailyPackToTargets keeps AI items first, uses curated local unratedPrompts, and fills shortfall cleanly to 100 praise, 100 roast, and 100 titles (80/12/8)', () => {
   const partialRaw = JSON.stringify({
     p: ['AI专属夸1', 'AI专属夸2', '神准'],
     r: ['AI专属梗1', 'AI专属梗2', '打铁匠'],
@@ -533,6 +620,11 @@ test('topUpDailyPackToTargets keeps AI items first and fills shortfall cleanly t
   assert.equal(completed.roast.length, 100);
   assert.equal(completed.neutral.length, 15);
   assert.equal(completed.unratedPrompts.length, 20);
+  assert.equal(
+    completed.unratedPrompts.some((p) => p.startsWith('AI引导语')),
+    false,
+    'unratedPrompts must come purely from curated local bank, ignoring AI g items',
+  );
   assert.equal(completed.styleTitles.elite.length, 80);
   assert.equal(completed.styleTitles.roast.length, 12);
   assert.equal(completed.styleTitles.hype.length, 8);
@@ -568,9 +660,12 @@ test('parseDailyCommentPackOutput parses paired tag=>sentence entries and filter
       '私生活复杂=>这条场外八卦词应该被直接过滤掉',
       '网络暴力的靶子=>这条网暴词也不该进园区篮球词库',
       '今天致敬杜润旺=>冷门球员吐槽词也应直接过滤掉！',
+      '郭导该下课=>教练新闻词条应被过滤掉！',
+      '北控篮板不行=>CBA球队名新闻词条应被过滤掉！',
+      '艾伦琼斯附体=>CBA外援/球员新闻词条应被过滤掉！',
     ],
     n: ['养生局=>不蛮干不较劲，出透汗正好约夜宵，球品真好！'],
-    g: ['今天手感热不热？点击抢先锐评', '今天打得像姜伟泽吗？点我评价'],
+    g: ['今天手感热不热？点击抢先锐评', '今天打得像姜伟泽吗？点我评价', '你觉得郭导该下课吗?'],
     te: ['园区战神', '园区姜伟泽'],
     tr: ['打铁匠', 'CBA名宿'],
     th: ['话题王'],

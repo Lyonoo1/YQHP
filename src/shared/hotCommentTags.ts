@@ -212,38 +212,40 @@ const RAW_HUPU_MEMES_NEUTRAL =
   '评分给个友情分|熟人局手下留情|给个及格分鼓励下|先给个中等分看下场|潜力股继续加油|' +
   '防守可以进攻再大胆点|空位别犹豫直接拔|篮下强硬一点|多要球别客气|放开抡就完事了';
 
-// 未评/暂无热评卡片底部随机引导语池（聚焦引导球友点评场上真实表现）
+// 未评/暂无热评卡片底部精选引导语池（熟人球场调侃 + 悬念提问，严格零人名/零队名、去官话）
 const RAW_UNRATED_CARD_PROMPTS =
-  '今天这场打得咋样？点击抢占今日首评|还没有人给TA定调，来打第一个分|' +
-  '是园区MVP还是呼吸权警告？点这里开评|手感滚烫还是铁声一片？留句锐评|' +
-  '球评席虚位以待，点击一秒打分评论|别光看数据，来给TA写条虎扑风锐评|' +
-  '刚打完球，点这里写下第一条赛后点评|是神射手还是卧底？你来给个公道分|' +
-  '今天这场高光还是下饭？点击点评一下|熟人局不留情面，点这里送上首条神评|' +
-  '首评位空着呢，来夸一句或者调侃一句|这波表现值几分？点我直接打分写评|' +
-  '今天是全场大腿还是养生局？快来定级|给TA贴个今日球风标签，点击开写|' +
-  '刚打完趁热评！点这里打出你的真实分|今天谁防TA谁头疼？快来留下战报|' +
-  '还没开张呢，来给老熟人送上第一条评论|是真硬解还是真打铁？点这里说句公道话|' +
-  '园区虎扑首评沙发，点击直接评论打分|别藏着了，快来说说TA今天最秀的一球|' +
-  '这周首条热评归你了，点击写下锐评|赛后评分还没动静，你来点燃评论区|' +
-  '今天这状态值不值满分？点这里打个分|是关键先生还是快乐喜剧人？点击评价|' +
-  '来给TA盖个章，点击弹出评分评论框|球风到底有多硬？点这里留下你的评价|' +
-  '刚下场汗还没干，快来给TA锐评两句|熟人互评不客气，点这里抢先开麦|' +
-  '今天是降维打击还是状态迷失？点我评价|给TA写句能让全群笑喷的赛后评语|' +
-  '首评自带流量，点击打分并写下看法|还没人打分呢，你来当今天第一个裁判|' +
-  '到底准不准、粘不粘球？点这里揭秘|用一句话总结TA今天的球场表现|' +
-  '是隐身侠还是大心脏？点这里投出一票|快来聊聊TA今天那记最离谱的球|' +
-  '打完球不点评等于白打，点击抢沙发|来给老铁打个友情分或者真实分|' +
-  '今天该吹爆还是该开会？点这里表态|还没有锐评，点击直接评分并留言|' +
-  '今天攻防在线吗？点击写下你的观察|来给TA送上本周第一条亮回复|' +
-  '场上表现有目共睹，点这里打个公道分|是带飞队友还是反向carry？点击开评|' +
-  '热乎的赛后评分位，点这里一秒上分|说说TA今天最让你印象深刻的一回合|' +
-  '今天表现值几分？点这里留下你的评价|今天适合夸上天还是罚买水？点我评|' +
-  '还没人亮灯呢，来写下第一条金句|点这里直接打星+写评，一步到位|' +
-  '今天投篮包在线吗？点这里评一评|防守大闸还是眼神防守？点击打分|' +
-  '快给TA今天的体能和手感打个分|评论区第一把交椅等你来坐，点击点评|' +
-  'TA今天最秀的是哪一球？点这里说说|今天值不值得吹一波？点我写首评|' +
-  '赛后复盘时间到，点这里给TA打分|来一句精辟短评，抢占热评头把交椅|' +
-  '还没收到评语，快去给老熟人捧个场|点这里开启今日锐评，匿名实名都行';
+  '今天是大腿带飞，还是纯来出汗的？|实话实说，这状态你给打几分？|' +
+  '今天该吹爆还是该开会？先表个态|这波表现值几分？来定个基调|' +
+  '手感滚烫还是铁声一片？留句锐评|刚打完趁热评，别光看着不说话|' +
+  '今天算高光集锦，还是下饭素材？|这哥们今天到底准不准，说句实在话|' +
+  '首评还空着呢，来抢第一个发言权|今晚赛后会议，先听听你的看法|' +
+  '防得住吗？今天谁对位谁头疼？|真硬解还是真打铁，给个公道分|' +
+  '全场最佳还是快乐喜剧人？你来定|刚才那几回合，不留句话说不过去吧|' +
+  '今天适合夸上天，还是罚买矿泉水？|到底粘不粘球？熟人局说句大实话|' +
+  '今天这表现，对得起这身装备吗？|攻防在线还是眼神防守？来评两句|' +
+  '首评自带热度，今天怎么评价TA？|投篮包今天在线吗？留句现场战报|' +
+  '关键球手软没？来给个真实分数|今天是降维打击，还是状态掉线？|' +
+  '带飞队友还是反向输出？你说了算|这状态值不值满分？先来打个分|' +
+  '刚下场汗还没干，快留句赛后锐评|今天最秀的一球，来帮大伙复盘下|' +
+  '今天最离谱的一球，必须记录在案|别藏着了，给这位老熟人定个级|' +
+  '球风硬不硬，今天的表现见分晓|今天体能条扛住了吗？来评一评|' +
+  '是稳健核心，还是神一场鬼一场？|传球视野在线吗，还是眼里只有筐？|' +
+  '今天篮筐像大海，还是加了铁盖？|热身很猛，正赛打得怎么样？|' +
+  '今天在场上存在感拉满了吗？|打完球不点评等于白打，来一句|' +
+  '这局强度这么大，给TA打几分合适？|评个友情分，还是按真实水平打？|' +
+  '今天护框和篮板拼得够凶吗？|快攻反击跑起来没？说句公道话|' +
+  '这手感和球商，今天能排全场第几？|防守端是铁闸，还是礼貌目送？|' +
+  '刚才那波配合，值不值得吹一波？|末节顶住压力没？来写第一条热评|' +
+  '今天打得够不够硬，评论区见真章|一球定胜负的时刻，你敢把球给TA吗？|' +
+  '今天是纯养生局，还是拉满对抗？|这表现放到群里，能收获多少赞？|' +
+  '球品和球技，今天分别给几分？|今天有没有打服对面？来留个言|' +
+  '手感发烫还是冰凉，现场观众点评下|今天是隐身侠，还是关键大心脏？|' +
+  '用一句话总结TA今天的球场发挥|还没人亮分呢，你来当第一位裁判|' +
+  '今天失误多不多？熟人局不客气|下场还想不想跟TA分一队？说说理由|' +
+  '今天这得分效率，够不够上热榜？|全场飞奔的劳模，还是场边气氛组？|' +
+  '别光划走，给这场的发挥留句金句|今天哪一回合最让你拍案叫绝？|' +
+  '是默默干脏活，还是主动接管比赛？|今天打完，该请客喝水还是收膝盖？|' +
+  '这波节奏带得飞起，还是带偏了？|评论区第一把交椅空着，先评为敬';
 
 interface TagBank {
   all: string[];
@@ -593,24 +595,68 @@ function hashSeed(seed: string): number {
   return hash;
 }
 
-/**
- * 为暂无评论/未评分球员卡片生成稳定的随机热词引导语（优先使用当日 AI 引导语，本地库兜底）
- */
-export function getUnratedCardPrompt(playerId: string, seedSalt = ''): string {
-  const aiPrompts = dynamicBank?.unratedPrompts;
-  const pool = aiPrompts && aiPrompts.length > 0 ? aiPrompts : buildTagBank().unratedPrompts;
-  const hash = hashSeed(`${playerId}::${seedSalt}`);
-  return pool[hash % pool.length] ?? '还没有锐评，点击直接评分评论';
+function deterministicShufflePool(items: readonly string[], seed: string): string[] {
+  const copy = [...items];
+  let state = hashSeed(seed);
+  const nextRand = (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
 }
 
 /**
- * 为评论输入框 placeholder 复用当日引导语池（0 额外 Token，优先使用当日 AI 引导语，本地库兜底）
+ * 为暂无评论/未评分球员卡片生成稳定的单卡引导语（纯本地精选词库，零人名/零队名）
+ */
+export function getUnratedCardPrompt(playerId: string, seedSalt = ''): string {
+  const pool = buildTagBank().unratedPrompts;
+  const hash = hashSeed(`${playerId}::${seedSalt}`);
+  return pool[hash % pool.length] ?? '今天是大腿带飞，还是纯来出汗的？';
+}
+
+/**
+ * 为整页球员列表分配互不重复的卡片底部引导语：
+ * - 基于 seedSalt（如当日日期）对本地精选词库做确定性洗牌，每日自然轮换；
+ * - 按规范排序后的 playerId 顺序逐一分配，确保搜索/排序变化时每张卡片文案稳定且同页绝不重复（64 人内 0 重复）。
+ */
+export function deriveUnratedCardPromptMap(
+  playerIds: readonly string[],
+  seedSalt = '',
+): Record<string, string> {
+  const pool = buildTagBank().unratedPrompts;
+  if (pool.length === 0 || playerIds.length === 0) return {};
+
+  const uniqueSortedIds = Array.from(new Set(playerIds)).sort((a, b) => a.localeCompare(b));
+  const shuffled = deterministicShufflePool(pool, `unrated-prompts::${seedSalt}`);
+  const result: Record<string, string> = {};
+
+  for (let i = 0; i < uniqueSortedIds.length; i++) {
+    const id = uniqueSortedIds[i];
+    if (i < shuffled.length) {
+      result[id] = shuffled[i];
+    } else {
+      const round = Math.floor(i / shuffled.length);
+      const roundPool = deterministicShufflePool(pool, `unrated-prompts::${seedSalt}::r${round}`);
+      result[id] = roundPool[i % roundPool.length];
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 为评论输入框 placeholder 复用纯本地精选引导语池（零人名/零队名，按日轮换）
  */
 export function getCommentInputPlaceholder(playerId: string, seedSalt = ''): string {
-  const aiPrompts = dynamicBank?.unratedPrompts;
-  const pool = aiPrompts && aiPrompts.length > 0 ? aiPrompts : buildTagBank().unratedPrompts;
+  const pool = buildTagBank().unratedPrompts;
   const hash = hashSeed(`${playerId}::composer::${seedSalt}`);
-  return pool[hash % pool.length] ?? '写下你的锐评，夸人吐槽都可以...';
+  return pool[hash % pool.length] ?? '实话实说，这状态你给打几分？';
 }
 
 // ============================================================================

@@ -43,14 +43,13 @@ export const DAILY_LLM_TITLE_HYPE_COUNT = 6;
 export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 3200;
 export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 90_000;
 const MIN_TOTAL_VALID_TAGS = 6;
-const MIN_VALID_PROMPTS = 4;
 const MIN_TOTAL_VALID_TITLES = 6;
-const STORE_VERSION = 3;
+const STORE_VERSION = 4;
 
 const PRIVACY_DENY_PATTERN =
   /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者|微信号|手机号|身份证|真实姓名)/;
 const OFF_TOPIC_TAG_PATTERN =
-  /(私生活|网络暴力|黑粉狂欢|喷子聚集|花边新闻|锁喉|姜伟泽|齐麟|张宁|杜润旺|程帅澎|付豪|范子铭|高诗岩|任骏飞|李晓旭|翟晓川|方硕|韩德君|原帅|阿不都|曾凡博|廖三宁|林葳|刘炜|周鹏|王哲林|周琦|胡明轩|徐杰|张镇麟|吴前|孙铭徽|郭艾伦|赵继伟|胡金秋|赵睿|朱芳雨|孙悦|丁彦雨航|王治郅|巴特尔|杨瀚森|崔永熙|波兰名宿|CBA名宿|CBA外援|范弗里特|库兹马|哈里斯|兰德尔|戈贝尔|普尔|西蒙斯|麦基|贝弗利|卡鲁索|霍勒迪|布伦森|哈利伯顿|福克斯|申京|阿门|文班|亚历山大|狄龙)/;
+  /(私生活|网络暴力|黑粉狂欢|喷子聚集|花边新闻|锁喉|下课|郭导|郭士强|杜锋|杨鸣|闵鹿蕾|邱彪|王博|刘维伟|许利民|北控|辽篮|辽宁男篮|广东宏远|新疆男篮|北京首钢|广厦|浙江稠州|山西男篮|吉林男篮|青岛男篮|南京同曦|上海久事|艾伦|琼斯|外援|姜伟泽|齐麟|张宁|杜润旺|程帅澎|付豪|范子铭|高诗岩|任骏飞|李晓旭|翟晓川|方硕|韩德君|原帅|阿不都|曾凡博|廖三宁|林葳|刘炜|周鹏|王哲林|周琦|胡明轩|徐杰|张镇麟|吴前|孙铭徽|郭艾伦|赵继伟|胡金秋|赵睿|朱芳雨|孙悦|丁彦雨航|王治郅|巴特尔|杨瀚森|崔永熙|波兰名宿|CBA名宿|CBA外援|范弗里特|库兹马|哈里斯|兰德尔|戈贝尔|普尔|西蒙斯|麦基|贝弗利|卡鲁索|霍勒迪|布伦森|哈利伯顿|福克斯|申京|阿门|文班|亚历山大|狄龙)/;
 
 const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const;
 
@@ -614,10 +613,24 @@ function padBucket(
   return out;
 }
 
+function getCuratedDailyUnratedPrompts(dateKey: string): string[] {
+  const tagBank = getHotCommentTagBank();
+  const seen = new Set<string>();
+  return padBucket(
+    [],
+    DAILY_UNRATED_PROMPT_TARGET,
+    deterministicShuffleStrings(tagBank.unratedPrompts, `${dateKey}:prompts`),
+    seen,
+    6,
+    28,
+  );
+}
+
 /**
- * Keeps all AI-generated items first, and deterministically tops up any shortfall
+ * Keeps all AI-generated tags & style titles first, and deterministically tops up any shortfall
  * from the curated local basketball buzzword & title banks (rotated by dateKey)
  * so daily packs reliably reach 100 praise tags, 100 roast tags, and 100 titles (80/12/8).
+ * Unrated card prompts always come purely from the curated local bank (zero AI hallucinated names/teams).
  */
 export function topUpDailyPackToTargets(
   parsed: ParsedDailyCommentPack,
@@ -670,16 +683,7 @@ export function topUpDailyPackToTargets(
     18,
   );
 
-  const seenPrompts = new Set<string>();
-  registerSeen(parsed.unratedPrompts, seenPrompts);
-  const unratedPrompts = padBucket(
-    parsed.unratedPrompts,
-    DAILY_UNRATED_PROMPT_TARGET,
-    deterministicShuffleStrings(tagBank.unratedPrompts, `${dateKey}:prompts`),
-    seenPrompts,
-    6,
-    28,
-  );
+  const unratedPrompts = getCuratedDailyUnratedPrompts(dateKey);
 
   const seenTitles = new Set<string>();
   registerSeen(parsed.styleTitles.elite, seenTitles);
@@ -838,14 +842,14 @@ export function buildDailyCommentPromptRequest(params: {
 
   const systemPrompt = [
     '你是园区虎扑篮球社区文案官。紧扣园区熟人打球实战场景，严格只输出1个合法紧凑JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>球场口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>球场玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"g":[${DAILY_LLM_UNRATED_PROMPT_COUNT}句引导用户打分评论的互动语,10-20字],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分球风称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
-    '硬要求：所有词条、引导语和称号必须贴近普通球友的实战表现（投篮/防守/传球/体能/关键球/熟人互动），目的是引导大家开心评论打分；严禁生僻冷门CBA/NBA球员名字、无关赛事新闻或场外八卦；称号侧重通俗球风角色且2-6字互不重复；口语自然不官话；严禁提站内人名或隐私。',
+    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>球场口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>球场玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分球风称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
+    '硬要求：所有词条和称号必须贴近园区普通球友实战表现（投篮/防守/传球/体能/关键球/熟人互动）；严禁出现现实球队名、教练名、外援名、生僻冷门CBA/NBA球员名或现实赛事新闻八卦；称号侧重通俗球风角色且2-6字互不重复；口语自然不官话；严禁提站内人名或隐私。',
   ].join('\n');
 
   const userLines = [
     `日期:${params.dateKey}(${weekday}·${season}) 风格:${theme}`,
     params.vibeSnippets ? `近期球场氛围灵感:${params.vibeSnippets}` : '',
-    `请直接输出包含 p(${DAILY_LLM_PRAISE_COUNT})、r(${DAILY_LLM_ROAST_COUNT})、n(${DAILY_LLM_NEUTRAL_COUNT})、g(${DAILY_LLM_UNRATED_PROMPT_COUNT})、te(${DAILY_LLM_TITLE_ELITE_COUNT})、tr(${DAILY_LLM_TITLE_ROAST_COUNT})、th(${DAILY_LLM_TITLE_HYPE_COUNT}) 的紧凑JSON：`,
+    `请直接输出包含 p(${DAILY_LLM_PRAISE_COUNT})、r(${DAILY_LLM_ROAST_COUNT})、n(${DAILY_LLM_NEUTRAL_COUNT})、te(${DAILY_LLM_TITLE_ELITE_COUNT})、tr(${DAILY_LLM_TITLE_ROAST_COUNT})、th(${DAILY_LLM_TITLE_HYPE_COUNT}) 的紧凑JSON：`,
   ].filter(Boolean);
 
   return {
@@ -905,16 +909,6 @@ export class DailyCommentPromptService {
       if (fs.existsSync(this.storeFile)) {
         const raw = fs.readFileSync(this.storeFile, 'utf8');
         const parsed = JSON.parse(raw) as Partial<DailyCommentPromptsDiskState>;
-        const cleanArr = (arr: unknown, minLen: number, maxLen: number, cap: number): string[] =>
-          Array.isArray(arr)
-            ? sanitizeList(
-                arr.filter((x): x is string => typeof x === 'string'),
-                minLen,
-                maxLen,
-                cap,
-              )
-            : [];
-
         const seen = new Set<string>();
         const praise = Array.isArray(parsed.praise)
           ? sanitizeList(
@@ -943,7 +937,11 @@ export class DailyCommentPromptService {
               seen,
             )
           : [];
-        const unratedPrompts = cleanArr(parsed.unratedPrompts, 6, 28, DAILY_UNRATED_PROMPT_TARGET);
+        const persistedDateKey =
+          typeof parsed.generatedDateKey === 'string'
+            ? parsed.generatedDateKey
+            : getShanghaiDateParts(this.nowFn()).dateKey;
+        const unratedPrompts = getCuratedDailyUnratedPrompts(persistedDateKey);
 
         const seenTitles = new Set<string>();
         const rawStyleTitles =
@@ -1066,7 +1064,7 @@ export class DailyCommentPromptService {
   private hasValidPersistedPack(): boolean {
     const tagCount =
       this.state.praise.length + this.state.roast.length + this.state.neutral.length;
-    return tagCount >= MIN_TOTAL_VALID_TAGS && this.state.unratedPrompts.length >= MIN_VALID_PROMPTS;
+    return tagCount >= MIN_TOTAL_VALID_TAGS;
   }
 
   private hasFullTargetPack(): boolean {
@@ -1095,12 +1093,13 @@ export class DailyCommentPromptService {
       };
     }
 
+    const packDateKey = this.state.generatedDateKey ?? todayDateKey;
     return {
-      dateKey: this.state.generatedDateKey ?? todayDateKey,
+      dateKey: packDateKey,
       praise: [...this.state.praise],
       roast: [...this.state.roast],
       neutral: [...this.state.neutral],
-      unratedPrompts: [...this.state.unratedPrompts],
+      unratedPrompts: getCuratedDailyUnratedPrompts(packDateKey),
       styleTitles: {
         elite: [...this.state.styleTitles.elite],
         roast: [...this.state.styleTitles.roast],
@@ -1136,8 +1135,8 @@ export class DailyCommentPromptService {
 
   /**
    * Automatic daily 00:00 (Asia/Shanghai) check + missed-window catch-up.
-   * Hard guarantee: at most 1 automatic upstream v2 call per Shanghai calendar day
-   * (with a single one-time backfill if today's persisted cache is legacy v1 without styleTitles).
+   * Hard guarantee: at most 1 automatic upstream call per Shanghai calendar day
+   * (with a single one-time backfill if today's persisted cache is from an older store version).
    * Never retries automatically on upstream error or parse failure.
    */
   public async checkAndRefreshIfDue(
@@ -1158,7 +1157,7 @@ export class DailyCommentPromptService {
     }
     if (this.state.lastAttemptDateKey === todayDateKey) {
       const needsVersionBackfill =
-        this.state.version < STORE_VERSION && !this.hasFullTargetPack();
+        this.state.version < STORE_VERSION && (!this.hasFullTargetPack() || this.state.webSearchUsed);
       if (!needsVersionBackfill) {
         return { triggered: false, status: this.getAdminStatus(nowMs) };
       }
@@ -1273,9 +1272,8 @@ export class DailyCommentPromptService {
           maxTokens: DAILY_COMMENT_PROMPTS_MAX_TOKENS,
           timeoutMs: DAILY_COMMENT_PROMPTS_TIMEOUT_MS,
           jsonMode: true,
-          enableSearch: true,
-          forcedSearch: true,
-          searchStrategy: 'turbo',
+          enableSearch: false,
+          forcedSearch: false,
           stream: true,
         });
         rawContent = res.content ?? '';
@@ -1291,13 +1289,9 @@ export class DailyCommentPromptService {
           parsed.styleTitles.roast.length +
           parsed.styleTitles.hype.length;
 
-        if (
-          totalTags < MIN_TOTAL_VALID_TAGS ||
-          parsed.unratedPrompts.length < MIN_VALID_PROMPTS ||
-          totalTitles < MIN_TOTAL_VALID_TITLES
-        ) {
+        if (totalTags < MIN_TOTAL_VALID_TAGS || totalTitles < MIN_TOTAL_VALID_TITLES) {
           callStatus = 'error';
-          callError = `模型返回词条不足（热词 ${totalTags} 条，引导语 ${parsed.unratedPrompts.length} 条，称号 ${totalTitles} 条），已保留原词库兜底`;
+          callError = `模型返回词条不足（热词 ${totalTags} 条，称号 ${totalTitles} 条），已保留原词库兜底`;
         } else {
           const completedPack = topUpDailyPackToTargets(parsed, todayDateKey);
           this.state.praise = completedPack.praise;
@@ -1308,7 +1302,7 @@ export class DailyCommentPromptService {
           this.state.tagSentences = completedPack.tagSentences
             ? { ...completedPack.tagSentences }
             : {};
-          this.state.webSearchUsed = Boolean(res.webSearchUsed);
+          this.state.webSearchUsed = false;
           this.state.generatedDateKey = todayDateKey;
           this.state.generatedAt = new Date(this.nowFn()).toISOString();
         }

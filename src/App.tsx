@@ -66,7 +66,7 @@ const DEFAULT_AI_STATUS: AiPublicStatus = {
 
 const EMBLEM_URL = ybaLeagueEmblem;
 
-const COMMENT_PROMPT_PACK_STORAGE_KEY = 'yqhp_daily_comment_pack_v1';
+const COMMENT_PROMPT_PACK_STORAGE_KEY = 'yqhp_daily_comment_pack_v2';
 
 function loadCachedCommentPromptPack(): DailyCommentPromptPack | null {
   if (typeof window === 'undefined') return null;

@@ -1053,23 +1053,23 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
         )}
       </section>
 
-      {/* 1.5 Daily 00:00 AI Web-Search Hot Tags, Guidance Prompts & Style Titles Card */}
+      {/* 1.5 Daily 00:00 AI Hot Tags & Style Titles Card */}
       <section className="bg-white rounded-2xl border border-[#E6E8EC] p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-[#141518]">每日 0 点联网热词与热门称号</h2>
+              <h2 className="text-sm font-bold text-[#141518]">每日 0 点球场热词与热门称号</h2>
             </div>
             <p className="text-xs text-[#6B7280] mt-1 leading-relaxed">
-              北京时间每日 00:00 仅调用 1 次轻量联网 AI（关闭思考，极省 Token），同步刷新评论热词、无评引导语与虎扑/NBA/CBA 热门称号。
+              北京时间每日 00:00 仅调用 1 次轻量 AI（关闭联网与思考，极省 Token），专注刷新园区实战热词与球风称号；卡片引导语使用本地精选无名词库按日轮换。
             </p>
           </div>
 
           <button
             type="button"
             role="switch"
-            aria-label="开启或关闭每日 0 点联网热词与热门称号更新"
+            aria-label="开启或关闭每日 0 点球场热词与热门称号更新"
             aria-checked={Boolean(config?.dailyCommentPromptsEnabled)}
             disabled={configLoading || togglingDailyPrompts || !config}
             onClick={() => void handleToggleDailyPrompts()}
@@ -1106,13 +1106,13 @@ export const AdminAiDashboard: React.FC<AdminAiDashboardProps> = ({
                         className={`inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded text-[10.5px] font-medium ${
                           dailyPromptsStatus.webSearchUsed
                             ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#DBEAFE]'
-                            : 'bg-[#F3F4F6] text-[#6B7280] border border-[#E5E7EB]'
+                            : 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
                         }`}
                       >
                         {dailyPromptsStatus.webSearchUsed && (
                           <Globe className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                         )}
-                        <span>{dailyPromptsStatus.webSearchUsed ? '联网实时' : '纯模型降级'}</span>
+                        <span>{dailyPromptsStatus.webSearchUsed ? '联网实时' : '园区实战词库'}</span>
                       </span>
                       <span className="text-[#374151] tabular-nums">
                         热词{' '}

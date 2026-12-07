@@ -6,6 +6,7 @@ import {
   derivePlayerRoomStatusMap,
   derivePlayerStyleTitle,
   derivePlayerStyleTitleMap,
+  deriveUnratedCardPromptMap,
   expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   getHotCommentTagBank,
@@ -73,6 +74,39 @@ test('getUnratedCardPrompt returns varied deterministic prompts per player and s
     prompts.add(getUnratedCardPrompt(`player_${i}`, '2026-12-03'));
   }
   assert.ok(prompts.size >= 8, 'Expected diverse unrated prompts across players');
+});
+
+test('deriveUnratedCardPromptMap assigns strictly unique, order-invariant, name-free prompts across the roster', () => {
+  const bank = getHotCommentTagBank();
+  assert.ok(bank.unratedPrompts.length >= 60);
+
+  // Strict zero real player/coach/team names and zero robotic "点这里/点击弹出" boilerplate in curated prompts
+  const forbiddenPattern =
+    /(郭导|艾伦|琼斯|北控|辽篮|广厦|库里|科比|詹姆斯|乔丹|杜兰特|欧文|姚明|奥尼尔|名宿|点这里|点击弹出|点击直接|点我)/;
+  for (const prompt of bank.unratedPrompts) {
+    assert.equal(
+      forbiddenPattern.test(prompt),
+      false,
+      `Curated unrated prompt should not contain names or robotic click copy: "${prompt}"`,
+    );
+  }
+
+  const playerIds = Array.from({ length: 32 }, (_, i) => `player_${String(i + 1).padStart(2, '0')}`);
+  const mapA = deriveUnratedCardPromptMap(playerIds, '2026-12-07');
+  const mapB = deriveUnratedCardPromptMap([...playerIds].reverse(), '2026-12-07');
+
+  // Order-invariant assignment
+  assert.deepEqual(mapA, mapB);
+
+  // Zero duplicates across all 32 players
+  const assignedValues = Object.values(mapA);
+  assert.equal(assignedValues.length, 32);
+  assert.equal(new Set(assignedValues).size, 32, 'Expected zero duplicate card prompts across roster');
+
+  // Rotates cleanly across different days
+  const mapNextDay = deriveUnratedCardPromptMap(playerIds, '2026-12-08');
+  const changedCount = playerIds.filter((id) => mapA[id] !== mapNextDay[id]).length;
+  assert.ok(changedCount >= 20, `Expected daily rotation across roster, only ${changedCount} changed`);
 });
 
 test('derivePlayerStyleTitle mirrors Hupu selective badge logic (not every player gets one)', () => {
@@ -386,16 +420,22 @@ test('dynamic daily AI comment prompt pack is prioritized first and seamlessly f
     assert.equal(afterExhausted.length, 8);
     assert.ok(afterExhausted.every((t) => !aiTagSet.has(t)));
 
-    // Card unrated prompt & composer placeholder both use AI guidance pool
+    // Card unrated prompt & composer placeholder ALWAYS use curated local bank (never AI-supplied unratedPrompts)
+    const curatedSet = new Set(getHotCommentTagBank().unratedPrompts);
     const cardPrompt = getUnratedCardPrompt('player_1', '2026-12-04');
+    const mappedPrompt = deriveUnratedCardPromptMap(['player_1'], '2026-12-04').player_1;
     const inputPlaceholder = getCommentInputPlaceholder('player_1', '2026-12-04');
-    assert.ok(aiPrompts.includes(cardPrompt));
-    assert.ok(aiPrompts.includes(inputPlaceholder));
+    assert.ok(curatedSet.has(cardPrompt));
+    assert.ok(curatedSet.has(mappedPrompt));
+    assert.ok(curatedSet.has(inputPlaceholder));
+    assert.equal(aiPrompts.includes(cardPrompt), false);
+    assert.equal(aiPrompts.includes(mappedPrompt), false);
+    assert.equal(aiPrompts.includes(inputPlaceholder), false);
   } finally {
     setDynamicCommentPromptPack(null);
   }
 
-  // After clearing dynamic pack, falls back cleanly to static bank
+  // After clearing dynamic pack, static bank behavior remains identical
   const fallbackPrompt = getUnratedCardPrompt('player_1', '2026-12-04');
   assert.equal(fallbackPrompt.startsWith('AI引导语：'), false);
 });
