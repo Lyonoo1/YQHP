@@ -611,8 +611,6 @@ cmd_deploy() {
     echo "📦 已归档旧版 dist 快照（用于零 404 回滚）：$prev_dist_real"
   fi
 
-  backup_runtime_data
-
   local deps_touched=0
   local dist_switched=0
   local pm2_restarted=0
@@ -668,6 +666,13 @@ cmd_deploy() {
   local new_commit new_short
   new_commit="$(git -C "$APP_DIR" rev-parse "${target_ref}^{commit}")"
   new_short="$(git -C "$APP_DIR" rev-parse --short "$new_commit")"
+
+  if [ "${SKIP_IF_SAME_HEAD:-0}" = "1" ] && [ "$prev_commit" = "$new_commit" ]; then
+    echo "ℹ️ 线上已是目标版本 $new_short，跳过重复自动部署（避免与电脑端直推重复重启）"
+    exit 0
+  fi
+
+  backup_runtime_data
 
   git -C "$APP_DIR" reset --hard "$new_commit"
   echo "📦 准备部署版本: $(git -C "$APP_DIR" log -n 1 --oneline)"

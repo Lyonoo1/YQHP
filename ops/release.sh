@@ -68,12 +68,15 @@ case "$ACTION" in
 esac
 
 case "$MODE" in
-  auto|ssh|actions|standalone) ;;
+  auto|ssh|webhook|webhook-push|actions|standalone) ;;
   *)
-    echo "❌ 不支持的 --mode: $MODE（支持：auto | ssh | actions | standalone）"
+    echo "❌ 不支持的 --mode: $MODE（支持：auto | ssh | webhook | webhook-push | actions | standalone）"
     exit 1
     ;;
 esac
+
+WEBHOOK_BASE_URL="${YQHP_WEBHOOK_URL:-http://${SERVER_HOST}/yqhp-deploy-hook}"
+WEBHOOK_SECRET="${YQHP_WEBHOOK_SECRET:-}"
 
 if [ -n "$TARGET_COMMIT" ] && ! [[ "$TARGET_COMMIT" =~ ^[a-fA-F0-9]{4,40}$ ]]; then
   echo "❌ 非法的 commit SHA 格式: $TARGET_COMMIT"
@@ -92,6 +95,10 @@ can_ssh() {
   ssh "${SSH_OPTS[@]}" "${SERVER_USER}@${SERVER_HOST}" "true" >/dev/null 2>&1
 }
 
+can_webhook_health() {
+  curl -fsS --max-time 4 "${WEBHOOK_BASE_URL}/health" 2>/dev/null | grep -q '"ok":true'
+}
+
 resolve_channel() {
   if [ "$MODE" != "auto" ]; then
     echo "$MODE"
@@ -99,6 +106,10 @@ resolve_channel() {
   fi
   if can_ssh; then
     echo "ssh"
+  elif [ -n "$WEBHOOK_SECRET" ]; then
+    echo "webhook"
+  elif [ "$ACTION" = "deploy" ] && can_webhook_health; then
+    echo "webhook-push"
   else
     echo "actions"
   fi
@@ -303,6 +314,133 @@ trigger_via_actions() {
   esac
 }
 
+webhook_signed_post() {
+  local endpoint="$1"
+  local body_json="$2"
+  local ts sig
+  ts="$(date +%s)"
+  sig="$(WEBHOOK_SECRET="$WEBHOOK_SECRET" node -e '
+    const crypto = require("node:crypto");
+    const ts = process.argv[1];
+    const body = process.argv[2];
+    const secret = process.env.WEBHOOK_SECRET || "";
+    const hex = crypto.createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
+    process.stdout.write(`sha256=${hex}`);
+  ' "$ts" "$body_json")"
+
+  curl -sS --max-time 15 -X POST \
+    -H "Content-Type: application/json" \
+    -H "X-Yqhp-Timestamp: ${ts}" \
+    -H "X-Yqhp-Signature-256: ${sig}" \
+    -d "$body_json" \
+    "${WEBHOOK_BASE_URL}${endpoint}"
+}
+
+poll_webhook_job() {
+  local target_job_id="$1"
+  local i resp parsed status head_after exit_code
+  echo "👀 等待腾讯云 Webhook 任务 #${target_job_id} 完成..."
+  for i in $(seq 1 90); do
+    sleep 3
+    resp="$(webhook_signed_post "/status" "{}" 2>/dev/null || true)"
+    parsed="$(node -e '
+      try {
+        const d = JSON.parse(process.argv[1]);
+        const target = process.argv[2];
+        if (d.running && d.currentJob && d.currentJob.id === target) {
+          console.log("RUNNING");
+          process.exit(0);
+        }
+        if (d.lastJob && d.lastJob.id === target) {
+          console.log(`DONE ${d.lastJob.status} ${d.lastJob.exitCode ?? -1} ${d.lastJob.headAfter || d.serverHead || ""}`);
+          process.exit(0);
+        }
+        console.log(d.running ? "RUNNING" : "WAIT");
+      } catch {
+        console.log("RETRY");
+      }
+    ' "$resp" "$target_job_id")"
+    case "$parsed" in
+      DONE*)
+        read -r _ status exit_code head_after <<< "$parsed"
+        echo "📋 服务器执行日志（尾部）："
+        node -e 'const d=JSON.parse(process.argv[1]); console.log(d.logTail || "(empty)");' "$resp"
+        if [ "$status" = "success" ]; then
+          echo "✅ Webhook 任务 #${target_job_id} 成功 (HEAD=${head_after})"
+          return 0
+        else
+          echo "❌ Webhook 任务 #${target_job_id} 失败 (exitCode=${exit_code})"
+          return 1
+        fi
+        ;;
+      *)
+        echo "  ⏳ 执行中... (${i}/90)"
+        ;;
+    esac
+  done
+  echo "❌ 等待 Webhook 任务超时！"
+  return 1
+}
+
+trigger_via_webhook() {
+  if [ -z "$WEBHOOK_SECRET" ]; then
+    echo "❌ 使用 --mode webhook 需要设置环境变量 YQHP_WEBHOOK_SECRET。"
+    exit 1
+  fi
+
+  case "$ACTION" in
+    deploy)
+      check_git_clean_and_synced
+      run_local_build_checks
+      local resp job_id
+      resp="$(webhook_signed_post "/action" '{"action":"deploy"}')"
+      job_id="$(node -e 'const d=JSON.parse(process.argv[1]); if(!d.ok){console.error(d.error||"failed"); process.exit(1);} console.log(d.jobId||"");' "$resp")"
+      poll_webhook_job "$job_id"
+      check_public_health
+      ;;
+    rollback)
+      local payload resp job_id
+      payload="$(node -e 'console.log(JSON.stringify({action:"rollback", commit: process.argv[1] || ""}))' "$TARGET_COMMIT")"
+      resp="$(webhook_signed_post "/action" "$payload")"
+      job_id="$(node -e 'const d=JSON.parse(process.argv[1]); if(!d.ok){console.error(d.error||"failed"); process.exit(1);} console.log(d.jobId||"");' "$resp")"
+      poll_webhook_job "$job_id"
+      check_public_health
+      ;;
+    status)
+      local resp
+      resp="$(webhook_signed_post "/status" '{}')"
+      node -e '
+        const d = JSON.parse(process.argv[1]);
+        if (!d.ok) { console.error(d.error || "failed"); process.exit(1); }
+        console.log(JSON.stringify({
+          running: d.running,
+          serverHead: d.serverHead,
+          prevReleaseCommit: d.prevReleaseCommit,
+          currentJob: d.currentJob,
+          lastJob: d.lastJob
+        }, null, 2));
+        if (d.logTail) {
+          console.log("=== LAST LOG TAIL ===");
+          console.log(d.logTail);
+        }
+      ' "$resp"
+      check_public_health
+      ;;
+    health)
+      check_public_health
+      ;;
+  esac
+}
+
+trigger_via_webhook_push() {
+  check_git_clean_and_synced
+  run_local_build_checks
+  echo "🪝 已推送至 origin/main，GitHub Webhook 已自动通知腾讯云开始零 404 构建部署（通常 15~25 秒完成）..."
+  echo "⏳ 等待 18 秒后执行公网验收（如未配 YQHP_WEBHOOK_SECRET，也可在 GitHub Settings → Webhooks 查看 202 投递记录）..."
+  sleep 18
+  check_public_health
+}
+
 CHANNEL="$(resolve_channel)"
 echo "🧭 统一发版入口：action=${ACTION} | channel=${CHANNEL}"
 
@@ -327,6 +465,12 @@ case "$CHANNEL" in
         check_public_health
         ;;
     esac
+    ;;
+  webhook)
+    trigger_via_webhook
+    ;;
+  webhook-push)
+    trigger_via_webhook_push
     ;;
   standalone)
     if [ "$ACTION" = "deploy" ]; then
