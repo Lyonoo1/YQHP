@@ -858,7 +858,7 @@ test('updateRoomModeAndBench supports expanding, sparse-slot shrinking, capacity
     joinedAt: '2026-11-30T13:00:00+08:00',
   });
 
-  // 1. Expand half_3v3 -> full_5v5 preserves positions and defaults benchLimit to 4
+  // 1. Expand half_3v3 -> full_5v5 preserves positions and defaults benchLimit to 10 (5 per team)
   const base3v3Slots = createEmptyRoomSlots('half_3v3');
   base3v3Slots.redTeam[0] = makeMember('u1', '科比');
   base3v3Slots.blueTeam[2] = makeMember('u2', '老詹');
@@ -887,7 +887,7 @@ test('updateRoomModeAndBench supports expanding, sparse-slot shrinking, capacity
   assert.equal(expanded.room.mode, 'full_5v5');
   assert.equal(expanded.room.courtType, 'full');
   assert.equal(expanded.room.teamSize, 5);
-  assert.equal(expanded.room.benchLimit, 4);
+  assert.equal(expanded.room.benchLimit, 10);
   assert.equal(expanded.room.redTeam.length, 5);
   assert.equal(expanded.room.redTeam[0]?.userId, 'u1');
   assert.equal(expanded.room.blueTeam[2]?.userId, 'u2');
@@ -1442,6 +1442,8 @@ test('5v5 bench supports custom per-team limit (0-10), red/blue bench selection,
   const {
     addRoomInvite,
     buildRoomInviteLink,
+    BENCH_DEFAULT_PER_TEAM,
+    BENCH_PER_TEAM_PRESETS,
     createEmptyRoomSlots,
     getAvailableSlotsForTeam,
     getBenchMembersBySide,
@@ -1451,6 +1453,9 @@ test('5v5 bench supports custom per-team limit (0-10), red/blue bench selection,
     parseRoomInviteSearch,
     updateRoomModeAndBench,
   } = await import('./scoring');
+
+  assert.equal(BENCH_DEFAULT_PER_TEAM, 5);
+  assert.deepEqual([...BENCH_PER_TEAM_PRESETS], [0, 3, 5, 7]);
 
   // Validation: 0..20 even numbers are valid; odd or out-of-range invalid
   assert.equal(isValidBenchLimit(0), true);

@@ -553,8 +553,8 @@ export function getRoomTotalStarterSlots(
 
 export const BENCH_MIN_PER_TEAM = 0;
 export const BENCH_MAX_PER_TEAM = 10;
-export const BENCH_DEFAULT_PER_TEAM = 2;
-export const BENCH_PER_TEAM_PRESETS = [0, 1, 2, 3] as const;
+export const BENCH_DEFAULT_PER_TEAM = 5;
+export const BENCH_PER_TEAM_PRESETS = [0, 3, 5, 7] as const;
 export const ALLOWED_BENCH_LIMITS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20] as const;
 
 export function isValidBenchLimit(value: number): boolean {

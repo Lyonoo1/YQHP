@@ -160,9 +160,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
   const [createOpen, setCreateOpen] = useState(false);
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
-  const [mode, setMode] = useState<RoomMode>('half_3v3');
+  const [mode, setMode] = useState<RoomMode>('half_4v4');
   const [teamCount, setTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
-  const [benchLimit, setBenchLimit] = useState<number>(4);
+  const [benchLimit, setBenchLimit] = useState<number>(BENCH_DEFAULT_PER_TEAM * 2);
   const [diningCapacity, setDiningCapacity] = useState<number>(DINING_DEFAULT_CAPACITY);
   const [diningCostMode, setDiningCostMode] = useState<DiningCostMode>('aa');
   const [title, setTitle] = useState('');
@@ -171,7 +171,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     getDefaultScheduleInput(),
   );
   const [editingRoom, setEditingRoom] = useState<MatchRoom | null>(null);
-  const [editMode, setEditMode] = useState<RoomMode>('half_3v3');
+  const [editMode, setEditMode] = useState<RoomMode>('half_4v4');
   const [editTeamCount, setEditTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
   const [editTitle, setEditTitle] = useState('');
   const [editCourtNote, setEditCourtNote] = useState('');
@@ -411,7 +411,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setEditTeamCount(ROOM_TEAM_COUNT_DEFAULT);
     }
     if (nextAllowBench && !wasAllowBench) {
-      setEditBenchLimit(liveEditingRoom.mode === 'full_5v5' ? liveEditingRoom.benchLimit : 4);
+      setEditBenchLimit(
+        liveEditingRoom.mode === 'full_5v5'
+          ? liveEditingRoom.benchLimit
+          : BENCH_DEFAULT_PER_TEAM * 2,
+      );
     }
   };
 
@@ -555,7 +559,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     }
     if (!canCreateDiningRoom(currentUser) && courtType === 'dining') {
       setCourtType('half');
-      setMode('half_3v3');
+      setMode('half_4v4');
     }
     setScheduledAtInput(getDefaultScheduleInput());
     setCreateOpen(true);
@@ -580,7 +584,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const handleCourtTypeSwitch = (nextType: RoomCourtType) => {
     setCourtType(nextType);
     if (nextType === 'half') {
-      setMode('half_3v3');
+      setMode('half_4v4');
     } else if (nextType === 'full') {
       setMode('full_5v5');
       setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
