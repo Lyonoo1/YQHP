@@ -1,0 +1,212 @@
+name: Deploy YQHP to Tencent Cloud
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: '执行动作：deploy（正常部署）或 rollback（手动回滚）'
+        required: true
+        default: 'deploy'
+        type: choice
+        options:
+          - deploy
+          - rollback
+      rollback_commit:
+        description: '仅 rollback 时生效：目标 commit hash（留空则回滚到 ~/yqhp_last_good_commit）'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: deploy-yqhp-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required secrets
+        id: check_secrets
+        env:
+          HAS_HOST: ${{ secrets.SERVER_HOST != '' }}
+          HAS_USER: ${{ secrets.SERVER_USER != '' }}
+          HAS_KEY: ${{ secrets.SERVER_SSH_KEY != '' }}
+        run: |
+          if [ "$HAS_HOST" = "true" ] && [ "$HAS_USER" = "true" ] && [ "$HAS_KEY" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ 尚未在 GitHub Secrets 中配置 SERVER_HOST / SERVER_USER / SERVER_SSH_KEY，跳过自动部署。"
+            echo "请参考仓库根目录的 online-anti-yqhp.md 完成一次性配置。"
+          fi
+
+      - name: Validate inputs
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          DEPLOY_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'deploy' }}
+          ROLLBACK_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_commit || '' }}
+        run: |
+          if [ "$DEPLOY_ACTION" != "deploy" ] && [ "$DEPLOY_ACTION" != "rollback" ]; then
+            echo "Invalid action: $DEPLOY_ACTION"
+            exit 1
+          fi
+          if [ -n "$ROLLBACK_COMMIT" ] && ! [[ "$ROLLBACK_COMMIT" =~ ^[a-fA-F0-9]{4,40}$ ]]; then
+            echo "Invalid rollback_commit format: $ROLLBACK_COMMIT"
+            exit 1
+          fi
+
+      - name: Setup SSH key
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+      - name: Deploy or Rollback on Tencent Cloud
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          DEPLOY_ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'deploy' }}
+          ROLLBACK_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_commit || '' }}
+        run: |
+          PORT="${SERVER_PORT:-22}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 \
+            "${SERVER_USER}@${SERVER_HOST}" \
+            "DEPLOY_ACTION='${DEPLOY_ACTION}' ROLLBACK_COMMIT='${ROLLBACK_COMMIT}' bash -s" << 'ENDSSH'
+          set -euo pipefail
+
+          # 加载常见 Node / nvm / pm2 路径（非交互式 SSH 默认不读取 ~/.bashrc）
+          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+          if [ -s "$HOME/.nvm/nvm.sh" ]; then
+            # shellcheck disable=SC1091
+            source "$HOME/.nvm/nvm.sh"
+          fi
+
+          APP_DIR="$HOME/yqhp"
+          LAST_GOOD_FILE="$HOME/yqhp_last_good_commit"
+          DIST_BAK="/tmp/yqhp_dist_bak"
+          HEALTH_URL="http://127.0.0.1:3108/yqhp/"
+
+          cd "$APP_DIR"
+
+          health_check() {
+            for i in $(seq 1 10); do
+              HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "$HEALTH_URL" || true)"
+              if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "301" ] || [ "$HTTP_CODE" = "302" ]; then
+                echo "✅ 健康检查通过 (HTTP $HTTP_CODE, 第 ${i} 次尝试)"
+                return 0
+              fi
+              echo "⏳ 等待服务就绪... (第 ${i}/10 次, HTTP=${HTTP_CODE:-none})"
+              sleep 2
+            done
+            echo "❌ 健康检查失败！"
+            return 1
+          }
+
+          restart_pm2() {
+            if pm2 describe yqhp >/dev/null 2>&1; then
+              pm2 restart yqhp
+            else
+              pm2 start ecosystem.config.cjs --update-env
+            fi
+          }
+
+          if [ "$DEPLOY_ACTION" = "rollback" ]; then
+            TARGET_COMMIT="$ROLLBACK_COMMIT"
+            if [ -z "$TARGET_COMMIT" ]; then
+              if [ ! -f "$LAST_GOOD_FILE" ]; then
+                echo "❌ 未找到 $LAST_GOOD_FILE，请手动指定 rollback_commit"
+                exit 1
+              fi
+              TARGET_COMMIT="$(cat "$LAST_GOOD_FILE")"
+            fi
+
+            echo "⏪ 开始回滚到 commit: $TARGET_COMMIT"
+            git fetch origin
+            git reset --hard "$TARGET_COMMIT"
+            npm install
+            npm run build:yqhp
+            restart_pm2
+            health_check
+            pm2 status yqhp
+            echo "✅ 回滚完成，当前版本: $(git log -n 1 --oneline)"
+            exit 0
+          fi
+
+          # ---------- 正常部署流程 ----------
+          PREV_COMMIT="$(git rev-parse HEAD)"
+          echo "📌 当前线上版本: $PREV_COMMIT"
+          echo "$PREV_COMMIT" > "$LAST_GOOD_FILE"
+
+          # 备份本地数据文件（保留最近 20 份）
+          if [ -f "data/park-hupu-db.json" ]; then
+            BAK_NAME="data/park-hupu-db.json.bak.$(date +%Y%m%d_%H%M%S)"
+            cp "data/park-hupu-db.json" "$BAK_NAME"
+            echo "💾 已备份数据文件: $BAK_NAME"
+            ls -t data/park-hupu-db.json.bak.* | tail -n +21 | xargs -r rm -f
+          fi
+
+          # 备份旧 dist，避免构建中途失败影响线上静态资源
+          rm -rf "$DIST_BAK"
+          if [ -d "dist" ]; then
+            cp -a dist "$DIST_BAK"
+          fi
+
+          auto_rollback() {
+            echo "🚨 触发自动回滚到 $PREV_COMMIT ..."
+            git reset --hard "$PREV_COMMIT"
+            if [ -d "$DIST_BAK" ]; then
+              rm -rf dist
+              cp -a "$DIST_BAK" dist
+            else
+              npm install && npm run build:yqhp
+            fi
+            restart_pm2
+            sleep 2
+            pm2 status yqhp
+            echo "⏪ 已自动回滚到旧版本: $(git log -n 1 --oneline)"
+          }
+
+          echo "⬇️ 拉取最新 main 代码..."
+          git fetch origin main
+          git reset --hard origin/main
+          echo "📦 准备部署版本: $(git log -n 1 --oneline)"
+
+          echo "🔧 安装依赖并构建..."
+          if ! (npm install && npm run build:yqhp); then
+            echo "❌ 安装或构建失败，正在还原代码与 dist（未重启线上服务）..."
+            git reset --hard "$PREV_COMMIT"
+            if [ -d "$DIST_BAK" ]; then
+              rm -rf dist
+              cp -a "$DIST_BAK" dist
+            fi
+            exit 1
+          fi
+
+          echo "🚀 重启 pm2 服务..."
+          restart_pm2
+
+          if ! health_check; then
+            echo "📋 最近 50 行错误日志："
+            pm2 logs yqhp --lines 50 --nostream || true
+            auto_rollback
+            exit 1
+          fi
+
+          rm -rf "$DIST_BAK"
+          pm2 status yqhp
+          echo "🎉 部署成功！当前版本: $(git log -n 1 --oneline)"
+          ENDSSH

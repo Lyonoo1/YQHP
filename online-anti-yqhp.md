@@ -39,9 +39,39 @@
    git add -A && git commit -m "简明提交说明" && git push origin main
    ```
 
-### 第二步：在线上服务器安全拉取并部署
+### 第二步：自动部署到腾讯云（推荐：GitHub Actions 全自动）
 
-> 说明：云端 Antigravity 无法直接 SSH 登录线上服务器，推送完成后需在腾讯云 **OrcaTerm 终端**执行以下命令。
+仓库已内置 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)：
+- **自动触发**：每次推送代码到 `main`（非纯 `.md` 文档改动），GitHub Actions 自动 SSH 连上 `124.221.147.57` 执行：
+  **记录稳定版本 → 备份 `data/park-hupu-db.json` → 备份旧 `dist` → 拉取代码 → 安装依赖与构建 → 重启 `pm2` → 连续健康检查**。
+- **失败自动回滚**：
+  - 构建阶段报错：自动还原代码与旧 `dist`，**不重启线上服务**；
+  - 重启后健康检查失败：打印最近 50 行报错日志并**自动回滚到上一稳定版本**。
+- **Antigravity 远程操控**：配置完成后，Antigravity 可直接通过 `gh` 命令监控部署或远程触发回滚，手机端无需再开 OrcaTerm：
+  - 查看部署进度与日志：`gh run list --workflow=deploy.yml -L 5` / `gh run watch`
+  - 远程手动触发部署：`gh workflow run deploy.yml -f action=deploy`
+  - 远程一键回滚：`gh workflow run deploy.yml -f action=rollback`（或加 `-f rollback_commit=<hash>`）
+
+#### GitHub Actions 一次性配置步骤（仅首次需要，约 2 分钟）
+
+1. **在腾讯云 OrcaTerm 终端生成专用部署密钥并授权**：
+   ```bash
+   ssh-keygen -t ed25519 -C "github-actions-yqhp" -f ~/.ssh/github_actions_yqhp -N "" && cat ~/.ssh/github_actions_yqhp.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && cat ~/.ssh/github_actions_yqhp
+   ```
+   复制终端输出的完整私钥内容（从 `-----BEGIN OPENSSH PRIVATE KEY-----` 到 `-----END OPENSSH PRIVATE KEY-----`）。
+
+2. **在 GitHub 仓库配置 Secrets**：
+   打开 `https://github.com/Lyonoo1/YQHP/settings/secrets/actions`，点击 **New repository secret**，添加以下 3 项：
+   - `SERVER_HOST`：`124.221.147.57`
+   - `SERVER_USER`：`ubuntu`
+   - `SERVER_SSH_KEY`：粘贴第 1 步复制的私钥全文
+   - *（可选）* `SERVER_PORT`：默认 `22`，如修改过 SSH 端口则填写。
+
+---
+
+### 备用：手动在腾讯云 OrcaTerm 终端部署
+
+如果尚未配置 GitHub Actions 或需要手工介入，可在腾讯云 **OrcaTerm 终端**执行以下命令。
 
 **推荐：带备份与版本留底的安全上线命令（一键复制）：**
 ```bash
