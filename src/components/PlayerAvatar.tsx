@@ -190,7 +190,7 @@ export function getDefaultAvatarBgHex(nickname: string, jerseyNumber: string): s
 }
 
 interface SuperAdminAvatarProps {
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   shape?: 'rounded' | 'circle';
 }
 
@@ -210,7 +210,7 @@ export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({
       ? 'rounded-full'
       : size === 'xs' || size === 'sm'
         ? 'rounded-lg'
-        : size === 'lg'
+        : size === 'lg' || size === 'xl'
           ? 'rounded-2xl'
           : 'rounded-xl';
 
@@ -219,9 +219,11 @@ export const SuperAdminAvatar: React.FC<SuperAdminAvatarProps> = ({
       ? `w-6 h-6 ${radius}`
       : size === 'sm'
         ? `w-9 h-9 ${radius}`
-        : size === 'lg'
-          ? `w-12 h-12 ${radius}`
-          : `w-11 h-11 ${radius}`;
+        : size === 'xl'
+          ? `w-20 h-20 ${radius}`
+          : size === 'lg'
+            ? `w-12 h-12 ${radius}`
+            : `w-11 h-11 ${radius}`;
 
   return (
     <div
@@ -498,7 +500,7 @@ interface PlayerAvatarProps {
   previewImageSrc?: string;
   role?: UserRole;
   isSystemAdmin?: boolean;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   shape?: 'rounded' | 'circle' | 'card';
 }
 
@@ -537,7 +539,9 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
         ? 'rounded-[6px]'
         : size === 'xs' || size === 'sm'
           ? 'rounded-lg'
-          : 'rounded-xl';
+          : size === 'xl'
+            ? 'rounded-[22px]'
+            : 'rounded-xl';
   const dims =
     shape === 'card'
       ? `w-[60px] h-[64px] ${radius} text-[23px]`
@@ -545,9 +549,11 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
         ? `w-6 h-6 ${radius} text-[10px]`
         : size === 'sm'
           ? `w-9 h-9 ${radius} text-sm`
-          : size === 'lg'
-            ? `w-14 h-14 ${radius} text-2xl`
-            : `w-11 h-11 ${radius} text-lg`;
+          : size === 'xl'
+            ? `w-20 h-20 ${radius} text-3xl`
+            : size === 'lg'
+              ? `w-14 h-14 ${radius} text-2xl`
+              : `w-11 h-11 ${radius} text-lg`;
 
   if (resolvedImageSrc) {
     const fallbackChar = nickname.trim().slice(0, 1).toUpperCase() || '球';

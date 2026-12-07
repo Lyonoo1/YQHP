@@ -12,6 +12,7 @@ import {
   type AvatarCropRect,
 } from '../lib/avatarCrop';
 import type { LoadedAvatarSource } from '../lib/avatarUpload';
+import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 
 export interface AvatarCropViewState {
   zoom: number;
@@ -40,6 +41,8 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  useOverlayBackGuard(true, onCancel, () => !confirming);
+
   const [frameSize, setFrameSize] = useState<number>(() => getResponsiveFrameSize());
   const [zoom, setZoom] = useState<number>(() =>
     clampAvatarZoom(initialState?.zoom ?? AVATAR_CROP_MIN_ZOOM),
@@ -254,13 +257,13 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
       className="fixed inset-0 z-[75] bg-[#0B0D12]/96 flex flex-col select-none"
     >
       {/* Header */}
-      <div className="w-full max-w-[460px] mx-auto px-5 pt-4 pb-2 flex items-center justify-between shrink-0">
-        <h3 className="text-base font-bold text-white">截取头像</h3>
+      <div className="w-full max-w-[460px] mx-auto px-5 pt-safe mt-3 pb-2 flex items-center justify-between shrink-0">
+        <h3 className="text-[16px] font-semibold text-white">截取头像</h3>
         <button
           type="button"
           onClick={handleReset}
           disabled={!isModified || confirming}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-35 transition-colors"
+          className="min-h-[40px] inline-flex items-center gap-1 px-2.5 rounded-xl text-[13px] font-medium text-white/80 hover:text-white hover:bg-white/10 disabled:opacity-35 transition-colors"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>重置</span>
@@ -308,9 +311,9 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
       </div>
 
       {/* Bottom Controls */}
-      <div className="w-full max-w-[460px] mx-auto px-5 pt-3.5 pb-6 space-y-3.5 shrink-0">
+      <div className="w-full max-w-[460px] mx-auto px-5 pt-3.5 pb-6 pb-safe space-y-3.5 shrink-0">
         <p className="text-center text-xs text-white/60">
-          拖动调整位置，滑动缩放
+          拖动调整位置，双指或滑块缩放
         </p>
 
         <div className="flex items-center gap-3">
@@ -319,7 +322,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
             aria-label="缩小"
             disabled={confirming || zoom <= AVATAR_CROP_MIN_ZOOM}
             onClick={() => applyZoom(zoom - 0.2)}
-            className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/15 text-white flex items-center justify-center disabled:opacity-35 transition-colors shrink-0"
+            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 text-white flex items-center justify-center disabled:opacity-35 transition-all shrink-0"
           >
             <ZoomOut className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -333,14 +336,14 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
             value={zoom}
             disabled={confirming}
             onChange={(e) => applyZoom(Number(e.target.value))}
-            className="flex-1 h-1.5 accent-[#C60100] cursor-pointer"
+            className="flex-1 h-2 accent-[#C60100] cursor-pointer"
           />
           <button
             type="button"
             aria-label="放大"
             disabled={confirming || zoom >= AVATAR_CROP_MAX_ZOOM}
             onClick={() => applyZoom(zoom + 0.2)}
-            className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/15 text-white flex items-center justify-center disabled:opacity-35 transition-colors shrink-0"
+            className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 text-white flex items-center justify-center disabled:opacity-35 transition-all shrink-0"
           >
             <ZoomIn className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -351,7 +354,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
             type="button"
             disabled={confirming}
             onClick={onCancel}
-            className="h-11 rounded-xl bg-white/12 hover:bg-white/18 text-white text-sm font-semibold disabled:opacity-50 transition-colors"
+            className="min-h-[46px] rounded-xl bg-white/12 hover:bg-white/18 active:scale-[0.98] text-white text-[15px] font-semibold disabled:opacity-50 transition-all"
           >
             取消
           </button>
@@ -359,7 +362,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
             type="button"
             disabled={confirming}
             onClick={handleConfirmClick}
-            className="h-11 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold disabled:opacity-60 transition-colors"
+            className="min-h-[46px] rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.98] text-white text-[15px] font-semibold disabled:opacity-60 transition-all"
           >
             {confirming ? '处理中...' : '确认裁剪'}
           </button>

@@ -20,6 +20,7 @@ interface BottomSheetModalProps {
   showHandle?: boolean;
   dismissDisabled?: boolean;
   dragDisabled?: boolean;
+  onDismissAttempt?: () => void;
   onKeyboardChange?: (isOpen: boolean) => void;
 }
 
@@ -54,8 +55,14 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   showHandle = true,
   dismissDisabled = false,
   dragDisabled = false,
+  onDismissAttempt,
   onKeyboardChange,
 }) => {
+  const dismissDisabledRef = useRef(dismissDisabled);
+  dismissDisabledRef.current = dismissDisabled;
+  const onDismissAttemptRef = useRef(onDismissAttempt);
+  onDismissAttemptRef.current = onDismissAttempt;
+
   // 所有底部弹窗统一接管系统返回手势/返回键(边缘右滑跟手关闭)。
   // 始终注册(避免 dismissDisabled 切换时重复 pushState/back 的竞态),不可关闭时由 canClose 拦截。
   useOverlayBackGuard(true, onClose, () => !dismissDisabled);
@@ -252,7 +259,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || dismissDisabled) return;
+      if (e.key !== 'Escape') return;
+      if (dismissDisabled && !onDismissAttemptRef.current) return;
       const selfEl = backdropRef.current;
       if (selfEl) {
         const selfZ = Number.parseInt(window.getComputedStyle(selfEl).zIndex, 10) || 0;
@@ -264,6 +272,10 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
           return z > selfZ || (z === selfZ && idx > selfIdx);
         });
         if (hasModalAbove) return;
+      }
+      if (dismissDisabled) {
+        onDismissAttemptRef.current?.();
+        return;
       }
       triggerAnimatedClose();
     };
@@ -354,7 +366,21 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
       const sheetHeight = sheetHeightRef.current || 480;
       if (shouldDismissSheet({ offsetY: finalOffset, sheetHeight, velocityY })) {
-        triggerAnimatedClose();
+        if (dismissDisabledRef.current) {
+          pendingOffsetRef.current = 0;
+          setIsDragging(false);
+          window.requestAnimationFrame(() => {
+            if (panelRef.current) {
+              panelRef.current.style.transform = 'translate3d(0, 0, 0)';
+            }
+            if (backdropRef.current) {
+              backdropRef.current.style.opacity = '1';
+            }
+          });
+          onDismissAttemptRef.current?.();
+        } else {
+          triggerAnimatedClose();
+        }
       } else {
         pendingOffsetRef.current = 0;
         setIsDragging(false);
@@ -380,7 +406,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   }, [cancelPendingDragFrame, triggerAnimatedClose]);
 
   const handlePanelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dismissDisabled || dragDisabled || isClosing) return;
+    if (dragDisabled || isClosing) return;
+    if (dismissDisabled && !onDismissAttempt) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     const target = e.target as HTMLElement | null;
@@ -463,8 +490,12 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       aria-label={ariaLabel}
       style={backdropStyle}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !dismissDisabled) {
-          triggerAnimatedClose();
+        if (e.target === e.currentTarget) {
+          if (!dismissDisabled) {
+            triggerAnimatedClose();
+          } else {
+            onDismissAttempt?.();
+          }
         }
       }}
     >
