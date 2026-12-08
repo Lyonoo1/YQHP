@@ -89,6 +89,7 @@ function parseAnalyticsQueryParams(req: Request): {
   period: TrackPeriod;
   offset: number;
   role: TrackRoleFilter;
+  includeAdminPages: boolean;
 } {
   const rawPeriod = String(req.query.period ?? 'daily');
   const period: TrackPeriod =
@@ -111,7 +112,13 @@ function parseAnalyticsQueryParams(req: Request): {
       ? rawRole
       : 'all';
 
-  return { period, offset, role };
+  const rawIncludeAdmin = req.query.includeAdminPages;
+  const normalizedIncludeAdmin =
+    typeof rawIncludeAdmin === 'string' ? rawIncludeAdmin.trim().toLowerCase() : '';
+  const includeAdminPages =
+    normalizedIncludeAdmin === '0' || normalizedIncludeAdmin === 'false' ? false : true;
+
+  return { period, offset, role, includeAdminPages };
 }
 
 function extractClientId(req: Request): string | undefined {

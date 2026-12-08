@@ -89,6 +89,7 @@ export interface BuildTrackAnalyticsInput {
   offset: number;
   role: TrackRoleFilter;
   trackingEnabled: boolean;
+  includeAdminPages?: boolean;
   nowMs?: number;
 }
 
@@ -425,9 +426,14 @@ function filterSnapshotsByPeriod(
   return snapshots.filter((snap) => isDateKeyInPeriod(snap.dateKey, period, parts));
 }
 
+function isAdminPageKey(pageKey: string): boolean {
+  return getPageType(pageKey) === 'admin';
+}
+
 function aggregateRoleBucketsMetrics(
   snapshots: DailyAnalyticsSnapshot[],
   roleFilter: TrackRoleFilter,
+  includeAdminPages = true,
 ): {
   pv: number;
   uv: number;
@@ -450,10 +456,23 @@ function aggregateRoleBucketsMetrics(
 
   for (const snap of snapshots) {
     for (const bucket of getMatchingRoleBuckets(snap, roleFilter)) {
-      pv += bucket.pv;
+      if (includeAdminPages) {
+        pv += bucket.pv;
+        totalDurationMs += bucket.totalDurationMs;
+      } else {
+        let adminPv = 0;
+        let adminDurationMs = 0;
+        for (const [pageKey, pageBucket] of Object.entries(bucket.pages ?? {})) {
+          if (isAdminPageKey(pageKey)) {
+            adminPv += pageBucket.pv;
+            adminDurationMs += pageBucket.totalDurationMs;
+          }
+        }
+        pv += Math.max(0, bucket.pv - adminPv);
+        totalDurationMs += Math.max(0, bucket.totalDurationMs - adminDurationMs);
+      }
       sessionCount += bucket.sessionCount;
       bounceSessionCount += bucket.bounceSessionCount;
-      totalDurationMs += bucket.totalDurationMs;
       for (const id of bucket.deviceIds) deviceSet.add(id);
       for (const id of bucket.actorIds) actorSet.add(id);
       for (const id of bucket.newDeviceIds) newDeviceSet.add(id);
@@ -503,10 +522,18 @@ function countUniqueActorsInDateRange(
 export function buildOverviewAnalytics(
   input: BuildTrackAnalyticsInput,
 ): AnalyticsOverviewResponse {
-  const { snapshots, period, offset, role, trackingEnabled, nowMs = Date.now() } = input;
+  const {
+    snapshots,
+    period,
+    offset,
+    role,
+    trackingEnabled,
+    includeAdminPages = true,
+    nowMs = Date.now(),
+  } = input;
   const target = shiftShanghaiPeriod(period, offset, nowMs);
   const periodSnapshots = filterSnapshotsByPeriod(snapshots, period, target.parts);
-  const agg = aggregateRoleBucketsMetrics(periodSnapshots, role);
+  const agg = aggregateRoleBucketsMetrics(periodSnapshots, role, includeAdminPages);
 
   const todayDateKey = getShanghaiDateParts(nowMs).dateKey;
   const rawPeriodEnd =
@@ -545,7 +572,7 @@ export function buildOverviewAnalytics(
       shortLabel = `${shifted.parts.month}月`;
     }
     const bucketSnaps = filterSnapshotsByPeriod(snapshots, period, shifted.parts);
-    const pointAgg = aggregateRoleBucketsMetrics(bucketSnaps, role);
+    const pointAgg = aggregateRoleBucketsMetrics(bucketSnaps, role, includeAdminPages);
 
     trend.push({
       bucketKey: shifted.key,
@@ -587,7 +614,15 @@ export function buildOverviewAnalytics(
 export function buildPagesAnalytics(
   input: BuildTrackAnalyticsInput,
 ): AnalyticsPagesResponse {
-  const { snapshots, period, offset, role, trackingEnabled, nowMs = Date.now() } = input;
+  const {
+    snapshots,
+    period,
+    offset,
+    role,
+    trackingEnabled,
+    includeAdminPages = true,
+    nowMs = Date.now(),
+  } = input;
   const target = shiftShanghaiPeriod(period, offset, nowMs);
   const periodSnapshots = filterSnapshotsByPeriod(snapshots, period, target.parts);
 
@@ -608,10 +643,20 @@ export function buildPagesAnalytics(
 
   for (const snap of periodSnapshots) {
     for (const bucket of getMatchingRoleBuckets(snap, role)) {
-      totalPv += bucket.pv;
-      for (const id of bucket.deviceIds) totalDeviceSet.add(id);
+      if (includeAdminPages) {
+        totalPv += bucket.pv;
+        for (const id of bucket.deviceIds) totalDeviceSet.add(id);
+      }
 
       for (const [pageKey, pageBucket] of Object.entries(bucket.pages ?? {})) {
+        if (!includeAdminPages && isAdminPageKey(pageKey)) {
+          continue;
+        }
+        if (!includeAdminPages) {
+          totalPv += pageBucket.pv;
+          for (const id of pageBucket.deviceIds) totalDeviceSet.add(id);
+        }
+
         let agg = pageAggMap.get(pageKey);
         if (!agg) {
           agg = {
@@ -633,6 +678,9 @@ export function buildPagesAnalytics(
         agg.bounceSessions += pageBucket.bounceSessions;
 
         for (const [refPage, count] of Object.entries(pageBucket.referrers ?? {})) {
+          if (!includeAdminPages && isAdminPageKey(refPage)) {
+            continue;
+          }
           agg.referrers.set(refPage, (agg.referrers.get(refPage) ?? 0) + count);
         }
       }

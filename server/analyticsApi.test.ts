@@ -940,4 +940,82 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
     await cleanup();
   }
 });
+
+it('overview and pages APIs respect includeAdminPages query parameter', async () => {
+  const { baseUrl, store, cleanup } = await createTestServer();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const headers = {
+      'content-type': 'application/json',
+      Origin: baseUrl,
+      Authorization: `Bearer ${superLogin.token}`,
+    };
+
+    const ingestRes = await fetch(`${baseUrl}/api/track`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        events: [
+          {
+            event: 'page_view',
+            device_id: 'dev_super_toggle_1',
+            session_id: 'sess_super_toggle_1',
+            page: 'tab_profile',
+          },
+          {
+            event: 'page_view',
+            device_id: 'dev_super_toggle_1',
+            session_id: 'sess_super_toggle_1',
+            page: 'admin_home',
+            referrer_page: 'tab_profile',
+          },
+          {
+            event: 'page_view',
+            device_id: 'dev_super_toggle_1',
+            session_id: 'sess_super_toggle_1',
+            page: 'admin_analytics_overview',
+            referrer_page: 'admin_home',
+          },
+        ],
+      }),
+    });
+    assert.equal(ingestRes.status, 200);
+
+    const [ovWithAdminRes, ovNoAdminRes, pgWithAdminRes, pgNoAdminRes] = await Promise.all([
+      fetch(`${baseUrl}/api/admin/analytics/overview?period=daily&offset=0&role=all&includeAdminPages=1`, { headers }),
+      fetch(`${baseUrl}/api/admin/analytics/overview?period=daily&offset=0&role=all&includeAdminPages=0`, { headers }),
+      fetch(`${baseUrl}/api/admin/analytics/pages?period=daily&offset=0&role=all&includeAdminPages=1`, { headers }),
+      fetch(`${baseUrl}/api/admin/analytics/pages?period=daily&offset=0&role=all&includeAdminPages=0`, { headers }),
+    ]);
+
+    assert.equal(ovWithAdminRes.status, 200);
+    assert.equal(ovNoAdminRes.status, 200);
+    assert.equal(pgWithAdminRes.status, 200);
+    assert.equal(pgNoAdminRes.status, 200);
+
+    const ovWithAdmin = (await ovWithAdminRes.json()) as AnalyticsOverviewResponse;
+    const ovNoAdmin = (await ovNoAdminRes.json()) as AnalyticsOverviewResponse;
+    const pgWithAdmin = (await pgWithAdminRes.json()) as AnalyticsPagesResponse;
+    const pgNoAdmin = (await pgNoAdminRes.json()) as AnalyticsPagesResponse;
+
+    assert.equal(ovWithAdmin.summary.pv, 3);
+    assert.equal(ovNoAdmin.summary.pv, 1);
+
+    assert.equal(pgWithAdmin.totalPv, 3);
+    assert.equal(pgWithAdmin.pages.some((p) => p.pageType === 'admin'), true);
+
+    assert.equal(pgNoAdmin.totalPv, 1);
+    assert.equal(pgNoAdmin.pages.some((p) => p.pageType === 'admin'), false);
+    assert.deepEqual(
+      pgNoAdmin.pages.map((p) => p.page),
+      ['tab_profile'],
+    );
+  } finally {
+    await cleanup();
+  }
 });
+});
+

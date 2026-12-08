@@ -58,6 +58,26 @@ export function formatCount(n: number | null | undefined): string {
   return rounded.toLocaleString('zh-CN');
 }
 
+const INCLUDE_ADMIN_PAGES_STORAGE_KEY = 'yqhp:admin:analytics:includeAdminPages';
+
+function readStoredIncludeAdminPages(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return window.localStorage.getItem(INCLUDE_ADMIN_PAGES_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredIncludeAdminPages(value: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(INCLUDE_ADMIN_PAGES_STORAGE_KEY, value ? '1' : '0');
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
 export interface UseAnalyticsAdminOptions {
   enabled?: boolean;
   onDataUpdate?: (next: BootstrapResponse) => void;
@@ -76,6 +96,8 @@ export interface UseAnalyticsAdminResult {
   setOffset: React.Dispatch<React.SetStateAction<number>>;
   role: TrackRoleFilter;
   setRole: React.Dispatch<React.SetStateAction<TrackRoleFilter>>;
+  includeAdminPages: boolean;
+  setIncludeAdminPages: (next: boolean) => void;
 
   overview: AnalyticsOverviewResponse | null;
   overviewLoading: boolean;
@@ -120,6 +142,14 @@ export function useAnalyticsAdmin({
   const [period, setPeriod] = useState<TrackPeriod>('daily');
   const [offset, setOffset] = useState(0);
   const [role, setRole] = useState<TrackRoleFilter>('all');
+  const [includeAdminPages, setIncludeAdminPagesState] = useState<boolean>(
+    readStoredIncludeAdminPages,
+  );
+
+  const setIncludeAdminPages = useCallback((next: boolean) => {
+    setIncludeAdminPagesState(next);
+    writeStoredIncludeAdminPages(next);
+  }, []);
 
   const [overview, setOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
@@ -248,7 +278,12 @@ export function useAnalyticsAdmin({
     try {
       setOverviewLoading(true);
       setOverviewError(null);
-      const res = await api.adminGetAnalyticsOverview({ period, offset, role });
+      const res = await api.adminGetAnalyticsOverview({
+        period,
+        offset,
+        role,
+        includeAdminPages,
+      });
       if (!mountedRef.current || seq !== overviewSeqRef.current) return null;
       setOverview(res);
       return res;
@@ -264,7 +299,7 @@ export function useAnalyticsAdmin({
         setOverviewLoading(false);
       }
     }
-  }, [enabled, offset, period, role]);
+  }, [enabled, includeAdminPages, offset, period, role]);
 
   const fetchPages = useCallback(async (): Promise<AnalyticsPagesResponse | null> => {
     if (!enabled) {
@@ -275,7 +310,12 @@ export function useAnalyticsAdmin({
     try {
       setPagesLoading(true);
       setPagesError(null);
-      const res = await api.adminGetAnalyticsPages({ period, offset, role });
+      const res = await api.adminGetAnalyticsPages({
+        period,
+        offset,
+        role,
+        includeAdminPages,
+      });
       if (!mountedRef.current || seq !== pagesSeqRef.current) return null;
       setPages(res);
       return res;
@@ -291,7 +331,7 @@ export function useAnalyticsAdmin({
         setPagesLoading(false);
       }
     }
-  }, [enabled, offset, period, role]);
+  }, [enabled, includeAdminPages, offset, period, role]);
 
   const fetchFeatures = useCallback(async (): Promise<AnalyticsFeaturesResponse | null> => {
     if (!enabled) {
@@ -413,6 +453,8 @@ export function useAnalyticsAdmin({
       setOffset,
       role,
       setRole,
+      includeAdminPages,
+      setIncludeAdminPages,
 
       overview,
       overviewLoading,
@@ -450,6 +492,8 @@ export function useAnalyticsAdmin({
       period,
       offset,
       role,
+      includeAdminPages,
+      setIncludeAdminPages,
       overview,
       overviewLoading,
       overviewError,

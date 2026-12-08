@@ -1,10 +1,10 @@
 import React, { useId } from 'react';
-import { ChevronLeft, ChevronRight, PauseCircle, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, PauseCircle, RefreshCw, Shield } from 'lucide-react';
 import { motion } from 'motion/react';
 import { shiftShanghaiPeriod } from '../../../shared/aiAnalytics';
 import { TRACK_ROLE_FILTER_OPTIONS } from '../../../shared/trackEvents';
 import type { TrackPeriod, TrackRoleFilter } from '../../../shared/types';
-import { PillTabs } from '../ui';
+import { PillTabs, Toggle } from '../ui';
 import { type AnalyticsSectionKey, useAnalyticsAdminContext } from './useAnalyticsAdmin';
 
 const PERIOD_OPTIONS: ReadonlyArray<{ value: TrackPeriod; label: string }> = [
@@ -42,6 +42,8 @@ export const AnalyticsControls: React.FC<AnalyticsControlsProps> = ({
     setOffset,
     role,
     setRole,
+    includeAdminPages,
+    setIncludeAdminPages,
     refreshCurrent,
   } = useAnalyticsAdminContext();
 
@@ -49,6 +51,7 @@ export const AnalyticsControls: React.FC<AnalyticsControlsProps> = ({
   const fallbackPeriodLabel = shiftShanghaiPeriod(period, offset).label;
   const displayPeriodLabel = periodLabel ?? fallbackPeriodLabel;
   const isTrackingDisabled = config?.trackingEnabled === false;
+  const showAdminPagesToggle = activeSection === 'overview' || activeSection === 'pages';
 
   const handleRefresh = () => {
     if (onRefresh) {
@@ -149,6 +152,28 @@ export const AnalyticsControls: React.FC<AnalyticsControlsProps> = ({
           );
         })}
       </div>
+
+      {/* Row 3.5: Toggle for Super Admin Pages Statistics (Overview & Pages only) */}
+      {showAdminPagesToggle && (
+        <div className="h-10 px-3.5 rounded-[16px] bg-white shadow-[0_2px_10px_rgba(20,21,24,0.04)] border border-[#E6E8EC]/60 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Shield className="w-3.5 h-3.5 text-[#6B7280] shrink-0" strokeWidth={2.1} aria-hidden="true" />
+            <span className="text-[12.5px] font-semibold text-[#141518] truncate">
+              展示超管页统计
+            </span>
+            <span className="text-[11px] text-[#9CA3AF] truncate hidden xs:inline sm:inline">
+              {includeAdminPages ? '已计入后台页' : '已过滤后台页'}
+            </span>
+          </div>
+
+          <Toggle
+            checked={includeAdminPages}
+            onChange={setIncludeAdminPages}
+            size="sm"
+            ariaLabel="展示超管页统计"
+          />
+        </div>
+      )}
 
       {/* Row 4: Soft Banner When Tracking Disabled */}
       {isTrackingDisabled && (

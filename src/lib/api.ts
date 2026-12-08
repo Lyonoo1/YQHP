@@ -862,12 +862,16 @@ export const api = {
     period: TrackPeriod;
     offset: number;
     role: TrackRoleFilter;
+    includeAdminPages?: boolean;
   }): Promise<AnalyticsOverviewResponse> {
     const qs = new URLSearchParams({
       period: params.period,
       offset: String(params.offset),
       role: params.role,
     });
+    if (typeof params.includeAdminPages === 'boolean') {
+      qs.set('includeAdminPages', params.includeAdminPages ? '1' : '0');
+    }
     return request<AnalyticsOverviewResponse>(`/api/admin/analytics/overview?${qs.toString()}`);
   },
 
@@ -875,12 +879,16 @@ export const api = {
     period: TrackPeriod;
     offset: number;
     role: TrackRoleFilter;
+    includeAdminPages?: boolean;
   }): Promise<AnalyticsPagesResponse> {
     const qs = new URLSearchParams({
       period: params.period,
       offset: String(params.offset),
       role: params.role,
     });
+    if (typeof params.includeAdminPages === 'boolean') {
+      qs.set('includeAdminPages', params.includeAdminPages ? '1' : '0');
+    }
     return request<AnalyticsPagesResponse>(`/api/admin/analytics/pages?${qs.toString()}`);
   },
 
