@@ -125,7 +125,7 @@ export const AiQuotaSheet: React.FC<AiQuotaSheetProps> = ({
       {/* Form Content */}
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="flex-1 min-h-0 overflow-y-auto sheet-scroll-layer space-y-3.5 -mx-1 px-1 pb-2 tabular-nums"
+        className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer overscroll-y-contain space-y-3.5 -mx-1 px-1 pb-2 tabular-nums"
       >
         {/* Quota Card */}
         <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-3">

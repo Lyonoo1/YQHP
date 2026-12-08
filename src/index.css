@@ -285,6 +285,7 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   contain: layout style;
   overflow-x: hidden;
   overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }

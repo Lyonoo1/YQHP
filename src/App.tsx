@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Bell, Flame, History, Plus, Search, Sparkles, Star, Swords, User, X } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
 import type { ToastOptions } from './lib/toast';
@@ -1429,39 +1430,42 @@ export default function App() {
         />
 
         {/* Floating Toast Feedback */}
-        {toast && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-20 inset-x-4 z-[80] flex justify-center pointer-events-none"
-          >
+        {toast &&
+          typeof document !== 'undefined' &&
+          createPortal(
             <div
-              className={`pointer-events-auto inline-flex items-center max-w-[400px] rounded-full bg-[#18191D]/95 backdrop-blur-md text-white text-[12.5px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.26)] ring-1 ring-white/10 ${
-                toast.actionLabel && toast.onAction
-                  ? 'pl-4 pr-2 py-1.5 gap-2.5'
-                  : 'px-4 py-2.5 text-center'
-              }`}
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-20 inset-x-4 z-[80] flex justify-center pointer-events-none"
             >
-              <span className="leading-snug min-w-0">{toast.message}</span>
-              {toast.actionLabel && toast.onAction && (
-                <>
-                  <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const action = toast.onAction;
-                      dismissToast();
-                      action?.();
-                    }}
-                    className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-white/12 hover:bg-white/20 active:scale-95 text-[#FF8080] text-[12px] font-semibold leading-none transition-all cursor-pointer"
-                  >
-                    {toast.actionLabel}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+              <div
+                className={`pointer-events-auto inline-flex items-center max-w-[400px] rounded-full bg-[#18191D]/95 backdrop-blur-md text-white text-[12.5px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.26)] ring-1 ring-white/10 ${
+                  toast.actionLabel && toast.onAction
+                    ? 'pl-4 pr-2 py-1.5 gap-2.5'
+                    : 'px-4 py-2.5 text-center'
+                }`}
+              >
+                <span className="leading-snug min-w-0">{toast.message}</span>
+                {toast.actionLabel && toast.onAction && (
+                  <>
+                    <span aria-hidden="true" className="h-3.5 w-px bg-white/15 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const action = toast.onAction;
+                        dismissToast();
+                        action?.();
+                      }}
+                      className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-white/12 hover:bg-white/20 active:scale-95 text-[#FF8080] text-[12px] font-semibold leading-none transition-all cursor-pointer"
+                    >
+                      {toast.actionLabel}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>,
+            document.body,
+          )}
       </div>
     </div>
   );

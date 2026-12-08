@@ -263,7 +263,7 @@ export const AiLogsSheet: React.FC<AiLogsSheetProps> = ({
         </div>
 
         {/* Logs List */}
-        <div className="flex-1 min-h-0 overflow-y-auto sheet-scroll-layer space-y-3 -mx-1 px-1 pb-2 tabular-nums">
+        <div className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer overscroll-y-contain space-y-3 -mx-1 px-1 pb-2 tabular-nums">
           {logsLoading && logs.length === 0 ? (
             <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 divide-y divide-[#E6E8EC]/60">
               {[0, 1, 2, 3].map((idx) => (
