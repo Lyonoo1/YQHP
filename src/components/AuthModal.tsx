@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, Eye, EyeOff, Lock, Shield, User } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import { usePageView } from '../lib/track';
 import {
   AVATAR_BG_PALETTE,
   pickRandomSpectatorAvatarPreset,
@@ -60,6 +61,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setError(null);
     }
   }, [open, initialMode, defaultAccount]);
+
+  usePageView('sheet_auth', { pageType: 'sheet', active: open, props: { mode } });
 
   if (!open) return null;
 

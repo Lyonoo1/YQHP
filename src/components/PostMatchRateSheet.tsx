@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Star } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ShowToastFn } from '../lib/toast';
+import { usePageView } from '../lib/track';
 import { getRoomTeams, isRosterUser, starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -87,6 +88,12 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
 
     return list;
   }, [room, playersById, currentUser]);
+
+  usePageView('sheet_postmatch_rate', {
+    pageType: 'sheet',
+    active: Boolean(room),
+    props: room ? { room_id: room.id } : undefined,
+  });
 
   if (!room) return null;
 

@@ -10,6 +10,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePageView } from '../lib/track';
 import {
   countUnreadByFilter,
   filterNotifications,
@@ -273,6 +274,11 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
     },
     [replyingId, scrollActiveReplyIntoView],
   );
+
+  usePageView('sheet_notifications', {
+    pageType: 'sheet',
+    active: open && Boolean(currentUser),
+  });
 
   if (!open || !currentUser) return null;
 

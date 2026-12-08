@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -12,6 +12,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import { track, usePageView } from '../lib/track';
 import {
   DINING_COST_MODE_LABELS,
   formatRoomScheduleLabel,
@@ -82,6 +83,16 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
     setErrorMsg(null);
     void loadInvite(token);
   }, [token, currentUser?.id, loadInvite]);
+
+  usePageView('sheet_dining_invite', { pageType: 'sheet', active: Boolean(token) });
+
+  const prevTokenTrackedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (token && prevTokenTrackedRef.current !== token) {
+      track('dining_invite_open');
+    }
+    prevTokenTrackedRef.current = token;
+  }, [token]);
 
   if (!token) return null;
 

@@ -11,6 +11,12 @@ import type {
   AiSuggestionsResponse,
   AiUsagePeriod,
   AiUserDetailResponse,
+  AnalyticsConfigResponse,
+  AnalyticsEnvResponse,
+  AnalyticsFeaturesResponse,
+  AnalyticsOverviewResponse,
+  AnalyticsPagesResponse,
+  AnalyticsRetentionResponse,
   BootstrapResponse,
   DailyCommentPromptPack,
   DailyCommentPromptsAdminStatus,
@@ -24,10 +30,13 @@ import type {
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  TrackPeriod,
+  TrackRoleFilter,
   UserRole,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
 } from '../shared/types';
+import { getTrackingHeaders } from './track';
 
 // Keep auth token and tab clientId strictly in JS/React memory (never localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
@@ -79,6 +88,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     'Content-Type': 'application/json',
     'X-Client-Id': CLIENT_ID,
     'X-Requested-With': 'XMLHttpRequest',
+    ...getTrackingHeaders(),
     ...((options.headers as Record<string, string>) ?? {}),
   };
   if (inMemoryToken) {
@@ -205,6 +215,7 @@ export const api = {
       'Content-Type': blob.type || 'image/jpeg',
       'X-Client-Id': CLIENT_ID,
       'X-Requested-With': 'XMLHttpRequest',
+      ...getTrackingHeaders(),
     };
     if (inMemoryToken) {
       headers.Authorization = `Bearer ${inMemoryToken}`;
@@ -833,6 +844,84 @@ export const api = {
       signal,
     });
   },
+
+  adminGetAnalyticsConfig(): Promise<AnalyticsConfigResponse> {
+    return request<AnalyticsConfigResponse>('/api/admin/analytics/config');
+  },
+
+  adminUpdateAnalyticsConfig(payload: {
+    trackingEnabled: boolean;
+  }): Promise<{ config: AnalyticsConfigResponse; bootstrap: BootstrapResponse }> {
+    return request('/api/admin/analytics/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  adminGetAnalyticsOverview(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsOverviewResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsOverviewResponse>(`/api/admin/analytics/overview?${qs.toString()}`);
+  },
+
+  adminGetAnalyticsPages(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsPagesResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsPagesResponse>(`/api/admin/analytics/pages?${qs.toString()}`);
+  },
+
+  adminGetAnalyticsFeatures(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsFeaturesResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsFeaturesResponse>(`/api/admin/analytics/features?${qs.toString()}`);
+  },
+
+  adminGetAnalyticsRetention(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsRetentionResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsRetentionResponse>(`/api/admin/analytics/retention?${qs.toString()}`);
+  },
+
+  adminGetAnalyticsEnv(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsEnvResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsEnvResponse>(`/api/admin/analytics/env?${qs.toString()}`);
+  },
 };
 
 export async function streamAiChat(params: {
@@ -858,6 +947,7 @@ export async function streamAiChat(params: {
     Accept: 'text/event-stream',
     'X-Client-Id': CLIENT_ID,
     'X-Requested-With': 'XMLHttpRequest',
+    ...getTrackingHeaders(),
   };
   if (inMemoryToken) {
     headers.Authorization = `Bearer ${inMemoryToken}`;
@@ -975,6 +1065,7 @@ export async function uploadTempPoster(blob: Blob): Promise<string> {
     'Content-Type': 'image/png',
     'X-Client-Id': CLIENT_ID,
     'X-Requested-With': 'XMLHttpRequest',
+    ...getTrackingHeaders(),
   };
   if (inMemoryToken) {
     headers.Authorization = `Bearer ${inMemoryToken}`;

@@ -1,13 +1,20 @@
 import React from 'react';
 import {
+  Activity,
   BarChart3,
+  FileBarChart,
   Flame,
   KeyRound,
+  MousePointerClick,
+  Repeat,
   ScrollText,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
+  TrendingUp,
   Users,
 } from 'lucide-react';
+import { setTrackingEnabled } from '../../lib/track';
 import type {
   AiPublicStatus,
   BootstrapResponse,
@@ -28,6 +35,15 @@ import { AiModelPage } from './ai/AiModelPage';
 import { AiQuotaPage } from './ai/AiQuotaPage';
 import { AiUsagePage } from './ai/AiUsagePage';
 import { AiAdminProvider, useAiAdminContext } from './ai/useAiAdmin';
+import {
+  AnalyticsAdminProvider,
+  AnalyticsEnvPage,
+  AnalyticsFeaturesPage,
+  AnalyticsOverviewPage,
+  AnalyticsPagesPage,
+  AnalyticsRetentionPage,
+  useAnalyticsAdminContext,
+} from './analytics';
 import { UsersListPage } from './users/UsersListPage';
 import { AdminUsersProvider, useAdminUsersContext } from './users/useAdminUsers';
 
@@ -66,7 +82,14 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
     todayCalls,
     toggleGlobalBubble,
   } = useAiAdminContext();
+  const {
+    config: analyticsConfig,
+    configLoading: analyticsConfigLoading,
+    togglingTracking,
+    toggleTrackingEnabled,
+  } = useAnalyticsAdminContext();
 
+  const isSuperAdmin = currentUser.role === 'super_admin';
   const bubbleEnabled = config ? config.bubbleEnabled : aiStatus.bubbleEnabled;
 
   const dailyPromptsSummary =
@@ -131,6 +154,7 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               title: '成员列表',
               largeTitle: true,
               backLabel: '管理',
+              trackPage: 'admin_users',
               render: () => <UsersListPage routeKey="users" />,
             })
           }
@@ -166,6 +190,7 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-model',
               title: '模型与密钥',
               backLabel: '管理',
+              trackPage: 'admin_ai_model',
               render: () => <AiModelPage />,
             })
           }
@@ -181,6 +206,7 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-daily-tags',
               title: '每日热词',
               backLabel: '管理',
+              trackPage: 'admin_ai_daily_tags',
               render: () => <AiDailyTagsPage />,
             })
           }
@@ -196,6 +222,7 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-usage',
               title: '用量统计',
               backLabel: '管理',
+              trackPage: 'admin_ai_usage',
               render: () => <AiUsagePage routeKey="ai-usage" />,
             })
           }
@@ -211,6 +238,7 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-logs',
               title: '调用日志',
               backLabel: '管理',
+              trackPage: 'admin_ai_logs',
               render: () => <AiLogsPage routeKey="ai-logs" />,
             })
           }
@@ -232,11 +260,107 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-quota',
               title: '配额与计价',
               backLabel: '管理',
+              trackPage: 'admin_ai_quota',
               render: () => <AiQuotaPage />,
             })
           }
         />
       </ListSection>
+
+      {/* Section: 数据统计 (严格仅 super_admin 可见) */}
+      {isSuperAdmin && (
+        <ListSection header="数据统计">
+          <ToggleRow
+            icon={<ListIconBadge color="#10B981" icon={<Activity />} />}
+            title="埋点采集"
+            subtitle={
+              analyticsConfigLoading && !analyticsConfig
+                ? '读取配置中…'
+                : analyticsConfig?.trackingEnabled
+                  ? '全站行为埋点采集中'
+                  : '已暂停全站埋点采集'
+            }
+            checked={Boolean(analyticsConfig?.trackingEnabled)}
+            disabled={analyticsConfigLoading || togglingTracking || !analyticsConfig}
+            onChange={() => void toggleTrackingEnabled()}
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#C60100" icon={<TrendingUp />} />}
+            title="数据概览"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-overview',
+                title: '数据概览',
+                backLabel: '管理',
+                trackPage: 'admin_analytics_overview',
+                render: () => <AnalyticsOverviewPage />,
+              })
+            }
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#007AFF" icon={<FileBarChart />} />}
+            title="页面分析"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-pages',
+                title: '页面分析',
+                backLabel: '管理',
+                trackPage: 'admin_analytics_pages',
+                render: () => <AnalyticsPagesPage />,
+              })
+            }
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#FF9500" icon={<MousePointerClick />} />}
+            title="点击与功能"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-features',
+                title: '点击与功能',
+                backLabel: '管理',
+                trackPage: 'admin_analytics_features',
+                render: () => <AnalyticsFeaturesPage />,
+              })
+            }
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#5856D6" icon={<Repeat />} />}
+            title="用户留存"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-retention',
+                title: '用户留存',
+                backLabel: '管理',
+                trackPage: 'admin_analytics_retention',
+                render: () => <AnalyticsRetentionPage />,
+              })
+            }
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#30B0C7" icon={<Smartphone />} />}
+            title="运行环境"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-env',
+                title: '运行环境',
+                backLabel: '管理',
+                trackPage: 'admin_analytics_env',
+                render: () => <AnalyticsEnvPage />,
+              })
+            }
+          />
+        </ListSection>
+      )}
 
       {footerSlot ? <div className="px-4 pt-1 pb-6 space-y-3">{footerSlot}</div> : null}
     </div>
@@ -271,6 +395,7 @@ const AdminHomeBridge: React.FC<AdminHomeProps> = ({
           key: 'admin-home',
           title: '管理',
           largeTitle: true,
+          trackPage: 'admin_home',
           render: () => (
             <AdminHomeContent
               aiStatus={aiStatus}
@@ -292,7 +417,14 @@ export const AdminHome: React.FC<AdminHomeProps> = (props) => {
       onDataUpdate={props.onDataUpdate}
       onToast={props.onToast}
     >
-      <AdminHomeBridge {...props} />
+      <AnalyticsAdminProvider
+        enabled={props.currentUser.role === 'super_admin'}
+        onDataUpdate={props.onDataUpdate}
+        onToast={props.onToast}
+        onTrackingEnabledChange={setTrackingEnabled}
+      >
+        <AdminHomeBridge {...props} />
+      </AnalyticsAdminProvider>
     </AiAdminProvider>
   );
 };

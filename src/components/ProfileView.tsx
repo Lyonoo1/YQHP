@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import { setTrackingEnabled, usePageView } from '../lib/track';
 import type { DevInstallMockMode } from '../lib/usePWAInstall';
 import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
@@ -23,6 +24,12 @@ import type {
 } from '../shared/types';
 import { AiDashboard } from './admin/ai/AiDashboard';
 import { AiAdminProvider, useAiAdminContext } from './admin/ai/useAiAdmin';
+import {
+  AnalyticsAdminProvider,
+  AnalyticsDashboard,
+  type AnalyticsSectionKey,
+  useAnalyticsAdminContext,
+} from './admin/analytics';
 import { PillTabs } from './admin/ui';
 import { UsersGrid } from './admin/users/UsersGrid';
 import { AdminUsersProvider } from './admin/users/useAdminUsers';
@@ -48,11 +55,13 @@ interface ProfileViewProps {
   onSelectDevInstallMock?: (mode: DevInstallMockMode) => void;
 }
 
+type SuperAdminMainTab = 'users' | 'ai' | 'analytics';
+
 interface SuperAdminWorkspaceBridgeProps {
   currentUser: PublicPlayer;
   aiStatus: AiPublicStatus;
-  activeTab: 'users' | 'ai';
-  onTabChange: (next: 'users' | 'ai') => void;
+  activeTab: SuperAdminMainTab;
+  onTabChange: (next: SuperAdminMainTab) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
   onToast: (msg: string) => void;
   onSelectRoom: (roomId: string) => void;
@@ -74,8 +83,26 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
   footerSlot,
 }) => {
   const { disabledUserIds, syncDisabledUserIds, config } = useAiAdminContext();
+  const { config: analyticsConfig } = useAnalyticsAdminContext();
+  const [analyticsSection, setAnalyticsSection] = useState<AnalyticsSectionKey>('overview');
+
+  const isSuperAdmin = currentUser.role === 'super_admin';
+  const effectiveTab: SuperAdminMainTab =
+    activeTab === 'analytics' && !isSuperAdmin ? 'users' : activeTab;
+
   const bubbleEnabled = config ? config.bubbleEnabled : aiStatus.bubbleEnabled;
-  const isAiTab = activeTab === 'ai';
+  const analyticsTrackingEnabled = analyticsConfig?.trackingEnabled ?? true;
+  const isAiTab = effectiveTab === 'ai';
+  const isAnalyticsTab = effectiveTab === 'analytics';
+
+  const adminTrackPage =
+    effectiveTab === 'users'
+      ? 'admin_users'
+      : effectiveTab === 'ai'
+        ? 'admin_ai'
+        : `admin_analytics_${analyticsSection}`;
+
+  usePageView(adminTrackPage, { pageType: 'admin' });
 
   return (
     <AdminUsersProvider
@@ -127,13 +154,13 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
           </div>
         </section>
 
-        {/* Main Workspace Tabs: Users / AI */}
-        <PillTabs<'users' | 'ai'>
+        {/* Main Workspace Tabs: Users / AI / Analytics */}
+        <PillTabs<SuperAdminMainTab>
           layoutId="super-admin-main-tab"
           fullWidth
           variant="red"
           ariaLabel="超管工作台模块"
-          value={activeTab}
+          value={effectiveTab}
           onChange={onTabChange}
           options={[
             { value: 'users', label: '账号' },
@@ -168,14 +195,56 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
                 </span>
               ),
             },
+            ...(isSuperAdmin
+              ? [
+                  {
+                    value: 'analytics' as const,
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>统计</span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                            isAnalyticsTab
+                              ? 'bg-white/20 text-white'
+                              : analyticsTrackingEnabled
+                                ? 'bg-[#DCFCE7] text-[#15803D]'
+                                : 'bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(20,21,24,0.06)]'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isAnalyticsTab
+                                ? analyticsTrackingEnabled
+                                  ? 'bg-[#4ADE80]'
+                                  : 'bg-white/60'
+                                : analyticsTrackingEnabled
+                                  ? 'bg-[#16A34A]'
+                                  : 'bg-[#9CA3AF]'
+                            }`}
+                          />
+                          <span>{analyticsTrackingEnabled ? '已开启' : '已关闭'}</span>
+                        </span>
+                      </span>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
 
-        {activeTab === 'users' ? (
+        {effectiveTab === 'users' ? (
           <UsersGrid className="!px-0 !pt-0 !pb-1" />
-        ) : (
+        ) : effectiveTab === 'ai' ? (
           <div className="-mx-3 -mt-1 -mb-4">
             <AiDashboard />
+          </div>
+        ) : (
+          <div className="-mx-3 -mt-1 -mb-4">
+            <AnalyticsDashboard
+              section={analyticsSection}
+              onSectionChange={setAnalyticsSection}
+            />
           </div>
         )}
 
@@ -203,7 +272,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const [editOpen, setEditOpen] = useState(false);
   const [adminSheetOpen, setAdminSheetOpen] = useState(false);
-  const [superAdminTab, setSuperAdminTab] = useState<'users' | 'ai'>('users');
+  const [superAdminTab, setSuperAdminTab] = useState<SuperAdminMainTab>('users');
   const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
   const [switchingToPlayer, setSwitchingToPlayer] = useState(false);
   const [devQuickLoginRole, setDevQuickLoginRole] = useState<'super_admin' | 'player' | null>(
@@ -381,18 +450,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           onDataUpdate={onDataUpdate}
           onToast={onToast}
         >
-          <SuperAdminWorkspaceBridge
-            currentUser={currentUser}
-            aiStatus={aiStatus}
-            activeTab={superAdminTab}
-            onTabChange={setSuperAdminTab}
+          <AnalyticsAdminProvider
+            enabled={currentUser.role === 'super_admin'}
             onDataUpdate={onDataUpdate}
             onToast={onToast}
-            onSelectRoom={onSelectRoom}
-            onOpenEditProfile={() => setEditOpen(true)}
-            onLogout={onLogout}
-            footerSlot={devAndRulesSections}
-          />
+            onTrackingEnabledChange={setTrackingEnabled}
+          >
+            <SuperAdminWorkspaceBridge
+              currentUser={currentUser}
+              aiStatus={aiStatus}
+              activeTab={superAdminTab}
+              onTabChange={setSuperAdminTab}
+              onDataUpdate={onDataUpdate}
+              onToast={onToast}
+              onSelectRoom={onSelectRoom}
+              onOpenEditProfile={() => setEditOpen(true)}
+              onLogout={onLogout}
+              footerSlot={devAndRulesSections}
+            />
+          </AnalyticsAdminProvider>
         </AiAdminProvider>
         <EditProfileModal
           open={editOpen}
@@ -417,6 +493,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="grid grid-cols-2 gap-2.5 mt-5">
             <button
               type="button"
+              data-track="click_auth_login_open"
               onClick={() => onOpenAuth('login')}
               className="min-h-[44px] rounded-xl bg-[#C60100] text-white text-sm font-semibold flex items-center justify-center gap-1.5"
             >
@@ -425,6 +502,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
             <button
               type="button"
+              data-track="click_auth_register_open"
               onClick={() => onOpenAuth('register')}
               className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white text-[#141518] text-sm font-semibold flex items-center justify-center gap-1.5"
             >
@@ -485,6 +563,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  data-track="click_profile_edit_open"
                   onClick={() => setEditOpen(true)}
                   className="min-h-[40px] px-2.5 rounded-xl border border-[#C60100]/35 bg-[#FEF2F2]/60 text-xs font-semibold text-[#C60100] hover:bg-[#FEF2F2] flex items-center gap-1 whitespace-nowrap"
                 >

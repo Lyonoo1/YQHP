@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Share2, Shuffle } from 'lucide-react';
 import { uploadTempPoster } from '../lib/api';
+import { track, usePageView } from '../lib/track';
 import { renderHupuPosterDataUrl } from '../lib/hupuPosterRenderer';
 import {
   canNativeShareFile,
@@ -97,6 +98,7 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
         if (!cancelled) {
           const fileName = `园区亮回复-${player.nickname}-${currentDate}.png`;
           setPosterAsset(preparePosterAsset(url, fileName));
+          track('poster_comment_generate', { theme: activeTheme.id });
         }
       })
       .catch(() => {
@@ -116,6 +118,11 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
     setActiveTheme(next);
   };
 
+  usePageView('sheet_comment_poster', {
+    pageType: 'sheet',
+    active: open && Boolean(player && comment),
+  });
+
   if (!open || !player || !comment) return null;
 
   const triggerPosterHighlight = () => {
@@ -131,6 +138,7 @@ export const CommentPosterModal: React.FC<CommentPosterModalProps> = ({
 
   const handlePosterAction = (action: PosterActionType) => {
     if (!posterAsset || saving) return;
+    track(action === 'share' ? 'poster_share' : 'poster_save', { poster_type: 'comment' });
     if (action === 'download') {
       const result = downloadPosterImage(posterAsset, env);
       if (result.shouldHighlightPoster) {

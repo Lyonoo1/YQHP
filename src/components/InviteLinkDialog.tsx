@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Clock, Eye, EyeOff, Link2, Lock, Swords, UserCheck, Users } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
+import { usePageView } from '../lib/track';
 import {
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
@@ -94,6 +95,8 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     setShowSwitchLogin(false);
     setErrorMsg(null);
   }, [inviteLink?.roomId, inviteLink?.inviteId, targetInvitee?.account]);
+
+  usePageView('sheet_invite_link', { pageType: 'sheet', active: Boolean(inviteLink) });
 
   if (!inviteLink) return null;
 

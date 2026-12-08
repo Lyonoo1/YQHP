@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ShowToastFn } from '../lib/toast';
+import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
 import {
@@ -121,6 +122,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onViewActivity,
   backLabel = '返回球员列表',
 }) => {
+  usePageView('sheet_player_detail', {
+    pageType: 'sheet',
+    props: { player_id: player.id },
+  });
+
   const [sortBy, setSortBy] = useState<CommentSortMode>('latest');
   const [submittingRate, setSubmittingRate] = useState(false);
   const [isEntered, setIsEntered] = useState(false);
@@ -838,6 +844,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 {onShareComment && (
                   <button
                     type="button"
+                    data-track="click_comment_poster_open"
                     onClick={() => onShareComment(player, c)}
                     aria-label={`分享 ${c.authorNickname} 的亮回复海报`}
                     className="h-6 px-1 inline-flex items-center justify-center text-[#8E95A2] hover:text-[#141518] active:scale-95 transition-all"
@@ -1040,6 +1047,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             <button
               type="button"
               data-testid="detail-poster-btn"
+              data-track="click_player_poster_open"
               onClick={() => setPosterOpen(true)}
               aria-label={`生成 ${player.nickname} 战报海报`}
               className="h-8 px-2.5 mr-1 rounded-full bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[#141518] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-all"
@@ -1263,6 +1271,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 shuffleSpin={shuffleSpin}
                 onShuffle={handleShuffleQuickTags}
                 onPickTag={(tag) => {
+                  track('rating_quicktag_use', { surface: 'detail', tag });
                   const sentence = expandHotCommentTagToSentence(tag, {
                     stars: displayMyStars,
                     previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,

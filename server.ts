@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { createServer as createViteServer } from 'vite';
 import OpenAI from 'openai';
@@ -15,13 +16,15 @@ import {
   parseCookieValue,
 } from './server/session';
 import { buildParkScoutSystemPrompt } from './server/aiContext';
-import { aiStore } from './server/aiStore';
+import { aiStore as defaultAiStore, type AiStore } from './server/aiStore';
 import { AiSuggestionService } from './server/aiSuggestions';
 import { extractChunkWebSearchHit, shouldAllowChatWebSearch } from './server/aiWebSearch';
+import { analyticsStore as defaultAnalyticsStore, AnalyticsStore } from './server/analyticsStore';
 import { DailyCommentPromptService } from './server/dailyCommentPrompts';
-import { store } from './server/store';
+import { store as defaultStore, ParkHupuStore } from './server/store';
 import { AvatarUploadRateLimiter } from './server/avatarStore';
 import { TempPosterStore } from './server/tempPosterStore';
+import { detectInstallEnvironment } from './src/lib/pwaInstall';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
 import {
   AVATAR_ALLOWED_MIME_TYPES,
@@ -38,6 +41,9 @@ import type {
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  TrackEnv,
+  TrackPeriod,
+  TrackRoleFilter,
   UserRole,
 } from './src/shared/types';
 
@@ -54,7 +60,11 @@ const SKIP_SLIDING_REFRESH_PATHS = new Set([
   '/auth/dev-quick-login',
   '/auth/register',
   '/presence/leave',
+  '/track',
 ]);
+
+const TRACK_HEADER_ID_RE = /^[A-Za-z0-9_.:-]{4,128}$/;
+const TRACK_HEADER_PAGE_RE = /^[A-Za-z0-9_.:/-]{1,100}$/;
 
 function extractBearerToken(req: Request): string | undefined {
   const header = req.headers.authorization;
@@ -62,12 +72,56 @@ function extractBearerToken(req: Request): string | undefined {
   return header.slice(7).trim() || undefined;
 }
 
+function readSingleHeader(req: Request, name: string): string | undefined {
+  const raw = req.headers[name.toLowerCase()];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed || undefined;
+  }
+  if (Array.isArray(raw) && typeof raw[0] === 'string') {
+    const trimmed = raw[0].trim();
+    return trimmed || undefined;
+  }
+  return undefined;
+}
+
+function parseAnalyticsQueryParams(req: Request): {
+  period: TrackPeriod;
+  offset: number;
+  role: TrackRoleFilter;
+} {
+  const rawPeriod = String(req.query.period ?? 'daily');
+  const period: TrackPeriod =
+    rawPeriod === 'weekly' || rawPeriod === 'monthly' ? rawPeriod : 'daily';
+
+  const rawOffsetVal = req.query.offset;
+  const parsedNum =
+    typeof rawOffsetVal === 'string' && rawOffsetVal.trim() !== ''
+      ? Number(rawOffsetVal)
+      : Number.NaN;
+  const intOffset = Number.isFinite(parsedNum) ? Math.trunc(parsedNum) : 0;
+  const offset = Math.max(-120, Math.min(0, intOffset));
+
+  const rawRole = String(req.query.role ?? 'all');
+  const role: TrackRoleFilter =
+    rawRole === 'player' ||
+    rawRole === 'spectator' ||
+    rawRole === 'admin' ||
+    rawRole === 'anonymous'
+      ? rawRole
+      : 'all';
+
+  return { period, offset, role };
+}
+
 function extractClientId(req: Request): string | undefined {
   const rawHeader = req.headers['x-client-id'];
   const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
   const queryVal = typeof req.query.clientId === 'string' ? req.query.clientId : undefined;
   const bodyVal =
-    req.body && typeof req.body.clientId === 'string' ? req.body.clientId : undefined;
+    req.body && typeof req.body === 'object' && typeof (req.body as { clientId?: unknown }).clientId === 'string'
+      ? (req.body as { clientId: string }).clientId
+      : undefined;
   const candidate = (headerVal ?? bodyVal ?? queryVal ?? '').trim();
   if (/^[A-Za-z0-9_-]{6,64}$/.test(candidate)) {
     return candidate;
@@ -84,47 +138,49 @@ function isHttpsRequest(req: Request): boolean {
   return proto === 'https';
 }
 
-function attachUser(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const bearerToken = extractBearerToken(req);
-  const cookieToken = parseCookieValue(req.headers.cookie);
+function createAttachUserMiddleware(store: ParkHupuStore) {
+  return function attachUser(req: AuthedRequest, res: Response, next: NextFunction): void {
+    const bearerToken = extractBearerToken(req);
+    const cookieToken = parseCookieValue(req.headers.cookie);
 
-  let resolved = bearerToken ? store.resolveSession(bearerToken) : null;
-  let activeToken = resolved ? bearerToken : undefined;
-  let authViaCookie = false;
-  let fellBackToCookie = false;
+    let resolved = bearerToken ? store.resolveSession(bearerToken) : null;
+    let activeToken = resolved ? bearerToken : undefined;
+    let authViaCookie = false;
+    let fellBackToCookie = false;
 
-  if (!resolved && cookieToken) {
-    resolved = store.resolveSession(cookieToken);
-    if (resolved) {
-      activeToken = cookieToken;
-      authViaCookie = true;
-      fellBackToCookie = Boolean(bearerToken);
+    if (!resolved && cookieToken) {
+      resolved = store.resolveSession(cookieToken);
+      if (resolved) {
+        activeToken = cookieToken;
+        authViaCookie = true;
+        fellBackToCookie = Boolean(bearerToken);
+      }
     }
-  }
 
-  req.authToken = activeToken ?? bearerToken ?? cookieToken;
-  req.authViaCookie = resolved ? authViaCookie : Boolean(!bearerToken && cookieToken);
-  req.user = resolved?.user ?? null;
-  req.clientId = extractClientId(req) ?? (req.ip ? `ip_${req.ip}` : undefined);
+    req.authToken = activeToken ?? bearerToken ?? cookieToken;
+    req.authViaCookie = resolved ? authViaCookie : Boolean(!bearerToken && cookieToken);
+    req.user = resolved?.user ?? null;
+    req.clientId = extractClientId(req) ?? (req.ip ? `ip_${req.ip}` : undefined);
 
-  if (resolved && !SKIP_SLIDING_REFRESH_PATHS.has(req.path)) {
-    if (resolved.refreshedToken) {
-      res.setHeader(
-        'Set-Cookie',
-        buildSessionCookieHeader(resolved.refreshedToken, { isHttps: isHttpsRequest(req) }),
-      );
-      res.setHeader(SESSION_TOKEN_HEADER, resolved.refreshedToken);
-      req.authToken = resolved.refreshedToken;
-    } else if (fellBackToCookie && activeToken) {
-      // Stale in-memory Bearer token fell back to a valid cookie; sync the valid token back to client
-      res.setHeader(SESSION_TOKEN_HEADER, activeToken);
+    if (resolved && !SKIP_SLIDING_REFRESH_PATHS.has(req.path)) {
+      if (resolved.refreshedToken) {
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(resolved.refreshedToken, { isHttps: isHttpsRequest(req) }),
+        );
+        res.setHeader(SESSION_TOKEN_HEADER, resolved.refreshedToken);
+        req.authToken = resolved.refreshedToken;
+      } else if (fellBackToCookie && activeToken) {
+        // Stale in-memory Bearer token fell back to a valid cookie; sync the valid token back to client
+        res.setHeader(SESSION_TOKEN_HEADER, activeToken);
+      }
     }
-  }
 
-  if (req.path !== '/presence/leave') {
-    store.touchPresence(req.user?.id, req.clientId);
-  }
-  next();
+    if (req.path !== '/presence/leave' && req.path !== '/track') {
+      store.touchPresence(req.user?.id, req.clientId);
+    }
+    next();
+  };
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -202,16 +258,72 @@ function normalizeBasePath(raw?: string): string {
   return `/${trimmed.replace(/^\/+|\/+$/g, '')}`;
 }
 
-async function startServer() {
+export interface CreateAppServerOptions {
+  store?: ParkHupuStore;
+  analyticsStore?: AnalyticsStore;
+  aiStore?: AiStore;
+  enableBackgroundServices?: boolean;
+  includeFrontendMiddleware?: boolean;
+  basePath?: string;
+}
+
+export async function createAppServer(options: CreateAppServerOptions = {}) {
+  const store = options.store ?? defaultStore;
+  const analyticsStore = options.analyticsStore ?? defaultAnalyticsStore;
+  const aiStore = options.aiStore ?? defaultAiStore;
+  const enableBackgroundServices = options.enableBackgroundServices === true;
+  const includeFrontendMiddleware = options.includeFrontendMiddleware === true;
+
   const app = express();
   app.set('trust proxy', 1);
-  const PORT = Number(process.env.PORT) || 3000;
-  const BASE_PATH = normalizeBasePath(process.env.BASE_PATH);
+  const BASE_PATH = normalizeBasePath(options.basePath ?? process.env.BASE_PATH);
 
   app.use(express.json({ limit: '100kb' }));
 
   const router = express.Router();
   const tempPosterStore = new TempPosterStore();
+  const attachUser = createAttachUserMiddleware(store);
+
+  const recordBusinessEvent = (
+    req: AuthedRequest,
+    event: string,
+    props?: Record<string, string | number | boolean>,
+    userOverride?: PublicPlayer | null,
+  ): void => {
+    try {
+      const rawDeviceId = readSingleHeader(req, 'x-device-id');
+      const rawSessionId = readSingleHeader(req, 'x-session-id');
+      const rawPage = readSingleHeader(req, 'x-track-page');
+
+      const deviceId =
+        rawDeviceId && TRACK_HEADER_ID_RE.test(rawDeviceId) ? rawDeviceId : undefined;
+      const sessionId =
+        rawSessionId && TRACK_HEADER_ID_RE.test(rawSessionId) ? rawSessionId : undefined;
+      const page = rawPage && TRACK_HEADER_PAGE_RE.test(rawPage) ? rawPage : undefined;
+
+      const userAgent = readSingleHeader(req, 'user-agent') ?? '';
+      const parsedEnv = detectInstallEnvironment({ userAgent, isStandalone: false });
+      const env: TrackEnv = {
+        standalone: parsedEnv.isStandalone,
+        os: parsedEnv.platform,
+        browser: parsedEnv.browser,
+        in_wechat: parsedEnv.browser === 'wechat',
+        viewport: '',
+      };
+
+      analyticsStore.recordServerEvent({
+        event,
+        user: userOverride !== undefined ? userOverride : (req.user ?? null),
+        deviceId,
+        sessionId,
+        page,
+        props,
+        env,
+      });
+    } catch {
+      // Never let analytics failure interrupt business requests
+    }
+  };
 
   // Temporary in-memory PNG poster hosting for WeChat native imagePreview forwarding.
   // Registered before attachUser so WeChat's image fetcher does not inflate online presence.
@@ -343,17 +455,105 @@ async function startServer() {
     res.json({ ok: true, onlineCount });
   });
 
+  // Client batch analytics tracking (supports application/json and sendBeacon text/plain)
+  const trackTextParser = express.text({
+    type: 'text/plain',
+    limit: '150kb',
+  });
+
+  router.post(
+    '/api/track',
+    (req: AuthedRequest, res: Response, next: NextFunction) => {
+      trackTextParser(req, res, (err?: unknown) => {
+        if (err) {
+          const code =
+            err && typeof err === 'object' && 'type' in err
+              ? String((err as { type?: unknown }).type)
+              : '';
+          if (code === 'entity.too.large') {
+            res.status(413).json({ error: '埋点上报数据体积过大' });
+            return;
+          }
+          res.status(400).json({ error: '埋点请求体格式无效' });
+          return;
+        }
+        next();
+      });
+    },
+    (req: AuthedRequest, res: Response) => {
+      const validOrigin = isSameOriginOrCustomHeader({
+        xRequestedWith:
+          typeof req.headers['x-requested-with'] === 'string'
+            ? req.headers['x-requested-with']
+            : undefined,
+        origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+        host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+        forwardedHost:
+          typeof req.headers['x-forwarded-host'] === 'string'
+            ? req.headers['x-forwarded-host']
+            : undefined,
+      });
+      if (!validOrigin) {
+        res.status(403).json({ error: '请求来源校验失败' });
+        return;
+      }
+
+      let parsedBody: unknown = req.body;
+      if (typeof parsedBody === 'string') {
+        const trimmed = parsedBody.trim();
+        if (!trimmed) {
+          res.status(400).json({ error: '事件列表格式无效' });
+          return;
+        }
+        try {
+          parsedBody = JSON.parse(trimmed) as unknown;
+        } catch {
+          res.status(400).json({ error: '埋点请求体 JSON 格式无效' });
+          return;
+        }
+      }
+
+      const rawEvents =
+        parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+          ? (parsedBody as { events?: unknown }).events
+          : undefined;
+
+      const result = analyticsStore.ingestClientBatch(rawEvents, {
+        user: req.user ?? null,
+      });
+
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.disabled ? { disabled: true } : {}),
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        accepted: result.accepted,
+        dropped: result.dropped,
+        rateLimited: result.rateLimited,
+      });
+    },
+  );
+
   const loginRateLimiter = new LoginRateLimiter();
   const registerRateLimiter = new RegisterRateLimiter({ maxPerWindow: 10, windowMs: 60 * 60 * 1000 });
   const avatarUploadRateLimiter = new AvatarUploadRateLimiter({
     maxPerWindow: 15,
     windowMs: 10 * 60 * 1000,
   });
-  setInterval(() => {
-    loginRateLimiter.prune();
-    registerRateLimiter.prune();
-    avatarUploadRateLimiter.prune();
-  }, 5 * 60_000).unref();
+  let rateLimiterPruneTimer: ReturnType<typeof setInterval> | null = null;
+  if (enableBackgroundServices) {
+    rateLimiterPruneTimer = setInterval(() => {
+      loginRateLimiter.prune();
+      registerRateLimiter.prune();
+      avatarUploadRateLimiter.prune();
+    }, 5 * 60_000);
+    rateLimiterPruneTimer.unref?.();
+  }
 
   // Auth routes
   router.post('/api/auth/login', (req: AuthedRequest, res: Response) => {
@@ -386,6 +586,7 @@ async function startServer() {
 
     loginRateLimiter.clear(rateKey);
     store.touchPresence(result.user.id, req.clientId);
+    recordBusinessEvent(req, 'auth_login', { method: 'password' }, result.user);
     res.setHeader(
       'Set-Cookie',
       buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
@@ -423,6 +624,7 @@ async function startServer() {
         return;
       }
       store.touchPresence(result.user.id, req.clientId);
+      recordBusinessEvent(req, 'auth_login', { method: 'dev_quick_login', role }, result.user);
       res.setHeader(
         'Set-Cookie',
         buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
@@ -459,6 +661,12 @@ async function startServer() {
       return;
     }
     store.touchPresence(result.user.id, req.clientId);
+    recordBusinessEvent(
+      req,
+      'auth_register',
+      { role: result.user.role ?? 'player' },
+      result.user,
+    );
     res.setHeader(
       'Set-Cookie',
       buildSessionCookieHeader(result.token, { isHttps: isHttpsRequest(req) }),
@@ -479,6 +687,7 @@ async function startServer() {
     if (req.user) {
       store.leavePresence(req.user.id, undefined);
       store.touchPresence(null, req.clientId);
+      recordBusinessEvent(req, 'auth_logout', undefined, req.user);
     }
     store.deleteSession(req.authToken);
     res.setHeader('Set-Cookie', buildClearSessionCookieHeader(isHttpsRequest(req)));
@@ -501,6 +710,7 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'profile_edit', undefined, result.user);
     const payload = store.getBootstrap(result.user);
     if (result.token) {
       res.setHeader(
@@ -564,6 +774,7 @@ async function startServer() {
         return;
       }
 
+      recordBusinessEvent(req, 'avatar_upload', undefined, result.user);
       res.status(201).json(store.getBootstrap(result.user));
     },
   );
@@ -724,6 +935,8 @@ async function startServer() {
   router.post('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
     const { stars, comment, anonymous, roomId } = req.body ?? {};
     const targetPlayerId = String(req.params.playerId);
+    const cleanRoomId = typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined;
+    const cleanComment = typeof comment === 'string' ? comment.trim() : '';
     const result = store.ratePlayer(
       req.user!,
       targetPlayerId,
@@ -731,11 +944,30 @@ async function startServer() {
       typeof comment === 'string' ? comment : undefined,
       Boolean(anonymous),
       undefined,
-      typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined,
+      cleanRoomId,
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
+    }
+    recordBusinessEvent(req, 'rating_star_submit', {
+      player_id: targetPlayerId,
+      stars: Number(stars),
+      anonymous: Boolean(anonymous),
+      ...(cleanRoomId ? { room_id: cleanRoomId } : {}),
+    });
+    if (cleanRoomId) {
+      recordBusinessEvent(req, 'room_postmatch_rate', {
+        room_id: cleanRoomId,
+        player_id: targetPlayerId,
+      });
+    }
+    if (cleanComment.length > 0) {
+      recordBusinessEvent(req, 'rating_comment_submit', {
+        player_id: targetPlayerId,
+        anonymous: Boolean(anonymous),
+        from_rate: true,
+      });
     }
     respondWithPlayerMutation(req, res, targetPlayerId);
   });
@@ -750,6 +982,12 @@ async function startServer() {
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
+    }
+    if (result.deleted) {
+      recordBusinessEvent(req, 'rating_star_revoke', {
+        player_id: targetPlayerId,
+        ...(roomId ? { room_id: roomId } : {}),
+      });
     }
     respondWithPlayerMutation(req, res, targetPlayerId);
   });
@@ -767,6 +1005,10 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'rating_comment_submit', {
+      player_id: targetPlayerId,
+      anonymous: Boolean(anonymous),
+    });
     respondWithPlayerMutation(req, res, targetPlayerId, 201);
   });
 
@@ -776,6 +1018,11 @@ async function startServer() {
       res.status(404).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'rating_comment_like', {
+      target_type: 'comment',
+      liked: result.liked,
+      player_id: result.playerId,
+    });
     respondWithPlayerMutation(req, res, result.playerId);
   });
 
@@ -794,6 +1041,10 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'rating_reply_submit', {
+      player_id: result.reply.playerId,
+      anonymous: Boolean(anonymous),
+    });
     let readNotificationId: string | undefined;
     if (typeof markNotificationId === 'string' && markNotificationId.trim()) {
       const readRes = store.markNotificationsRead(req.user!, {
@@ -819,6 +1070,11 @@ async function startServer() {
       res.status(404).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'rating_comment_like', {
+      target_type: 'reply',
+      liked: result.liked,
+      player_id: result.playerId,
+    });
     respondWithPlayerMutation(req, res, result.playerId);
   });
 
@@ -921,6 +1177,11 @@ async function startServer() {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(
+      req,
+      result.room.mode === 'dining' ? 'dining_create' : 'room_create',
+      { room_id: result.room.id, mode: result.room.mode },
+    );
     res.status(201).json(store.getBootstrap(req.user!));
   });
 
@@ -938,6 +1199,15 @@ async function startServer() {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(
+      req,
+      result.room.mode === 'dining' ? 'dining_join' : 'room_join',
+      {
+        room_id: result.room.id,
+        mode: result.room.mode,
+        ...(typeof team === 'string' ? { team } : {}),
+      },
+    );
     res.json(store.getBootstrap(req.user!));
   });
 
@@ -947,6 +1217,10 @@ async function startServer() {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'room_leave', {
+      room_id: String(req.params.roomId),
+      dissolved: result.dissolved,
+    });
     res.json(store.getBootstrap(req.user!));
   });
 
@@ -987,6 +1261,11 @@ async function startServer() {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'room_captain_set', {
+      room_id: result.room.id,
+      side,
+      assigned: Boolean(result.assignedUserId),
+    });
     res.json(store.getBootstrap(req.user!));
   });
 
@@ -1053,6 +1332,20 @@ async function startServer() {
         .json({ error: result.error });
       return;
     }
+    if (
+      status === 'ended' &&
+      hasScore &&
+      result.room.mode === 'full_5v5' &&
+      typeof result.room.scoreRed === 'number' &&
+      typeof result.room.scoreBlue === 'number'
+    ) {
+      recordBusinessEvent(req, 'room_score_update', {
+        room_id: result.room.id,
+        score_red: result.room.scoreRed,
+        score_blue: result.room.scoreBlue,
+        via: 'status_end',
+      });
+    }
     res.json(store.getBootstrap(req.user!));
   });
 
@@ -1072,6 +1365,12 @@ async function startServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'room_score_update', {
+      room_id: result.room.id,
+      ...(typeof result.room.scoreRed === 'number' && typeof result.room.scoreBlue === 'number'
+        ? { score_red: result.room.scoreRed, score_blue: result.room.scoreBlue }
+        : { cleared: true }),
+    });
     res.json(store.getBootstrap(req.user!));
   });
 
@@ -1115,6 +1414,11 @@ async function startServer() {
       res.status(result.status ?? 400).json({ error: result.error });
       return;
     }
+    recordBusinessEvent(req, 'room_invite_send', {
+      room_id: result.room.id,
+      mode: result.room.mode,
+      ...(typeof team === 'string' ? { team } : {}),
+    });
     res.status(201).json({
       ...store.getBootstrap(req.user!),
       inviteId: result.inviteId,
@@ -1139,6 +1443,17 @@ async function startServer() {
       if (!result.ok) {
         res.status(result.status ?? 400).json({ error: result.error });
         return;
+      }
+      if (action === 'accept') {
+        recordBusinessEvent(
+          req,
+          result.room.mode === 'dining' ? 'dining_join' : 'room_join',
+          {
+            room_id: result.room.id,
+            mode: result.room.mode,
+            via: 'invite',
+          },
+        );
       }
       res.json(store.getBootstrap(req.user!));
     },
@@ -1247,6 +1562,12 @@ async function startServer() {
         res.status(result.status ?? 400).json({ error: result.error });
         return;
       }
+      if (action === 'approve') {
+        recordBusinessEvent(req, 'dining_join', {
+          room_id: result.room.id,
+          via: 'join_request_approve',
+        });
+      }
       res.json(store.getBootstrap(req.user!));
     },
   );
@@ -1272,6 +1593,12 @@ async function startServer() {
       if (!result.ok) {
         res.status(result.status ?? 400).json({ error: result.error });
         return;
+      }
+      if (action === 'accept') {
+        recordBusinessEvent(req, 'dining_join', {
+          room_id: result.room.id,
+          via: 'invite_link',
+        });
       }
       res.json(store.getBootstrap(req.user!));
     },
@@ -1354,6 +1681,10 @@ async function startServer() {
     req.on('aborted', handleClientDisconnect);
     res.on('close', handleClientDisconnect);
 
+    recordBusinessEvent(req, 'ai_message_send', {
+      ...(presetTag ? { preset_tag: presetTag } : {}),
+      enable_thinking: enableThinking,
+    });
     aiStore.beginStream(user.id);
     const startedAtMs = Date.now();
     let ttftMs = 0;
@@ -1650,7 +1981,10 @@ async function startServer() {
 
   const aiSuggestionService = new AiSuggestionService({ aiStore });
   const dailyCommentPromptService = new DailyCommentPromptService({ aiStore });
-  dailyCommentPromptService.startScheduler(() => store.getBootstrap(null));
+  if (enableBackgroundServices) {
+    dailyCommentPromptService.startScheduler(() => store.getBootstrap(null));
+    analyticsStore.startScheduler();
+  }
 
   // Public daily AI comment hot tags & unrated card prompts (ETag-cached, zero auth required)
   router.get('/api/comment-prompts', (_req: AuthedRequest, res: Response) => {
@@ -1957,70 +2291,147 @@ async function startServer() {
     },
   );
 
+  // =====================================================================
+  // Super Admin Exclusive Analytics Config & 5-Dimension Dashboard APIs
+  // =====================================================================
+  router.get(
+    '/api/admin/analytics/config',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getConfig());
+    },
+  );
+
+  router.patch(
+    '/api/admin/analytics/config',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const trackingEnabled = req.body?.trackingEnabled;
+      if (typeof trackingEnabled !== 'boolean') {
+        res.status(400).json({ error: 'trackingEnabled 必须为布尔值' });
+        return;
+      }
+      const config = analyticsStore.setTrackingEnabled(trackingEnabled);
+      res.json({
+        config,
+        bootstrap: store.getBootstrap(req.user!),
+      });
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/overview',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getOverview(parseAnalyticsQueryParams(req)));
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/pages',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getPages(parseAnalyticsQueryParams(req)));
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/features',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getFeatures(parseAnalyticsQueryParams(req)));
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/retention',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getRetention(parseAnalyticsQueryParams(req)));
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/env',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(analyticsStore.getEnv(parseAnalyticsQueryParams(req)));
+    },
+  );
+
   router.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: '接口不存在' });
   });
 
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
-    const disableHmr = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: !disableHmr,
-        ws: disableHmr ? false : { server: httpServer },
-      },
-      plugins: disableHmr
-        ? [
-            {
-              name: 'disable-hmr-client-ws',
-              enforce: 'post',
-              transform(code, id) {
-                const cleanId = id.split('?')[0].replace(/\\/g, '/');
-                if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
-                  return {
-                    code: code.replace(
-                      /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
-                      'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });',
-                    ),
-                    map: null,
-                  };
-                }
-                return null;
+  if (includeFrontendMiddleware) {
+    if (process.env.NODE_ENV !== 'production') {
+      const disableHmr = process.env.DISABLE_HMR === 'true';
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: !disableHmr,
+          ws: disableHmr ? false : { server: httpServer },
+        },
+        plugins: disableHmr
+          ? [
+              {
+                name: 'disable-hmr-client-ws',
+                enforce: 'post',
+                transform(code, id) {
+                  const cleanId = id.split('?')[0].replace(/\\/g, '/');
+                  if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+                    return {
+                      code: code.replace(
+                        /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+                        'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });',
+                      ),
+                      map: null,
+                    };
+                  }
+                  return null;
+                },
               },
-            },
-          ]
-        : [],
-      appType: 'spa',
-    });
-    router.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    const assetsDir = path.join(distDir, 'assets');
-    const sendIndexHtml = (_req: Request, res: Response) => {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.sendFile(path.join(distDir, 'index.html'));
-    };
+            ]
+          : [],
+        appType: 'spa',
+      });
+      router.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      const assetsDir = path.join(distDir, 'assets');
+      const sendIndexHtml = (_req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.sendFile(path.join(distDir, 'index.html'));
+      };
 
-    router.get(['/', '/index.html'], sendIndexHtml);
-    router.use(
-      '/assets',
-      express.static(assetsDir, {
-        maxAge: '365d',
-        immutable: true,
-      }),
-    );
-    router.use(express.static(distDir, { index: false }));
-    router.get('*', (req, res) => {
-      if (path.extname(req.path)) {
-        res.status(404).end();
-        return;
-      }
-      sendIndexHtml(req, res);
-    });
+      router.get(['/', '/index.html'], sendIndexHtml);
+      router.use(
+        '/assets',
+        express.static(assetsDir, {
+          maxAge: '365d',
+          immutable: true,
+        }),
+      );
+      router.use(express.static(distDir, { index: false }));
+      router.get('*', (req, res) => {
+        if (path.extname(req.path)) {
+          res.status(404).end();
+          return;
+        }
+        sendIndexHtml(req, res);
+      });
+    }
   }
 
   if (BASE_PATH) {
@@ -2039,14 +2450,58 @@ async function startServer() {
     app.use(router);
   }
 
+  const stopBackgroundServices = () => {
+    if (rateLimiterPruneTimer) {
+      clearInterval(rateLimiterPruneTimer);
+      rateLimiterPruneTimer = null;
+    }
+    dailyCommentPromptService.stopScheduler();
+    analyticsStore.stopScheduler();
+  };
+
+  return {
+    app,
+    router,
+    httpServer,
+    store,
+    analyticsStore,
+    aiStore,
+    stopBackgroundServices,
+  };
+}
+
+export async function startServer(options?: CreateAppServerOptions) {
+  const PORT = Number(process.env.PORT) || 3000;
+  const BASE_PATH = normalizeBasePath(options?.basePath ?? process.env.BASE_PATH);
+
+  const serverCtx = await createAppServer({
+    ...options,
+    enableBackgroundServices: options?.enableBackgroundServices ?? true,
+    includeFrontendMiddleware: options?.includeFrontendMiddleware ?? true,
+    basePath: BASE_PATH,
+  });
+
+  const {
+    httpServer,
+    store: activeStore,
+    analyticsStore: activeAnalyticsStore,
+    stopBackgroundServices,
+  } = serverCtx;
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`园区虎扑 server listening on http://0.0.0.0:${PORT}${BASE_PATH || '/'}`);
   });
 
   const flushAndExit = () => {
-    dailyCommentPromptService.stopScheduler();
+    stopBackgroundServices();
+    activeAnalyticsStore.stopScheduler();
     try {
-      store.flushSync();
+      activeAnalyticsStore.flushSync();
+    } catch {
+      // Ignore flush error on shutdown
+    }
+    try {
+      activeStore.flushSync();
     } catch {
       // Ignore flush error on shutdown
     }
@@ -2055,15 +2510,63 @@ async function startServer() {
   process.once('SIGINT', flushAndExit);
   process.once('SIGTERM', flushAndExit);
   process.once('beforeExit', () => {
+    stopBackgroundServices();
+    activeAnalyticsStore.stopScheduler();
     try {
-      store.flushSync();
+      activeAnalyticsStore.flushSync();
+    } catch {
+      // Ignore flush error on shutdown
+    }
+    try {
+      activeStore.flushSync();
     } catch {
       // Ignore flush error on shutdown
     }
   });
+
+  return serverCtx;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+function isDirectServerEntry(): boolean {
+  if (process.env.NODE_ENV === 'test' || process.env.YQHP_DISABLE_AUTO_START === '1') {
+    return false;
+  }
+  if (
+    process.env.NODE_TEST_CONTEXT ||
+    process.execArgv.includes('--test') ||
+    process.argv.includes('--test')
+  ) {
+    return false;
+  }
+  const meta = import.meta as { main?: boolean; url?: string };
+  if (meta.main === false) {
+    return false;
+  }
+  if (meta.main === true) {
+    return true;
+  }
+  const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+  const pmExecPath = process.env.pm_exec_path ? path.resolve(process.env.pm_exec_path) : '';
+  let selfPath = '';
+  try {
+    if (meta.url) {
+      selfPath = fileURLToPath(meta.url);
+    }
+  } catch {
+    selfPath = '';
+  }
+  if (selfPath && (entryPath === selfPath || pmExecPath === selfPath)) {
+    return true;
+  }
+  if (!entryPath && !pmExecPath) {
+    return false;
+  }
+  return /(?:^|[\\/])server\.(?:ts|js|mjs|cjs)$/.test(pmExecPath || entryPath);
+}
+
+if (isDirectServerEntry()) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

@@ -13,6 +13,7 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePageView } from '../lib/track';
 import { ROOM_MODE_CONFIGS } from '../shared/scoring';
 import type {
   AdminUserAccount,
@@ -1241,6 +1242,8 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   useEffect(() => {
     setResolvedNickname(null);
   }, [userId]);
+
+  usePageView('sheet_user_activity', { pageType: 'sheet', active: Boolean(userId) });
 
   if (!userId) return null;
 

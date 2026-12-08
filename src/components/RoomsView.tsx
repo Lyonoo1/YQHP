@@ -24,6 +24,7 @@ import {
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import type { ShowToastFn } from '../lib/toast';
+import { usePageView } from '../lib/track';
 import {
   BENCH_DEFAULT_PER_TEAM,
   BENCH_MAX_PER_TEAM,
@@ -159,6 +160,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
   const [createOpen, setCreateOpen] = useState(false);
+
+  usePageView('sheet_room_create', { pageType: 'sheet', active: createOpen });
+  usePageView('sheet_room_records', { pageType: 'sheet', active: historyOpen });
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
   const [mode, setMode] = useState<RoomMode>('half_4v4');
   const [teamCount, setTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
@@ -1258,6 +1262,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       <button
                         type="button"
                         data-testid={`open-post-match-rate-${endedRoom.id}`}
+                        data-track="click_postmatch_rate_open"
                         onClick={() => setPostMatchRateRoomId(endedRoom.id)}
                         className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap tabular-nums ${
                           endedProgress.completed
@@ -1492,6 +1497,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 {!isStarted && !isSpectator && teamFilled < room.teamSize && (
                                   <button
                                     type="button"
+                                    data-track="click_room_invite_open"
                                     onClick={() => openInviteModal(room.id, team.slot)}
                                     aria-label={`邀请球手加入 ${room.title} ${team.label}`}
                                     className={`text-[11px] font-semibold ${team.theme.text} hover:underline px-1 py-0.5 flex items-center gap-0.5`}
@@ -1765,6 +1771,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   {!isSpectator && canJoinRedBench && (
                                     <button
                                       type="button"
+                                      data-track="click_room_invite_open"
                                       disabled={isBusy}
                                       onClick={() => openInviteModal(room.id, 'bench_red')}
                                       aria-label={`邀请球手加入 ${room.title} 红队替补`}
@@ -1819,6 +1826,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   {!isSpectator && canJoinBlueBench && (
                                     <button
                                       type="button"
+                                      data-track="click_room_invite_open"
                                       disabled={isBusy}
                                       onClick={() => openInviteModal(room.id, 'bench_blue')}
                                       aria-label={`邀请球手加入 ${room.title} 蓝队替补`}
@@ -2008,6 +2016,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           {!isSpectator && (
                             <button
                               type="button"
+                              data-track="click_room_invite_open"
                               disabled={isBusy}
                               onClick={() => {
                                 const { red: redBench, blue: blueBench } =
@@ -2570,6 +2579,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`history-rate-btn-${room.id}`}
+                                data-track="click_postmatch_rate_open"
                                 onClick={() => setPostMatchRateRoomId(room.id)}
                                 className={`min-h-[34px] px-2.5 rounded-lg border font-semibold inline-flex items-center gap-1 shrink-0 tabular-nums ${
                                   historyRateProgress.completed

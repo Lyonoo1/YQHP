@@ -8,6 +8,7 @@ import {
   persistInstallBannerDismiss,
   type InstallEnvironment,
 } from './pwaInstall';
+import { track } from './track';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -134,6 +135,7 @@ export function usePWAInstall(): PWAInstallState {
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
+      track('pwa_install', { source: 'appinstalled' });
     };
 
     const mql =
@@ -184,6 +186,7 @@ export function usePWAInstall(): PWAInstallState {
       if (outcome === 'accepted') {
         setIsInstalled(true);
         setDeferredPrompt(null);
+        track('pwa_install', { source: 'native_prompt' });
         return 'accepted';
       }
       return 'dismissed';

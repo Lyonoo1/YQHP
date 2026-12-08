@@ -16,6 +16,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { api, streamAiChat } from '../lib/api';
+import { track, usePageView } from '../lib/track';
 import {
   loadAiChatHistory,
   saveAiChatHistory,
@@ -1034,6 +1035,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   );
 
   const handleSelectPrompt = (item: AiPromptSuggestion) => {
+    track('ai_suggestion_use', { tag: item.tag });
     void sendPrompt(item.prompt, item.tag);
   };
 
@@ -1380,6 +1382,16 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   ]);
 
   const promptButtonsDisabled = Boolean(streamingId) || aiStatus.userDisabled || !aiStatus.configured;
+
+  usePageView('sheet_ai_chat', { pageType: 'sheet', active: open });
+
+  const prevOpenForTrackRef = useRef(false);
+  useEffect(() => {
+    if (open && !prevOpenForTrackRef.current) {
+      track('ai_chat_open');
+    }
+    prevOpenForTrackRef.current = open;
+  }, [open]);
 
   if (!open) return null;
 

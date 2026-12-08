@@ -9,6 +9,7 @@ import {
   type VerifiedSessionPayload,
 } from './session';
 import { aiStore } from './aiStore';
+import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
 import {
   isUploadedAvatarPreset,
@@ -1543,6 +1544,7 @@ export class ParkHupuStore {
   private readonly dbFile: string;
   private readonly archivesDir: string;
   private readonly avatarFiles: AvatarFileStore;
+  private readonly analyticsStoreRef: Pick<AnalyticsStore, 'isTrackingEnabled'>;
   private readonly configuredAdminAccount: string;
   private readonly configuredAdminPassword: string;
   private readonly asyncPersistence: boolean;
@@ -1560,11 +1562,13 @@ export class ParkHupuStore {
     asyncPersistence?: boolean;
     adminAccount?: string;
     adminPassword?: string;
+    analyticsStore?: Pick<AnalyticsStore, 'isTrackingEnabled'>;
   }) {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DATA_DIR;
     this.dbFile = path.join(this.dataDir, 'park-hupu-db.json');
     this.archivesDir = path.join(this.dataDir, 'archives');
     this.avatarFiles = new AvatarFileStore(path.join(this.dataDir, 'avatars'));
+    this.analyticsStoreRef = options?.analyticsStore ?? analyticsStore;
     this.asyncPersistence = Boolean(options?.asyncPersistence);
     const rawAdminAccount = options?.adminAccount ?? process.env.ADMIN_ACCOUNT ?? 'yadmin';
     const cleanAdminAccount = rawAdminAccount.trim();
@@ -2933,6 +2937,7 @@ export class ParkHupuStore {
       unreadNotificationCount,
       weeklyArchives: this.listWeeklyArchives(),
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
+      trackingEnabled: this.analyticsStoreRef.isTrackingEnabled(),
     };
   }
 

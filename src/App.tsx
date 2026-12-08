@@ -47,6 +47,7 @@ import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
 import { UserActivityModal } from './components/UserActivityModal';
 import { usePWAInstall } from './lib/usePWAInstall';
+import { setTrackingEnabled, track, usePageView } from './lib/track';
 import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
@@ -193,6 +194,38 @@ export default function App() {
   const mainRef = useRef<HTMLElement | null>(null);
   const skipNextScrollTopRef = useRef(false);
   const mutationSeqRef = useRef(0);
+
+  const hasBootstrapData = Boolean(data);
+  const trackingEnabledFlag = data?.trackingEnabled;
+  useEffect(() => {
+    if (!hasBootstrapData) return;
+    setTrackingEnabled(trackingEnabledFlag !== false);
+  }, [hasBootstrapData, trackingEnabledFlag]);
+
+  const isSuperAdminUser = Boolean(
+    data?.currentUser &&
+      (data.currentUser.role === 'super_admin' || data.currentUser.hiddenFromRoster),
+  );
+
+  usePageView(`tab_${activeTab}`, {
+    pageType: 'tab',
+    active:
+      !loading &&
+      !error &&
+      hasBootstrapData &&
+      !(activeTab === 'profile' && isSuperAdminUser),
+  });
+
+  const trimmedSearchQuery = ratingSearchQuery.trim();
+  useEffect(() => {
+    if (!trimmedSearchQuery) return;
+    const timer = window.setTimeout(() => {
+      track('player_search', { query_len: trimmedSearchQuery.length });
+    }, 600);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [trimmedSearchQuery]);
 
   useEffect(() => {
     if (skipNextScrollTopRef.current) {
@@ -736,17 +769,14 @@ export default function App() {
       openAuth('login');
       return;
     }
+    track('notification_open', { unread_count: unreadNotificationCount });
     setNotificationsOpen(true);
-  }, [data?.currentUser, openAuth, showToast]);
+  }, [data?.currentUser, openAuth, showToast, unreadNotificationCount]);
 
   const countdownText = formatCountdown(msLeft);
 
   const aiStatus = data?.aiStatus ?? DEFAULT_AI_STATUS;
   const currentUserId = data?.currentUser?.id ?? null;
-  const isSuperAdminUser = Boolean(
-    data?.currentUser &&
-      (data.currentUser.role === 'super_admin' || data.currentUser.hiddenFromRoster),
-  );
   const aiAvailableForCurrentUser = Boolean(
     data?.currentUser && aiStatus.bubbleEnabled && (isSuperAdminUser || !aiStatus.userDisabled),
   );
@@ -885,7 +915,10 @@ export default function App() {
                     role="tab"
                     data-testid={`leaderboard-tab-${tab.key}`}
                     aria-selected={active}
-                    onClick={() => setLeaderboardSort(tab.key)}
+                    onClick={() => {
+                      track('leaderboard_dimension_switch', { sort: tab.key });
+                      setLeaderboardSort(tab.key);
+                    }}
                     className={`relative z-10 h-full rounded-full text-[12.5px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
                       active
                         ? 'text-[#C60100] font-semibold'
@@ -904,6 +937,7 @@ export default function App() {
               <button
                 type="button"
                 data-testid="rooms-records-btn"
+                data-track="click_rooms_records_open"
                 onClick={() => setRoomsRecordsSeq((s) => s + 1)}
                 aria-label="查看记录"
                 className="h-8 px-3 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 text-white text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all"
@@ -915,6 +949,7 @@ export default function App() {
                 <button
                   type="button"
                   data-testid="rooms-create-btn"
+                  data-track="click_rooms_create_open"
                   onClick={() => setRoomsCreateSeq((s) => s + 1)}
                   className="h-8 px-3 rounded-full bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-[0_1px_2px_rgba(0,0,0,0.1)]"
                 >
@@ -936,7 +971,11 @@ export default function App() {
                 <button
                   type="button"
                   data-testid="header-ai-btn"
-                  onClick={() => setAiChatOpen(true)}
+                  data-track="click_header_ai"
+                  onClick={() => {
+                    track('ai_bubble_click', { entry: 'header' });
+                    setAiChatOpen(true);
+                  }}
                   aria-label="打开 AI 球探对话"
                   className="w-9 h-9 rounded-full hover:bg-white/15 active:scale-95 flex items-center justify-center shrink-0 transition-all"
                 >
@@ -946,6 +985,7 @@ export default function App() {
               <button
                 type="button"
                 data-testid="header-notifications-btn"
+                data-track="click_header_notifications"
                 onClick={handleOpenNotifications}
                 aria-label={
                   unreadNotificationCount > 0
@@ -1141,6 +1181,7 @@ export default function App() {
           <div className="grid grid-cols-4 h-14">
             <button
               type="button"
+              data-track="click_tab_ratings"
               onClick={() => setActiveTab('ratings')}
               aria-current={activeTab === 'ratings' ? 'page' : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
@@ -1156,6 +1197,7 @@ export default function App() {
 
             <button
               type="button"
+              data-track="click_tab_leaderboard"
               onClick={() => setActiveTab('leaderboard')}
               aria-current={activeTab === 'leaderboard' ? 'page' : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
@@ -1171,6 +1213,7 @@ export default function App() {
 
             <button
               type="button"
+              data-track="click_tab_rooms"
               onClick={() => setActiveTab('rooms')}
               aria-current={activeTab === 'rooms' ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
@@ -1209,6 +1252,7 @@ export default function App() {
 
             <button
               type="button"
+              data-track="click_tab_profile"
               onClick={() => setActiveTab('profile')}
               aria-current={activeTab === 'profile' ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${

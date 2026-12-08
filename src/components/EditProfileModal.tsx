@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePageView } from '../lib/track';
 import type { AvatarCropRect } from '../lib/avatarCrop';
 import {
   loadAvatarCropSource,
@@ -277,6 +278,8 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       scrollContainerRef.current.scrollTop = 0;
     }
   }, [activePane]);
+
+  usePageView('sheet_edit_profile', { pageType: 'sheet', active: open });
 
   if (!open) return null;
 

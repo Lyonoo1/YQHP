@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { getInstallGuideContent, type InstallEnvironment } from '../lib/pwaInstall';
+import { track } from '../lib/track';
 
 interface InstallLightBannerProps {
   env: InstallEnvironment;
@@ -23,6 +24,11 @@ export const InstallLightBanner: React.FC<InstallLightBannerProps> = ({
   onAction,
   onDismiss,
 }) => {
+  useEffect(() => {
+    track('pwa_guide_expose', { surface: 'banner', os: env.platform });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const guide = getInstallGuideContent(env, isInstallable);
 
   return (
@@ -46,6 +52,7 @@ export const InstallLightBanner: React.FC<InstallLightBannerProps> = ({
         <button
           type="button"
           data-testid="install-light-banner-action"
+          data-track="click_pwa_banner_action"
           onClick={onAction}
           className="h-7 px-2.5 rounded-[6px] bg-[#FEF2F2] hover:bg-[#FDE2E2] active:scale-95 text-[#C60100] text-[11.5px] font-semibold whitespace-nowrap transition-all"
         >
@@ -54,6 +61,7 @@ export const InstallLightBanner: React.FC<InstallLightBannerProps> = ({
         <button
           type="button"
           data-testid="install-light-banner-dismiss"
+          data-track="click_pwa_banner_dismiss"
           onClick={onDismiss}
           aria-label="关闭添加到桌面提示"
           className="w-6 h-6 rounded-md text-[#9CA3AF] hover:text-[#4B5563] hover:bg-[#F3F4F6] flex items-center justify-center transition-colors"

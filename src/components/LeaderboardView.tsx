@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronRight, Clock, Flame } from 'lucide-react';
 import { api } from '../lib/api';
+import { track } from '../lib/track';
 import { isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
   LeaderboardSort,
@@ -215,7 +216,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                 data-testid="leaderboard-week-select"
                 value={selectedWeekKey}
                 onChange={(e) => {
-                  setSelectedWeekKey(e.target.value);
+                  const nextKey = e.target.value;
+                  setSelectedWeekKey(nextKey);
+                  if (nextKey !== 'current') {
+                    track('archive_view', { week_key: nextKey });
+                  }
                   e.currentTarget.blur();
                 }}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer appearance-none text-[16px] border-0 outline-none focus:outline-none focus-visible:outline-none"

@@ -1,3 +1,29 @@
+import type {
+  TrackEnv,
+  TrackEvent,
+  TrackEventCategory,
+  TrackEventDef,
+  TrackEventModule,
+  TrackPageDef,
+  TrackPageType,
+  TrackPeriod,
+  TrackRole,
+  TrackRoleFilter,
+} from './trackEvents';
+
+export type {
+  TrackEnv,
+  TrackEvent,
+  TrackEventCategory,
+  TrackEventDef,
+  TrackEventModule,
+  TrackPageDef,
+  TrackPageType,
+  TrackPeriod,
+  TrackRole,
+  TrackRoleFilter,
+};
+
 export type RoomKind = 'basketball' | 'dining';
 export type RoomCourtType = 'half' | 'full' | 'dining';
 export type RoomMode = 'half_2v2' | 'half_3v3' | 'half_4v4' | 'full_5v5' | 'dining';
@@ -575,6 +601,7 @@ export interface BootstrapResponse {
   unreadNotificationCount?: number;
   weeklyArchives?: WeeklyArchiveIndexItem[];
   aiStatus: AiPublicStatus;
+  trackingEnabled?: boolean;
 }
 
 export interface PlayerPatchResponse {
@@ -590,3 +617,147 @@ export interface NotificationsReadPatchResponse {
   unreadNotificationCount: number;
 }
 
+export interface AnalyticsConfigResponse {
+  trackingEnabled: boolean;
+  updatedAt: string | null;
+  retentionDays: number;
+}
+
+export interface AnalyticsOverviewSummary {
+  pv: number;
+  uv: number;
+  activeUsers: number;
+  newDevices: number;
+  dau: number;
+  wau: number;
+  mau: number;
+  avgDurationMs: number;
+  avgSessionsPerUser: number;
+  sessionCount: number;
+  bounceRate: number;
+}
+
+export interface AnalyticsOverviewTrendPoint {
+  bucketKey: string;
+  label: string;
+  shortLabel: string;
+  pv: number;
+  uv: number;
+  activeUsers: number;
+  newDevices: number;
+  avgDurationMs: number;
+  avgSessionsPerUser: number;
+}
+
+export interface AnalyticsOverviewResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  summary: AnalyticsOverviewSummary;
+  trend: AnalyticsOverviewTrendPoint[];
+}
+
+export interface AnalyticsPageItem {
+  page: string;
+  label: string;
+  pageType: TrackPageType;
+  pv: number;
+  uv: number;
+  avgDurationMs: number;
+  bounceRate: number;
+  topReferrers: Array<{ page: string; label: string; count: number }>;
+}
+
+export interface AnalyticsPagesResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  totalPv: number;
+  totalUv: number;
+  pages: AnalyticsPageItem[];
+}
+
+export interface AnalyticsFeatureItem {
+  event: string;
+  label: string;
+  category: TrackEventCategory;
+  module: TrackEventModule;
+  count: number;
+  users: number;
+  penetrationRate: number;
+}
+
+export interface AnalyticsFeatureModuleGroup {
+  module: TrackEventModule;
+  moduleLabel: string;
+  totalCount: number;
+  users: number;
+  penetrationRate: number;
+  items: AnalyticsFeatureItem[];
+}
+
+export interface AnalyticsFeaturesResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  activeDenominator: number;
+  clicks: AnalyticsFeatureItem[];
+  features: AnalyticsFeatureItem[];
+  modules: AnalyticsFeatureModuleGroup[];
+}
+
+export interface AnalyticsRetentionCohortRow {
+  dateKey: string;
+  cohortSize: number;
+  d1: { retained: number; rate: number } | null;
+  d7: { retained: number; rate: number } | null;
+  d30: { retained: number; rate: number } | null;
+}
+
+export interface AnalyticsRetentionResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  summary: {
+    avgD1Rate: number | null;
+    avgD7Rate: number | null;
+    avgD30Rate: number | null;
+    totalCohorts: number;
+    totalNewDevices: number;
+  };
+  cohorts: AnalyticsRetentionCohortRow[];
+}
+
+export interface AnalyticsDistributionItem {
+  key: string;
+  label: string;
+  count: number;
+  percent: number;
+}
+
+export interface AnalyticsEnvResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  totalDevices: number;
+  standalone: AnalyticsDistributionItem[];
+  os: AnalyticsDistributionItem[];
+  wechat: AnalyticsDistributionItem[];
+  browsers: AnalyticsDistributionItem[];
+  viewports: AnalyticsDistributionItem[];
+}

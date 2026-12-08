@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Compass,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import iosShareGuideImg from '../assets/images/ios-share-guide.png';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
+import { track, usePageView } from '../lib/track';
 import {
   IOS_SHARE_ILLUSTRATION_ID,
   getInstallGuideContent,
@@ -63,6 +64,16 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+
+  usePageView('sheet_install_guide', { pageType: 'sheet', active: open });
+
+  const prevOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      track('pwa_guide_expose', { surface: 'modal', os: env.platform });
+    }
+    prevOpenRef.current = open;
+  }, [open, env.platform]);
 
   if (!open) return null;
 

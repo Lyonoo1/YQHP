@@ -17,6 +17,7 @@ import {
   useTransform,
 } from 'motion/react';
 import { useOverlayBackGuard } from '../../lib/useOverlayBackGuard';
+import { usePageView } from '../../lib/track';
 
 export interface NavRoute {
   key: string;
@@ -24,6 +25,7 @@ export interface NavRoute {
   largeTitle?: boolean;
   backLabel?: string;
   trailing?: React.ReactNode;
+  trackPage?: string;
   render: () => React.ReactNode;
 }
 
@@ -269,6 +271,16 @@ export const NavigationStack: React.FC<NavigationStackProps> = ({
       ...rootPatch.patch,
     };
   }, [root, rootPatch]);
+
+  const topTrackPage =
+    pushedRoutes.length > 0
+      ? pushedRoutes[pushedRoutes.length - 1]?.trackPage
+      : effectiveRoot.trackPage;
+
+  usePageView(topTrackPage ?? '', {
+    pageType: 'admin',
+    active: Boolean(topTrackPage),
+  });
 
   const canGoBack =
     pushedRoutes.length > 0 || (mode === 'fullscreen' && Boolean(onDismissRoot));

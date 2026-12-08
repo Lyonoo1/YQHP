@@ -9,6 +9,7 @@ import {
   type PlayerCardMetaTone,
   type PlayerStyleTitle,
 } from '../shared/hotCommentTags';
+import { track } from '../lib/track';
 import { isRosterUser } from '../shared/scoring';
 import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
@@ -412,6 +413,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
               <article
                 key={player.id}
                 data-testid={`player-card-${player.id}`}
+                data-track="click_player_card"
                 onClick={(e) => handleCardClick(e, player.id)}
                 className="rating-card-root w-full bg-white rounded-[8px] border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] px-[14px] pt-[14px] pb-[13px] cursor-pointer transition-all hover:shadow-[0_3px_10px_rgba(0,0,0,0.045)] active:bg-[#FAFAFC]"
               >
@@ -548,8 +550,10 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                     <button
                       type="button"
                       data-testid={`unrated-prompt-${player.id}`}
+                      data-track="click_quick_comment_open"
                       onClick={(e) => {
                         e.stopPropagation();
+                        track('rating_prompt_use', { player_id: player.id });
                         onOpenCommentComposer(player);
                       }}
                       className="w-full flex items-center gap-2 text-left group active:scale-[0.995] transition-transform"

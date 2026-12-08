@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../lib/api';
+import { track, usePageView } from '../lib/track';
 import {
   applyQuickCommentSentence,
   expandHotCommentTagToSentence,
@@ -36,6 +37,8 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   onPatchUpdate,
   onToast,
 }) => {
+  usePageView('sheet_rate_comment', { pageType: 'sheet', props: { player_id: player.id } });
+
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
 
   const [commentText, setCommentText] = useState('');
@@ -90,6 +93,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   };
 
   const handlePickTag = (tag: string) => {
+    track('rating_quicktag_use', { surface: 'composer', tag });
     const sentence = expandHotCommentTagToSentence(tag, {
       stars: player.myStars ?? null,
       previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,

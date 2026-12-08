@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Link2, Lock, Search, UserPlus, UtensilsCrossed } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePageView } from '../lib/track';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
 import {
   buildDiningInviteLink,
@@ -142,6 +143,14 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       })
       .sort((a, b) => a.account.localeCompare(b.account));
   }, [players, spectators, currentUser?.id, query, room]);
+
+  const isModalOpen = Boolean(
+    room &&
+      currentUser?.role !== 'spectator' &&
+      !(isDiningRoom(room) && !canManageRoom(currentUser, room)),
+  );
+
+  usePageView('sheet_room_invite', { pageType: 'sheet', active: isModalOpen });
 
   if (!room) return null;
   if (currentUser?.role === 'spectator') return null;

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Share2, Shuffle } from 'lucide-react';
 import { uploadTempPoster } from '../lib/api';
+import { track, usePageView } from '../lib/track';
 import { renderHupuPosterDataUrl } from '../lib/hupuPosterRenderer';
 import {
   canNativeShareFile,
@@ -96,6 +97,7 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
         if (!cancelled) {
           const fileName = `园区评分-${player.nickname}-${currentDate}.png`;
           setPosterAsset(preparePosterAsset(url, fileName));
+          track('poster_player_generate', { theme: activeTheme.id });
         }
       })
       .catch(() => {
@@ -115,6 +117,8 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
     setActiveTheme(next);
   };
 
+  usePageView('sheet_player_poster', { pageType: 'sheet', active: open });
+
   if (!open) return null;
 
   const triggerPosterHighlight = () => {
@@ -130,6 +134,7 @@ export const PlayerPosterModal: React.FC<PlayerPosterModalProps> = ({
 
   const handlePosterAction = (action: PosterActionType) => {
     if (!posterAsset || saving) return;
+    track(action === 'share' ? 'poster_share' : 'poster_save', { poster_type: 'player' });
     if (action === 'download') {
       const result = downloadPosterImage(posterAsset, env);
       if (result.shouldHighlightPoster) {
