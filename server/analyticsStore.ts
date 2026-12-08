@@ -70,7 +70,6 @@ export interface AnalyticsQueryParams {
   period: TrackPeriod;
   offset: number;
   role: TrackRoleFilter;
-  includeAdminPages?: boolean;
   nowMs?: number;
 }
 
@@ -931,7 +930,6 @@ export class AnalyticsStore {
       offset: params.offset,
       role: params.role,
       trackingEnabled: this.config.trackingEnabled,
-      includeAdminPages: params.includeAdminPages,
       nowMs,
     });
   }
@@ -946,7 +944,6 @@ export class AnalyticsStore {
       offset: params.offset,
       role: params.role,
       trackingEnabled: this.config.trackingEnabled,
-      includeAdminPages: params.includeAdminPages,
       nowMs,
     });
   }

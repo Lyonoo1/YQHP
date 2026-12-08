@@ -39,7 +39,7 @@ export const AnalyticsPagesPage: React.FC<AnalyticsPagesPageProps> = ({
   embedded = false,
   className = '',
 }) => {
-  const { pages, pagesLoading, pagesError, includeAdminPages, fetchPages, refreshCurrent } =
+  const { pages, pagesLoading, pagesError, fetchPages, refreshCurrent } =
     useAnalyticsAdminContext();
 
   const uid = useId().replace(/:/g, '');
@@ -51,13 +51,6 @@ export const AnalyticsPagesPage: React.FC<AnalyticsPagesPageProps> = ({
     void fetchPages();
   }, [fetchPages]);
 
-  useEffect(() => {
-    if (!includeAdminPages && pageTypeFilter === 'admin') {
-      setPageTypeFilter('all');
-      setShowAllChart(false);
-    }
-  }, [includeAdminPages, pageTypeFilter]);
-
   const allPages = pages?.pages ?? [];
 
   const typeCounts = useMemo(() => {
@@ -67,18 +60,6 @@ export const AnalyticsPagesPage: React.FC<AnalyticsPagesPageProps> = ({
     }
     return counts;
   }, [allPages]);
-
-  const pageTypeOptions = useMemo(() => {
-    const base: Array<{ value: PageFilterKey; label: string; badge: number }> = [
-      { value: 'all', label: '全部', badge: typeCounts.all },
-      { value: 'tab', label: '主 Tab', badge: typeCounts.tab },
-      { value: 'sheet', label: '弹窗', badge: typeCounts.sheet },
-    ];
-    if (includeAdminPages) {
-      base.push({ value: 'admin', label: '超管页', badge: typeCounts.admin });
-    }
-    return base;
-  }, [includeAdminPages, typeCounts.admin, typeCounts.all, typeCounts.sheet, typeCounts.tab]);
 
   const filteredPages = useMemo(() => {
     const list =
@@ -134,7 +115,12 @@ export const AnalyticsPagesPage: React.FC<AnalyticsPagesPageProps> = ({
 
       {/* Page Type Filter */}
       <PillTabs<PageFilterKey>
-        options={pageTypeOptions}
+        options={[
+          { value: 'all', label: '全部', badge: typeCounts.all },
+          { value: 'tab', label: '主 Tab', badge: typeCounts.tab },
+          { value: 'sheet', label: '弹窗', badge: typeCounts.sheet },
+          { value: 'admin', label: '超管页', badge: typeCounts.admin },
+        ]}
         value={pageTypeFilter}
         onChange={(next) => {
           setPageTypeFilter(next);

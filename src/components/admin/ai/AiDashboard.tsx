@@ -1,5 +1,4 @@
 import React, { useId, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -924,155 +923,149 @@ export const AiDashboard: React.FC = () => {
         </motion.button>
       </section>
 
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <div className="contents" onPointerDown={(e) => e.stopPropagation()}>
-            {/* Overflow Menu Sheet ("...") */}
-            {menuOpen && (
-              <BottomSheetModal
-                ariaLabel="统计选项与操作"
-                onClose={() => setMenuOpen(false)}
-                zIndexClass="z-50"
-                panelClassName="w-full max-w-[460px] max-h-[85dvh] bg-[#FAFBFD] rounded-t-[24px] sm:rounded-[24px] px-4 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl flex flex-col overflow-hidden"
-              >
-                <div
-                  data-sheet-drag-zone="true"
-                  className="flex items-center justify-between gap-3 px-1 pb-3 shrink-0"
-                >
-                  <h2 className="text-[17px] font-bold text-[#141518] tracking-tight">
-                    统计选项与操作
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setMenuOpen(false)}
-                    className="shrink-0 px-3 py-1.5 rounded-full bg-[#F1F3F6] text-[13px] font-semibold text-[#141518] active:opacity-60 transition-opacity"
-                  >
-                    关闭
-                  </button>
+      {/* Overflow Menu Sheet ("...") */}
+      {menuOpen && (
+        <BottomSheetModal
+          ariaLabel="统计选项与操作"
+          onClose={() => setMenuOpen(false)}
+          zIndexClass="z-50"
+          panelClassName="w-full max-w-[460px] max-h-[85dvh] bg-[#FAFBFD] rounded-t-[24px] sm:rounded-[24px] px-4 pt-2 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl flex flex-col overflow-hidden"
+        >
+          <div
+            data-sheet-drag-zone="true"
+            className="flex items-center justify-between gap-3 px-1 pb-3 shrink-0"
+          >
+            <h2 className="text-[17px] font-bold text-[#141518] tracking-tight">
+              统计选项与操作
+            </h2>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="shrink-0 px-3 py-1.5 rounded-full bg-[#F1F3F6] text-[13px] font-semibold text-[#141518] active:opacity-60 transition-opacity"
+            >
+              关闭
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto sheet-scroll-layer space-y-3 -mx-1 px-1 pb-1 tabular-nums">
+            {/* Sort Mode Switcher */}
+            <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-2.5">
+              <p className="text-[13px] font-bold text-[#141518]">得分榜排序方式</p>
+              <PillTabs<'tokens' | 'calls' | 'recent'>
+                options={SORT_OPTIONS}
+                value={sortBy}
+                onChange={setSortBy}
+                layoutId="ai-menu-sort-tabs"
+                ariaLabel="得分榜排序方式"
+                variant="dark"
+                fullWidth
+              />
+            </div>
+
+            {/* Include Mock Data Switch (only when mockLogCount > 0) */}
+            {hasMockLogs && (
+              <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[14px] font-bold text-[#141518]">包含演示数据</p>
+                  <p className="text-[12px] text-[#6B7280] mt-0.5">
+                    当前共 {mockCount} 条预置演示日志
+                  </p>
                 </div>
-
-                <div className="flex-1 min-h-0 overflow-y-auto app-scroll sheet-scroll-layer overscroll-y-contain space-y-3 -mx-1 px-1 pb-1 tabular-nums">
-                  {/* Sort Mode Switcher */}
-                  <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-2.5">
-                    <p className="text-[13px] font-bold text-[#141518]">得分榜排序方式</p>
-                    <PillTabs<'tokens' | 'calls' | 'recent'>
-                      options={SORT_OPTIONS}
-                      value={sortBy}
-                      onChange={setSortBy}
-                      layoutId="ai-menu-sort-tabs"
-                      ariaLabel="得分榜排序方式"
-                      variant="dark"
-                      fullWidth
-                    />
-                  </div>
-
-                  {/* Include Mock Data Switch (only when mockLogCount > 0) */}
-                  {hasMockLogs && (
-                    <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-[14px] font-bold text-[#141518]">包含演示数据</p>
-                        <p className="text-[12px] text-[#6B7280] mt-0.5">
-                          当前共 {mockCount} 条预置演示日志
-                        </p>
-                      </div>
-                      <Toggle
-                        checked={includeMock}
-                        onChange={setIncludeMock}
-                        ariaLabel="包含演示数据"
-                      />
-                    </div>
-                  )}
-
-                  {/* Actions */}
-                  <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 divide-y divide-[#E6E8EC]/60 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void exportCsv();
-                      }}
-                      className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#141518] hover:bg-[#FAFBFD] transition-colors"
-                    >
-                      <Download className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
-                      <span>导出 CSV 报表</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void Promise.all([fetchConfig(), fetchAnalytics(), fetchLogs(true)]);
-                      }}
-                      className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#141518] hover:bg-[#FAFBFD] transition-colors"
-                    >
-                      <RefreshCw className="w-4 h-4 text-[#141518] shrink-0" aria-hidden="true" />
-                      <span>刷新统计数据</span>
-                    </button>
-
-                    {hasMockLogs && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setClearMockConfirmOpen(true);
-                        }}
-                        className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#C60100] hover:bg-[#FEF2F2] transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>清空演示日志</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </BottomSheetModal>
+                <Toggle
+                  checked={includeMock}
+                  onChange={setIncludeMock}
+                  ariaLabel="包含演示数据"
+                />
+              </div>
             )}
 
-            {/* Clear Mock Logs ConfirmSheet */}
-            <ConfirmSheet
-              open={clearMockConfirmOpen}
-              onClose={() => setClearMockConfirmOpen(false)}
-              title="确认清空所有演示流水？"
-              description={`将删除当前 ${mockCount} 条预置演示日志，真实调用记录不受影响。`}
-              confirmLabel="清空演示日志"
-              cancelLabel="取消"
-              destructive
-              loading={clearingMock}
-              zIndexClass="z-[60]"
-              onConfirm={handleConfirmClearMock}
-            />
+            {/* Actions */}
+            <div className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 divide-y divide-[#E6E8EC]/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void exportCsv();
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#141518] hover:bg-[#FAFBFD] transition-colors"
+              >
+                <Download className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+                <span>导出 CSV 报表</span>
+              </button>
 
-            {/* 5 Bottom Sheets */}
-            <AiModelSheet
-              open={modelSheetOpen}
-              onClose={() => setModelSheetOpen(false)}
-            />
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void Promise.all([fetchConfig(), fetchAnalytics(), fetchLogs(true)]);
+                }}
+                className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#141518] hover:bg-[#FAFBFD] transition-colors"
+              >
+                <RefreshCw className="w-4 h-4 text-[#141518] shrink-0" aria-hidden="true" />
+                <span>刷新统计数据</span>
+              </button>
 
-            <AiDailyTagsSheet
-              open={dailyTagsSheetOpen}
-              onClose={() => setDailyTagsSheetOpen(false)}
-            />
+              {hasMockLogs && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setClearMockConfirmOpen(true);
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-[14px] font-semibold text-[#C60100] hover:bg-[#FEF2F2] transition-colors"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>清空演示日志</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </BottomSheetModal>
+      )}
 
-            <AiQuotaSheet
-              open={quotaSheetOpen}
-              onClose={() => setQuotaSheetOpen(false)}
-            />
+      {/* Clear Mock Logs ConfirmSheet */}
+      <ConfirmSheet
+        open={clearMockConfirmOpen}
+        onClose={() => setClearMockConfirmOpen(false)}
+        title="确认清空所有演示流水？"
+        description={`将删除当前 ${mockCount} 条预置演示日志，真实调用记录不受影响。`}
+        confirmLabel="清空演示日志"
+        cancelLabel="取消"
+        destructive
+        loading={clearingMock}
+        zIndexClass="z-[60]"
+        onConfirm={handleConfirmClearMock}
+      />
 
-            <AiLogsSheet
-              open={logsSheetState.open}
-              initialSearch={logsSheetState.initialSearch}
-              onClose={() => setLogsSheetState({ open: false })}
-              onOpenUser={(uid) => setInspectUserId(uid)}
-            />
+      {/* 5 Bottom Sheets */}
+      <AiModelSheet
+        open={modelSheetOpen}
+        onClose={() => setModelSheetOpen(false)}
+      />
 
-            <AiUserSheet
-              open={Boolean(inspectUserId)}
-              userId={inspectUserId}
-              onClose={() => setInspectUserId(null)}
-              zIndexClass={logsSheetState.open ? 'z-[60]' : 'z-50'}
-            />
-          </div>,
-          document.body,
-        )}
+      <AiDailyTagsSheet
+        open={dailyTagsSheetOpen}
+        onClose={() => setDailyTagsSheetOpen(false)}
+      />
+
+      <AiQuotaSheet
+        open={quotaSheetOpen}
+        onClose={() => setQuotaSheetOpen(false)}
+      />
+
+      <AiLogsSheet
+        open={logsSheetState.open}
+        initialSearch={logsSheetState.initialSearch}
+        onClose={() => setLogsSheetState({ open: false })}
+        onOpenUser={(uid) => setInspectUserId(uid)}
+      />
+
+      <AiUserSheet
+        open={Boolean(inspectUserId)}
+        userId={inspectUserId}
+        onClose={() => setInspectUserId(null)}
+        zIndexClass={logsSheetState.open ? 'z-[60]' : 'z-50'}
+      />
     </div>
   );
 };

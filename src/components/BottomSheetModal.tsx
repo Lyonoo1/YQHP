@@ -27,61 +27,11 @@ interface BottomSheetModalProps {
 const INTERACTIVE_SELECTOR =
   'button, a, input, select, textarea, label, [role="button"], [role="tab"]';
 
-let activeSheetLockCount = 0;
-let lockedMainEl: HTMLElement | null = null;
-let lockedMainPrevOverflowY = '';
-
-function acquireMainScrollLock(): () => void {
-  if (typeof document === 'undefined') return () => {};
-  if (activeSheetLockCount === 0) {
-    const main = document.querySelector<HTMLElement>('main');
-    if (main) {
-      lockedMainEl = main;
-      lockedMainPrevOverflowY = main.style.overflowY;
-      main.style.overflowY = 'hidden';
-    }
-  }
-  activeSheetLockCount += 1;
-
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    activeSheetLockCount = Math.max(0, activeSheetLockCount - 1);
-    if (activeSheetLockCount === 0 && lockedMainEl) {
-      lockedMainEl.style.overflowY = lockedMainPrevOverflowY;
-      lockedMainEl = null;
-      lockedMainPrevOverflowY = '';
-    }
-  };
-}
-
 function hasScrolledAncestor(target: HTMLElement | null, boundary: HTMLElement | null): boolean {
   let node = target;
   while (node && node !== boundary) {
     if (node.scrollTop > 1) {
       return true;
-    }
-    node = node.parentElement;
-  }
-  return false;
-}
-
-function isPointerOnVerticalScrollbar(
-  target: HTMLElement | null,
-  boundary: HTMLElement | null,
-  clientX: number,
-): boolean {
-  let node = target;
-  while (node && node !== boundary) {
-    if (node.scrollHeight > node.clientHeight + 1) {
-      const style = window.getComputedStyle(node);
-      if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
-        const rect = node.getBoundingClientRect();
-        if (clientX >= rect.left + node.clientLeft + node.clientWidth) {
-          return true;
-        }
-      }
     }
     node = node.parentElement;
   }
@@ -164,11 +114,6 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     fromHandle: false,
     samples: [],
   });
-
-  // 弹窗打开期间锁定底层 <main> 滚动，防止短弹窗/滚动边界触发背景穿透滚动
-  useEffect(() => {
-    return acquireMainScrollLock();
-  }, []);
 
   // 双帧 requestAnimationFrame 进场 + 异步测量高度，避免挂载首帧同步 reflow 引起的抖动
   useEffect(() => {
@@ -478,11 +423,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     const fromHeaderZone =
       isExplicitHandle || Boolean(target?.closest('[data-sheet-drag-zone="true"]'));
 
-    if (
-      !fromHeaderZone &&
-      (hasScrolledAncestor(target, panelRef.current) ||
-        isPointerOnVerticalScrollbar(target, panelRef.current, e.clientX))
-    ) {
+    if (!fromHeaderZone && hasScrolledAncestor(target, panelRef.current)) {
       return;
     }
 
@@ -543,7 +484,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     <div
       ref={backdropRef}
       data-keyboard-open={String(viewportLayout.isKeyboardOpen)}
-      className={`fixed inset-0 !m-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50 overflow-hidden overscroll-none touch-pan-y`}
+      className={`fixed inset-0 !m-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
