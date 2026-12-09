@@ -168,22 +168,15 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
 
           {isSuperAdmin && (
             <div className="mt-3.5 pt-3 border-t border-[#E6E8EC]/70 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      installBannerEnabled ? 'bg-[#10B981]' : 'bg-[#9CA3AF]'
-                    }`}
-                  />
-                  <p className="text-[13.5px] font-bold text-[#141518] truncate">
-                    桌面安装引导条
-                  </p>
-                </div>
-                <p className="text-[11.5px] text-[#6B7280] mt-0.5 truncate">
-                  {installBannerEnabled
-                    ? '已开启 · 未安装用户按原 7 天冷却展示'
-                    : '已全局关闭 · 所有人不可见'}
+              <div className="min-w-0 flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    installBannerEnabled ? 'bg-[#10B981]' : 'bg-[#9CA3AF]'
+                  }`}
+                />
+                <p className="text-[13.5px] font-bold text-[#141518] truncate">
+                  桌面安装引导条
                 </p>
               </div>
               <Toggle
