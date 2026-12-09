@@ -6,7 +6,9 @@ import {
   BellPlus,
   ChevronRight,
   CornerDownRight,
+  Lightbulb,
   ListFilter,
+  Star,
   Trophy,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -21,7 +23,6 @@ import {
 import { starsToHupuScore } from '../shared/scoring';
 import type {
   BootstrapResponse,
-  NotificationKind,
   PlayerPatchResponse,
   PublicPlayer,
   UserNotification,
@@ -47,17 +48,34 @@ interface NotificationsSheetProps {
 const VIEWPORT_DWELL_READ_MS = 700;
 const BATCH_SYNC_DEBOUNCE_MS = 350;
 
-function getActionLabel(kind: NotificationKind): string {
-  switch (kind) {
+function getActionLabel(item: UserNotification): string {
+  switch (item.kind) {
     case 'rating':
       return '给你打分';
     case 'comment':
       return '评论了你';
     case 'reply':
       return '回复了你';
+    case 'like':
+      return item.targetType === 'reply' ? '亮了你的回复' : '亮了你的评论';
+    case 'room_invite':
+      return item.roomKind === 'dining' ? '邀请你约饭' : '邀请你打球';
+    case 'dining_application':
+      if (item.applicationStatus === 'approved') return '通过了你的申请';
+      if (item.applicationStatus === 'rejected') return '婉拒了你的申请';
+      return '申请加入约饭局';
+    case 'post_match_rate':
+      return '赛后互评';
     case 'weekly_settlement':
       return '上周结算';
   }
+}
+
+function getActorDisplayName(item: UserNotification): string {
+  if (item.kind === 'like' && (item.likeCount ?? 1) > 1) {
+    return `${item.actorNickname} 等 ${item.likeCount} 人`;
+  }
+  return item.actorNickname;
 }
 
 export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
@@ -428,6 +446,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
     { key: 'all', label: '全部', unread: counts.allUnread },
     { key: 'interaction', label: '互动', unread: counts.interactionUnread },
     { key: 'rating', label: '打分', unread: counts.ratingUnread },
+    { key: 'room', label: '球局', unread: counts.roomUnread },
   ];
 
   const activeTabIndex = Math.max(
@@ -509,18 +528,18 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
         </div>
       </div>
 
-      {/* Native iOS Segmented Control */}
+      {/* Native iOS 4-Segment Control */}
       <div className="px-4 pb-3 shrink-0">
         <div
           role="tablist"
           aria-label="消息分类"
-          className="relative grid grid-cols-3 p-[2px] rounded-[10px] bg-black/[0.06]"
+          className="relative grid grid-cols-4 p-[2px] rounded-[10px] bg-black/[0.06]"
         >
           {/* Sliding white thumb */}
           <span
             aria-hidden="true"
             style={{ transform: `translate3d(${activeTabIndex * 100}%, 0, 0)` }}
-            className="pointer-events-none absolute top-[2px] left-[2px] w-[calc((100%-4px)/3)] h-[calc(100%-4px)] rounded-[8px] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0.5px_1px_rgba(0,0,0,0.04)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            className="pointer-events-none absolute top-[2px] left-[2px] w-[calc((100%-4px)/4)] h-[calc(100%-4px)] rounded-[8px] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0.5px_1px_rgba(0,0,0,0.04)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           />
           {filterTabs.map((tab) => {
             const active = filter === tab.key;
@@ -530,8 +549,9 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                 type="button"
                 role="tab"
                 aria-selected={active}
+                data-testid={`notifications-tab-${tab.key}`}
                 onClick={() => setFilter(tab.key)}
-                className={`relative z-10 min-h-[32px] rounded-[8px] text-[13px] transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                className={`relative z-10 min-h-[32px] rounded-[8px] text-[12.5px] transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                   active ? 'font-semibold text-[#141518]' : 'font-medium text-[#6E6E73] hover:text-[#141518]'
                 }`}
               >
@@ -567,7 +587,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
             <p className="text-[13px] text-[#8E8E93] mt-1.5 leading-relaxed max-w-[260px] mx-auto">
               {onlyUnread
                 ? '你已看完当前分类下的所有新提醒'
-                : '有人给你打分、评论或回复时，会在这里第一时间提醒你'}
+                : '有人给你打分、评论、点亮或发出球局提醒时，会在这里第一时间提醒你'}
             </p>
             {onlyUnread && (
               <button
@@ -597,7 +617,8 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                   const isReplying = replyingId === item.id;
                   const hupuScore =
                     typeof item.stars === 'number' ? starsToHupuScore(item.stars) : null;
-                  const actionLabel = getActionLabel(item.kind);
+                  const actionLabel = getActionLabel(item);
+                  const actorDisplayName = getActorDisplayName(item);
                   const timeLabel = formatNotificationTime(item.createdAt);
 
                   return (
@@ -645,6 +666,10 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                               <div className="w-9 h-9 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center ring-1 ring-[#F59E0B]/15 shrink-0">
                                 <Trophy className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
                               </div>
+                            ) : item.kind === 'post_match_rate' ? (
+                              <div className="w-9 h-9 rounded-full bg-[#FEF0F0] text-[#C60100] flex items-center justify-center ring-1 ring-[#C60100]/15 shrink-0">
+                                <Star className="w-4 h-4 fill-[#C60100]/15" strokeWidth={2} aria-hidden="true" />
+                              </div>
                             ) : item.anonymous ? (
                               <DefaultCommentAvatar className="w-9 h-9" />
                             ) : (
@@ -672,7 +697,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                             <div className="flex items-baseline justify-between gap-2">
                               <div className="flex items-baseline gap-1.5 min-w-0">
                                 <span className="text-[14px] font-semibold text-[#141518] truncate leading-snug">
-                                  {item.actorNickname}
+                                  {actorDisplayName}
                                 </span>
                                 <span className="text-[13px] font-normal text-[#6E6E73] shrink-0 leading-snug">
                                   {actionLabel}
@@ -714,7 +739,40 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                               </p>
                             )}
 
-                            {/* Line 2C: Weekly Settlement Summary */}
+                            {/* Line 2C: Like Notification Quote */}
+                            {item.kind === 'like' && (
+                              <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[#6E6E73] min-w-0">
+                                <Lightbulb
+                                  className="w-3.5 h-3.5 text-[#D97706] shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <p className="line-clamp-1 break-words min-w-0">
+                                  {item.quoteContent ? `「${item.quoteContent}」` : `评 ${item.playerNickname}`}
+                                </p>
+                              </div>
+                            )}
+
+                            {/* Line 2D: Room Invite / Dining Application / Post-Match Rate */}
+                            {(item.kind === 'room_invite' ||
+                              item.kind === 'dining_application' ||
+                              item.kind === 'post_match_rate') && (
+                              <div className="mt-1">
+                                {item.content && (
+                                  <p className="text-[13.5px] text-[#141518] leading-[1.45] line-clamp-2 break-words">
+                                    {item.content}
+                                  </p>
+                                )}
+                                <p className="mt-0.5 text-[12px] text-[#8E8E93] truncate">
+                                  {item.kind === 'post_match_rate'
+                                    ? '点击直接进入赛后互评'
+                                    : item.roomTitle
+                                      ? `${item.roomKind === 'dining' ? '约饭局' : '球局'} · ${item.roomTitle}`
+                                      : '前往约球房查看'}
+                                </p>
+                              </div>
+                            )}
+
+                            {/* Line 2E: Weekly Settlement Summary */}
                             {item.kind === 'weekly_settlement' && (
                               <div className="mt-1">
                                 {item.content && (
@@ -723,7 +781,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                                   </p>
                                 )}
                                 <p className="mt-0.5 text-[12px] text-[#8E8E93] tabular-nums">
-                                  {item.weekKey ? `周期 ${item.weekKey}` : '上周榜单结算'}
+                                  {item.weekKey ? `周期 ${item.weekKey} · 点击查看归档榜` : '上周榜单结算'}
                                 </p>
                               </div>
                             )}

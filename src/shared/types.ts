@@ -161,6 +161,7 @@ export interface ReplyRecord {
   replyToNickname?: string;
   content: string;
   likedBy: string[];
+  canDelete?: boolean;
   createdAt: string;
 }
 
@@ -179,6 +180,7 @@ export interface CommentRecord {
   content: string;
   likedBy: string[];
   replies: ReplyRecord[];
+  canDelete?: boolean;
   createdAt: string;
 }
 
@@ -557,7 +559,15 @@ export interface AiLogsResponse {
   logs: AiUsageLogRecord[];
 }
 
-export type NotificationKind = 'rating' | 'comment' | 'reply' | 'weekly_settlement';
+export type NotificationKind =
+  | 'rating'
+  | 'comment'
+  | 'reply'
+  | 'like'
+  | 'room_invite'
+  | 'dining_application'
+  | 'post_match_rate'
+  | 'weekly_settlement';
 
 export interface UserNotification {
   id: string;
@@ -579,6 +589,16 @@ export interface UserNotification {
   averageScore?: number;
   commentId?: string;
   replyId?: string;
+  likeCount?: number;
+  /** Server-only list of liker user IDs for merged like notifications. Stripped before sending to clients. */
+  likedActorIds?: string[];
+  targetType?: 'comment' | 'reply';
+  roomId?: string;
+  roomTitle?: string;
+  roomKind?: RoomKind;
+  inviteId?: string;
+  requestId?: string;
+  applicationStatus?: 'pending' | 'approved' | 'rejected';
   content?: string;
   quoteContent?: string;
   read: boolean;

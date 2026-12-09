@@ -9,6 +9,12 @@ import {
   type PlayerCardMetaTone,
   type PlayerStyleTitle,
 } from '../shared/hotCommentTags';
+import {
+  filterRatingFeedPlayers,
+  getRatingQuickFilterLabel,
+  getTodayBasketballPlayerIds,
+  type RatingQuickFilter,
+} from '../lib/ratingFeedFilter';
 import { track } from '../lib/track';
 import { isRosterUser } from '../shared/scoring';
 import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
@@ -24,10 +30,14 @@ interface RatingFeedViewProps {
   commentsByPlayer?: Record<string, CommentRecord[]>;
   rooms?: MatchRoom[];
   roomHistory?: MatchRoom[];
+  onlineCount?: number;
   currentUserId?: string | null;
   currentDate: string;
   query: string;
+  quickFilter?: RatingQuickFilter | null;
+  pinnedPlayerIds?: ReadonlySet<string>;
   onClearQuery: () => void;
+  onClearQuickFilter?: () => void;
   onSelectPlayer: (playerId: string) => void;
   onQuickRate: (player: PlayerSummary, stars: number) => void;
   onOpenCommentComposer: (player: PlayerSummary) => void;
@@ -152,10 +162,14 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   commentsByPlayer,
   rooms,
   roomHistory,
+  onlineCount,
   currentUserId,
   currentDate,
   query,
+  quickFilter = null,
+  pinnedPlayerIds,
   onClearQuery,
+  onClearQuickFilter,
   onSelectPlayer,
   onQuickRate,
   onOpenCommentComposer,
@@ -234,30 +248,46 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   );
 
   const trimmedQuery = query.trim();
+  const hasActiveFilter = Boolean(trimmedQuery || quickFilter);
+  const activeQuickFilterLabel = quickFilter ? getRatingQuickFilterLabel(quickFilter) : '';
 
-  const filteredPlayers = useMemo(() => {
-    const q = trimmedQuery.toLowerCase();
-    const list = q
-      ? rosterPlayers.filter(
-          (p) =>
-            p.nickname.toLowerCase().includes(q) ||
-            p.account.toLowerCase().includes(q) ||
-            p.jerseyNumber.includes(q),
-        )
-      : rosterPlayers;
+  const todayBasketballPlayerIds = useMemo(
+    () => getTodayBasketballPlayerIds(rooms ?? [], roomHistory ?? [], currentDate),
+    [rooms, roomHistory, currentDate],
+  );
 
-    return [...list].sort((a, b) => {
-      if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
-      return a.account.localeCompare(b.account);
-    });
-  }, [rosterPlayers, trimmedQuery]);
+  const filteredPlayers = useMemo(
+    () =>
+      filterRatingFeedPlayers({
+        players: rosterPlayers,
+        query: trimmedQuery,
+        quickFilter,
+        currentUserId: currentUserId ?? null,
+        todayBasketballPlayerIds,
+        pinnedPlayerIds,
+      }),
+    [
+      rosterPlayers,
+      trimmedQuery,
+      quickFilter,
+      currentUserId,
+      todayBasketballPlayerIds,
+      pinnedPlayerIds,
+    ],
+  );
 
   const shortDate = currentDate.length >= 10 ? currentDate.slice(5) : currentDate;
+  const displayOnlineCount = Math.max(1, onlineCount ?? 1);
+
+  const handleClearAllFilters = () => {
+    onClearQuery();
+    onClearQuickFilter?.();
+  };
 
   return (
     <div className="min-h-full flex flex-col">
       {/* Plan Option 3 (Faithful & Compact): Velvet Crimson Tactical Header + Straight Edge, scrollable up & zero pull-down gap */}
-      {!trimmedQuery ? (
+      {!hasActiveFilter ? (
         <section
           aria-label="本周评分概览"
           className="relative z-[3] shrink-0 -mt-[1px] pt-[1px] text-white select-none"
@@ -317,12 +347,19 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
             </svg>
 
             {/* Ultra-compact single-line editorial summary (~34px height, crisp straight bottom edge) */}
-            <div className="relative z-[1] px-4 pt-[4px] pb-[10px] flex items-baseline justify-between gap-2">
+            <div className="relative z-[1] px-4 pt-[4px] pb-[10px] flex items-baseline justify-between gap-1.5">
               <h1 className="text-[15px] font-bold tracking-[-0.015em] leading-[1.25] text-white whitespace-nowrap shrink-0">
                 本周评分
               </h1>
-              <p className="min-w-0 flex items-center justify-end gap-1 text-[11px] font-medium text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden">
+              <p
+                data-testid="rating-feed-status-bar"
+                className="min-w-0 flex items-center justify-end gap-[3px] sm:gap-1 text-[10.5px] sm:text-[11px] font-medium text-white/85 tabular-nums leading-none whitespace-nowrap overflow-hidden"
+              >
                 <span className="shrink-0">{shortDate}</span>
+                <span aria-hidden="true" className="text-white/45">
+                  ·
+                </span>
+                <span className="shrink-0">{displayOnlineCount}在线</span>
                 <span aria-hidden="true" className="text-white/45">
                   ·
                 </span>
@@ -340,15 +377,34 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           </div>
         </section>
       ) : (
-        <div className="shrink-0 px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-xs text-[#6B7280] bg-[#F5F5F7]">
-          <span className="tabular-nums">
-            搜索「<strong className="text-[#141518]">{trimmedQuery}</strong>」共找到{' '}
-            {filteredPlayers.length} 位球手
+        <div
+          data-testid="rating-feed-active-filter-bar"
+          className="shrink-0 px-3.5 pt-2.5 pb-1.5 flex items-center justify-between gap-2 text-xs text-[#6B7280] bg-[#F5F5F7]"
+        >
+          <span className="tabular-nums truncate min-w-0">
+            {quickFilter && !trimmedQuery ? (
+              <>
+                筛选「<strong className="text-[#141518]">{activeQuickFilterLabel}</strong>」共{' '}
+                {filteredPlayers.length} 位球手
+              </>
+            ) : quickFilter && trimmedQuery ? (
+              <>
+                筛选「<strong className="text-[#141518]">{activeQuickFilterLabel}</strong>」·「
+                <strong className="text-[#141518]">{trimmedQuery}</strong>」共{' '}
+                {filteredPlayers.length} 位球手
+              </>
+            ) : (
+              <>
+                搜索「<strong className="text-[#141518]">{trimmedQuery}</strong>」共找到{' '}
+                {filteredPlayers.length} 位球手
+              </>
+            )}
           </span>
           <button
             type="button"
-            onClick={onClearQuery}
-            className="text-[#C60100] font-semibold hover:underline"
+            data-testid="rating-feed-clear-filter-btn"
+            onClick={handleClearAllFilters}
+            className="text-[#C60100] font-semibold hover:underline shrink-0"
           >
             清空
           </button>
@@ -361,14 +417,14 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           phase={pullPhase}
           pullDistance={pullDistance}
           isDragging={isPullDragging}
-          hasRedEdge={!trimmedQuery}
+          hasRedEdge={!hasActiveFilter}
         />
 
         {/* Clean Straight-Edge Opaque Feed Tray */}
         <div
           data-testid="rating-feed-tray"
           className={`relative z-[2] flex-1 bg-[#F5F5F7] pb-6 ${
-            !trimmedQuery ? 'pt-2.5' : 'pt-1'
+            !hasActiveFilter ? 'pt-2.5' : 'pt-1'
           } ${isPullDragging ? 'select-none' : ''}`}
           style={{
             transform:
@@ -380,7 +436,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           }}
         >
         {/* Lightweight Add-to-Home-Screen Nudge Card */}
-        {!trimmedQuery && installBanner && (
+        {!hasActiveFilter && installBanner && (
           <div className="mx-3 mb-2.5 rounded-[8px] overflow-hidden border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] [&>div]:border-b-0">
             {installBanner}
           </div>
@@ -389,11 +445,24 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
       {/* 100% Hupu-Precision Player Cards (8px crisp card radius, 4px quote radius, star zone isolated from detail nav) */}
       <section aria-label="园区球员打分列表" className="px-3 space-y-2.5">
         {filteredPlayers.length === 0 ? (
-          <div className="bg-white rounded-[8px] border border-[#EFEFF2] py-12 text-center">
-            <p className="text-sm font-medium text-[#4B5563]">没有找到匹配的球手</p>
-            <p className="text-xs text-[#9CA3AF] mt-1">
-              可尝试搜索其他昵称或注册新账号加入名单
+          <div className="bg-white rounded-[8px] border border-[#EFEFF2] py-12 px-4 text-center">
+            <p className="text-sm font-medium text-[#4B5563]">
+              {quickFilter ? `「${activeQuickFilterLabel}」暂无符合条件的球手` : '没有找到匹配的球手'}
             </p>
+            <p className="text-xs text-[#9CA3AF] mt-1">
+              {quickFilter
+                ? '可以清空筛选查看全部在册球手'
+                : '可尝试搜索其他昵称或注册新账号加入名单'}
+            </p>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={handleClearAllFilters}
+                className="mt-3 px-3.5 py-1.5 rounded-full bg-[#FEF0F0] text-[#C60100] text-xs font-semibold hover:bg-[#FDE2E2] transition-colors"
+              >
+                查看全部球手
+              </button>
+            )}
           </div>
         ) : (
           filteredPlayers.map((player) => {

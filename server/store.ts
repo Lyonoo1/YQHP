@@ -2180,10 +2180,17 @@ export class ParkHupuStore {
       const prevWeekKey = getShanghaiWeekKeyFromDateKey(this.db.currentDate);
       const archivedResult = prevWeekKey ? this.buildAndWriteWeeklyArchive(prevWeekKey) : null;
 
+      const activeRoomIds = new Set(this.db.rooms.map((r) => r.id));
       this.db.currentDate = todayKey;
       this.db.ratings = [];
       this.db.comments = [];
-      this.db.notifications = [];
+      // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知
+      this.db.notifications = (this.db.notifications ?? []).filter(
+        (n) =>
+          (n.kind === 'room_invite' || n.kind === 'dining_application') &&
+          Boolean(n.roomId) &&
+          activeRoomIds.has(n.roomId!),
+      );
 
       if (archivedResult && archivedResult.settlementTargets.length > 0) {
         const nowIso = now.toISOString();
@@ -2224,6 +2231,13 @@ export class ParkHupuStore {
         ),
       );
       this.db.roomHistory = merged.slice(0, 80);
+      for (const archivedRoom of archivedRooms) {
+        this.removePendingRoomNotifications(archivedRoom.id);
+        this.pushPostMatchRateNotifications(
+          archivedRoom,
+          archivedRoom.endedAt ?? now.toISOString(),
+        );
+      }
       changed = true;
     }
 
@@ -2233,6 +2247,7 @@ export class ParkHupuStore {
         room.status = 'playing';
         room.startedAt = room.startedAt ?? room.scheduledAt ?? now.toISOString();
         room.invites = [];
+        this.removePendingRoomNotifications(room.id);
         changed = true;
       }
     }
@@ -2671,11 +2686,17 @@ export class ParkHupuStore {
       ratingsByPlayer.set(r.playerId, list);
     }
 
+    const isSuperAdminViewer = Boolean(
+      latestCurrentUser && isSuperAdminRole(latestCurrentUser.role),
+    );
     const enrichCommentForClient = (c: CommentRecord): CommentRecord => {
       const commentAuthor = !c.anonymous ? usersById.get(c.authorId) : undefined;
+      const canDeleteComment = Boolean(
+        currentUserId && (c.authorId === currentUserId || isSuperAdminViewer),
+      );
       return {
         ...c,
-        authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
+        authorId: c.anonymous ? 'anonymous' : c.authorId,
         authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : commentAuthor?.nickname ?? c.authorNickname,
         authorJerseyNumber: c.anonymous
           ? undefined
@@ -2687,11 +2708,15 @@ export class ParkHupuStore {
         authorRole: c.anonymous ? undefined : commentAuthor?.role ?? undefined,
         authorHiddenFromRoster: c.anonymous ? undefined : Boolean(commentAuthor?.hiddenFromRoster),
         authorStars: c.anonymous ? null : c.authorStars,
+        ...(canDeleteComment ? { canDelete: true } : { canDelete: undefined }),
         replies: c.replies.map((rep) => {
           const replyAuthor = !rep.anonymous ? usersById.get(rep.authorId) : undefined;
+          const canDeleteReply = Boolean(
+            currentUserId && (rep.authorId === currentUserId || isSuperAdminViewer),
+          );
           return {
             ...rep,
-            authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
+            authorId: rep.anonymous ? 'anonymous' : rep.authorId,
             authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : replyAuthor?.nickname ?? rep.authorNickname,
             authorJerseyNumber: rep.anonymous
               ? undefined
@@ -2702,6 +2727,7 @@ export class ParkHupuStore {
             authorAvatarPreset: rep.anonymous ? undefined : resolveUserAvatarPreset(replyAuthor),
             authorRole: rep.anonymous ? undefined : replyAuthor?.role ?? undefined,
             authorHiddenFromRoster: rep.anonymous ? undefined : Boolean(replyAuthor?.hiddenFromRoster),
+            ...(canDeleteReply ? { canDelete: true } : { canDelete: undefined }),
           };
         }),
       };
@@ -2864,10 +2890,11 @@ export class ParkHupuStore {
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
           .slice(0, 60)
           .map((n) => {
-            const latestTarget = usersById.get(n.playerId);
-            if (n.anonymous || n.actorId === 'anonymous') {
+            const { likedActorIds: _strippedLikedActorIds, ...safeNotif } = n;
+            const latestTarget = usersById.get(safeNotif.playerId);
+            if (safeNotif.anonymous || safeNotif.actorId === 'anonymous') {
               return {
-                ...n,
+                ...safeNotif,
                 actorId: 'anonymous',
                 actorNickname: ANONYMOUS_DISPLAY_NAME,
                 actorJerseyNumber: undefined,
@@ -2876,31 +2903,34 @@ export class ParkHupuStore {
                 actorRole: undefined,
                 actorHiddenFromRoster: undefined,
                 anonymous: true,
-                playerNickname: latestTarget?.nickname ?? n.playerNickname,
+                playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
               };
             }
-            if (n.kind === 'weekly_settlement') {
+            if (
+              safeNotif.kind === 'weekly_settlement' ||
+              safeNotif.kind === 'post_match_rate'
+            ) {
               return {
-                ...n,
-                playerNickname: latestTarget?.nickname ?? n.playerNickname,
+                ...safeNotif,
+                playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
               };
             }
-            const latestActor = usersById.get(n.actorId);
+            const latestActor = usersById.get(safeNotif.actorId);
             return {
-              ...n,
-              actorNickname: latestActor?.nickname ?? n.actorNickname,
+              ...safeNotif,
+              actorNickname: latestActor?.nickname ?? safeNotif.actorNickname,
               actorJerseyNumber: latestActor
                 ? formatJerseyNumber(latestActor.jerseyNumber)
-                : n.actorJerseyNumber,
-              actorAvatarBg: latestActor?.avatarBg ?? n.actorAvatarBg,
+                : safeNotif.actorJerseyNumber,
+              actorAvatarBg: latestActor?.avatarBg ?? safeNotif.actorAvatarBg,
               actorAvatarPreset: latestActor
                 ? resolveUserAvatarPreset(latestActor)
-                : n.actorAvatarPreset,
-              actorRole: latestActor?.role ?? n.actorRole,
+                : safeNotif.actorAvatarPreset,
+              actorRole: latestActor?.role ?? safeNotif.actorRole,
               actorHiddenFromRoster: latestActor
                 ? Boolean(latestActor.hiddenFromRoster)
-                : n.actorHiddenFromRoster,
-              playerNickname: latestTarget?.nickname ?? n.playerNickname,
+                : safeNotif.actorHiddenFromRoster,
+              playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
             };
           })
       : [];
@@ -2952,14 +2982,21 @@ export class ParkHupuStore {
     const currentUserId = currentUser?.id ?? null;
     const usersById = new Map(this.db.users.map((u) => [u.id, u]));
 
+    const latestCurrentUser = currentUserId ? usersById.get(currentUserId) ?? null : null;
+    const isSuperAdminViewer = Boolean(
+      latestCurrentUser && isSuperAdminRole(latestCurrentUser.role),
+    );
     const playerRatings = this.db.ratings.filter((r) => r.playerId === playerId);
     const playerComments: CommentRecord[] = [];
     for (const c of this.db.comments) {
       if (c.playerId !== playerId) continue;
       const commentAuthor = !c.anonymous ? usersById.get(c.authorId) : undefined;
+      const canDeleteComment = Boolean(
+        currentUserId && (c.authorId === currentUserId || isSuperAdminViewer),
+      );
       playerComments.push({
         ...c,
-        authorId: c.anonymous && c.authorId !== currentUserId ? 'anonymous' : c.authorId,
+        authorId: c.anonymous ? 'anonymous' : c.authorId,
         authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : commentAuthor?.nickname ?? c.authorNickname,
         authorJerseyNumber: c.anonymous
           ? undefined
@@ -2971,11 +3008,15 @@ export class ParkHupuStore {
         authorRole: c.anonymous ? undefined : commentAuthor?.role ?? undefined,
         authorHiddenFromRoster: c.anonymous ? undefined : Boolean(commentAuthor?.hiddenFromRoster),
         authorStars: c.anonymous ? null : c.authorStars,
+        ...(canDeleteComment ? { canDelete: true } : { canDelete: undefined }),
         replies: c.replies.map((rep) => {
           const replyAuthor = !rep.anonymous ? usersById.get(rep.authorId) : undefined;
+          const canDeleteReply = Boolean(
+            currentUserId && (rep.authorId === currentUserId || isSuperAdminViewer),
+          );
           return {
             ...rep,
-            authorId: rep.anonymous && rep.authorId !== currentUserId ? 'anonymous' : rep.authorId,
+            authorId: rep.anonymous ? 'anonymous' : rep.authorId,
             authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : replyAuthor?.nickname ?? rep.authorNickname,
             authorJerseyNumber: rep.anonymous
               ? undefined
@@ -2986,6 +3027,7 @@ export class ParkHupuStore {
             authorAvatarPreset: rep.anonymous ? undefined : resolveUserAvatarPreset(replyAuthor),
             authorRole: rep.anonymous ? undefined : replyAuthor?.role ?? undefined,
             authorHiddenFromRoster: rep.anonymous ? undefined : Boolean(replyAuthor?.hiddenFromRoster),
+            ...(canDeleteReply ? { canDelete: true } : { canDelete: undefined }),
           };
         }),
       });
@@ -3006,6 +3048,25 @@ export class ParkHupuStore {
     };
   }
 
+  private pruneNotificationsCap(): void {
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+      return;
+    }
+    // Cap per recipient (100) and total (800) to avoid unbounded disk growth
+    const perRecipientCount = new Map<string, number>();
+    const pruned: UserNotification[] = [];
+    for (const item of this.db.notifications) {
+      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
+      if (cnt < 100) {
+        perRecipientCount.set(item.recipientId, cnt + 1);
+        pruned.push(item);
+      }
+      if (pruned.length >= 800) break;
+    }
+    this.db.notifications = pruned;
+  }
+
   private pushNotification(input: Omit<UserNotification, 'id' | 'read'>): void {
     if (!input.recipientId || (!input.anonymous && input.recipientId === input.actorId)) {
       return;
@@ -3024,19 +3085,282 @@ export class ParkHupuStore {
       read: false,
     };
     this.db.notifications.unshift(sanitized);
+    this.pruneNotificationsCap();
+  }
 
-    // Cap per recipient (100) and total (800) to avoid unbounded disk growth
-    const perRecipientCount = new Map<string, number>();
-    const pruned: UserNotification[] = [];
-    for (const item of this.db.notifications) {
-      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
-      if (cnt < 100) {
-        perRecipientCount.set(item.recipientId, cnt + 1);
-        pruned.push(item);
-      }
-      if (pruned.length >= 800) break;
+  private syncLikeNotification(params: {
+    recipientId: string;
+    actor: PublicPlayer;
+    playerId: string;
+    playerNickname: string;
+    commentId: string;
+    replyId?: string;
+    targetType: 'comment' | 'reply';
+    quoteContent: string;
+    liked: boolean;
+    nowIso: string;
+  }): void {
+    const {
+      recipientId,
+      actor,
+      playerId,
+      playerNickname,
+      commentId,
+      replyId,
+      targetType,
+      quoteContent,
+      liked,
+      nowIso,
+    } = params;
+    if (!recipientId || recipientId === 'anonymous' || recipientId === actor.id) {
+      return;
     }
-    this.db.notifications = pruned;
+    if (!this.db.users.some((u) => u.id === recipientId)) {
+      return;
+    }
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
+
+    const existingIdx = this.db.notifications.findIndex(
+      (n) =>
+        n.kind === 'like' &&
+        n.recipientId === recipientId &&
+        n.commentId === commentId &&
+        (targetType === 'reply' ? n.replyId === replyId : !n.replyId),
+    );
+
+    if (liked) {
+      const storedActor = this.db.users.find((u) => u.id === actor.id);
+      const actorNickname = storedActor?.nickname ?? actor.nickname;
+      const actorJerseyNumber = storedActor
+        ? formatJerseyNumber(storedActor.jerseyNumber)
+        : formatJerseyNumber(actor.jerseyNumber);
+      const actorAvatarBg = storedActor?.avatarBg ?? actor.avatarBg;
+      const actorAvatarPreset = storedActor
+        ? resolveUserAvatarPreset(storedActor)
+        : actor.avatarPreset;
+      const actorRole = storedActor?.role ?? actor.role;
+      const actorHiddenFromRoster = storedActor
+        ? Boolean(storedActor.hiddenFromRoster)
+        : actor.hiddenFromRoster;
+
+      if (existingIdx >= 0) {
+        const existing = this.db.notifications[existingIdx];
+        const prevIds = Array.isArray(existing.likedActorIds)
+          ? existing.likedActorIds
+          : existing.actorId
+            ? [existing.actorId]
+            : [];
+        const nextIds = [actor.id, ...prevIds.filter((id) => id !== actor.id)];
+        const updated: UserNotification = {
+          ...existing,
+          actorId: actor.id,
+          actorNickname,
+          actorJerseyNumber,
+          actorAvatarBg,
+          actorAvatarPreset,
+          actorRole,
+          actorHiddenFromRoster,
+          playerId,
+          playerNickname,
+          commentId,
+          ...(replyId ? { replyId } : {}),
+          targetType,
+          likeCount: nextIds.length,
+          likedActorIds: nextIds,
+          quoteContent: quoteContent.slice(0, 60),
+          read: false,
+          createdAt: nowIso,
+        };
+        this.db.notifications.splice(existingIdx, 1);
+        this.db.notifications.unshift(updated);
+      } else {
+        const created: UserNotification = {
+          id: `ntf_${crypto.randomUUID().slice(0, 10)}`,
+          recipientId,
+          kind: 'like',
+          actorId: actor.id,
+          actorNickname,
+          actorJerseyNumber,
+          actorAvatarBg,
+          actorAvatarPreset,
+          actorRole,
+          actorHiddenFromRoster,
+          playerId,
+          playerNickname,
+          commentId,
+          ...(replyId ? { replyId } : {}),
+          targetType,
+          likeCount: 1,
+          likedActorIds: [actor.id],
+          quoteContent: quoteContent.slice(0, 60),
+          read: false,
+          createdAt: nowIso,
+        };
+        this.db.notifications.unshift(created);
+        this.pruneNotificationsCap();
+      }
+      return;
+    }
+
+    if (existingIdx < 0) return;
+    const existing = this.db.notifications[existingIdx];
+    const prevIds = Array.isArray(existing.likedActorIds)
+      ? existing.likedActorIds
+      : existing.actorId
+        ? [existing.actorId]
+        : [];
+    const nextIds = prevIds.filter((id) => id !== actor.id);
+    const fallbackCount = Math.max(0, (existing.likeCount ?? prevIds.length) - 1);
+    const nextCount = Array.isArray(existing.likedActorIds) ? nextIds.length : fallbackCount;
+
+    if (nextCount <= 0) {
+      this.db.notifications.splice(existingIdx, 1);
+      return;
+    }
+
+    existing.likedActorIds = nextIds;
+    existing.likeCount = nextCount;
+    if (existing.actorId === actor.id && nextIds.length > 0) {
+      const nextActor = this.db.users.find((u) => u.id === nextIds[0]);
+      existing.actorId = nextIds[0];
+      if (nextActor) {
+        existing.actorNickname = nextActor.nickname;
+        existing.actorJerseyNumber = formatJerseyNumber(nextActor.jerseyNumber);
+        existing.actorAvatarBg = nextActor.avatarBg;
+        existing.actorAvatarPreset = resolveUserAvatarPreset(nextActor);
+        existing.actorRole = nextActor.role;
+        existing.actorHiddenFromRoster = Boolean(nextActor.hiddenFromRoster);
+      }
+    }
+  }
+
+  private removePendingRoomNotifications(
+    roomId: string,
+    options?: { inviteId?: string; applicantUserId?: string },
+  ): void {
+    if (!Array.isArray(this.db.notifications) || this.db.notifications.length === 0) return;
+    this.db.notifications = this.db.notifications.filter((n) => {
+      if (n.roomId !== roomId) return true;
+      if (options?.inviteId) {
+        return !(n.kind === 'room_invite' && n.inviteId === options.inviteId && !n.read);
+      }
+      if (options?.applicantUserId) {
+        return !(
+          n.kind === 'dining_application' &&
+          n.applicationStatus === 'pending' &&
+          n.actorId === options.applicantUserId &&
+          !n.read
+        );
+      }
+      if (n.kind === 'room_invite' && !n.read) return false;
+      if (n.kind === 'dining_application' && n.applicationStatus === 'pending' && !n.read) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  private markRoomInviteNotificationsRead(
+    recipientId: string,
+    roomId: string,
+    inviteId?: string,
+  ): void {
+    if (!Array.isArray(this.db.notifications)) return;
+    for (const n of this.db.notifications) {
+      if (
+        n.kind === 'room_invite' &&
+        n.recipientId === recipientId &&
+        n.roomId === roomId &&
+        (!inviteId || n.inviteId === inviteId)
+      ) {
+        n.read = true;
+      }
+    }
+  }
+
+  private markDiningApplicationPendingRead(
+    roomId: string,
+    requestId: string,
+    applicantUserId: string,
+  ): void {
+    if (!Array.isArray(this.db.notifications)) return;
+    for (const n of this.db.notifications) {
+      if (
+        n.kind === 'dining_application' &&
+        n.applicationStatus === 'pending' &&
+        n.roomId === roomId &&
+        (n.requestId === requestId || n.actorId === applicantUserId)
+      ) {
+        n.read = true;
+      }
+    }
+  }
+
+  private pushPostMatchRateNotifications(room: MatchRoom, nowIso: string): void {
+    if (isDiningRoom(room)) return;
+    const participantIdSet = new Set<string>();
+    for (const slot of room.redTeam ?? []) {
+      if (slot?.userId) participantIdSet.add(slot.userId);
+    }
+    for (const slot of room.blueTeam ?? []) {
+      if (slot?.userId) participantIdSet.add(slot.userId);
+    }
+    for (const team of room.extraTeams ?? []) {
+      for (const slot of team ?? []) {
+        if (slot?.userId) participantIdSet.add(slot.userId);
+      }
+    }
+    for (const sub of room.bench ?? []) {
+      if (sub?.userId) participantIdSet.add(sub.userId);
+    }
+
+    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+    const rosterParticipants: StoredUser[] = [];
+    for (const id of participantIdSet) {
+      const user = usersById.get(id);
+      if (user && isRosterUser(user)) {
+        rosterParticipants.push(user);
+      }
+    }
+    if (rosterParticipants.length < 2) return;
+
+    if (!Array.isArray(this.db.notifications)) {
+      this.db.notifications = [];
+    }
+
+    for (const participant of rosterParticipants) {
+      const teammates = rosterParticipants.filter((u) => u.id !== participant.id);
+      const savedRatings = room.matchRatings?.[participant.id] ?? {};
+      const unratedCount = teammates.filter((tm) => {
+        const entry = savedRatings[tm.id];
+        return !(entry && typeof entry.stars === 'number' && Number.isFinite(entry.stars));
+      }).length;
+      if (unratedCount === 0) continue;
+
+      const alreadySent = this.db.notifications.some(
+        (n) =>
+          n.kind === 'post_match_rate' &&
+          n.recipientId === participant.id &&
+          n.roomId === room.id,
+      );
+      if (alreadySent) continue;
+
+      this.pushNotification({
+        recipientId: participant.id,
+        kind: 'post_match_rate',
+        actorId: 'system_match',
+        actorNickname: '球局赛后互评',
+        playerId: participant.id,
+        playerNickname: participant.nickname,
+        roomId: room.id,
+        roomTitle: room.title,
+        roomKind: 'basketball',
+        content: `「${room.title}」已结束，还有 ${unratedCount} 位队友等你赛后评分`,
+        createdAt: nowIso,
+      });
+    }
   }
 
   public markNotificationsRead(
@@ -3702,6 +4026,19 @@ export class ParkHupuStore {
       liked = true;
     }
 
+    const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
+    this.syncLikeNotification({
+      recipientId: comment.authorId,
+      actor: author,
+      playerId: comment.playerId,
+      playerNickname: targetPlayer?.nickname ?? '球手',
+      commentId: comment.id,
+      targetType: 'comment',
+      quoteContent: comment.content,
+      liked,
+      nowIso: new Date().toISOString(),
+    });
+
     this.saveToDisk();
     return { ok: true, liked, count: comment.likedBy.length, playerId: comment.playerId };
   }
@@ -3800,6 +4137,19 @@ export class ParkHupuStore {
           reply.likedBy.push(author.id);
           liked = true;
         }
+        const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
+        this.syncLikeNotification({
+          recipientId: reply.authorId,
+          actor: author,
+          playerId: comment.playerId,
+          playerNickname: targetPlayer?.nickname ?? '球手',
+          commentId: comment.id,
+          replyId: reply.id,
+          targetType: 'reply',
+          quoteContent: reply.content,
+          liked,
+          nowIso: new Date().toISOString(),
+        });
         this.saveToDisk();
         return { ok: true, liked, count: reply.likedBy.length, playerId: comment.playerId };
       }
@@ -3815,8 +4165,8 @@ export class ParkHupuStore {
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const storedActor = this.db.users.find((u) => u.id === actor.id);
-    if (!storedActor || storedActor.role !== 'super_admin') {
-      return { ok: false, status: 403, error: '仅系统超级管理员可删除评论' };
+    if (!storedActor) {
+      return { ok: false, status: 403, error: '账号无效或已失效' };
     }
     const cleanId = String(commentId ?? '').trim();
     if (!cleanId) {
@@ -3826,7 +4176,11 @@ export class ParkHupuStore {
     if (idx < 0) {
       return { ok: false, status: 404, error: '评论不存在或已被删除' };
     }
-    const playerId = this.db.comments[idx].playerId;
+    const target = this.db.comments[idx];
+    if (target.authorId !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
+      return { ok: false, status: 403, error: '仅评论作者本人或系统超级管理员可删除评论' };
+    }
+    const playerId = target.playerId;
     this.db.comments.splice(idx, 1);
     if (Array.isArray(this.db.notifications)) {
       this.db.notifications = this.db.notifications.filter((n) => n.commentId !== cleanId);
@@ -3843,8 +4197,8 @@ export class ParkHupuStore {
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
     const storedActor = this.db.users.find((u) => u.id === actor.id);
-    if (!storedActor || storedActor.role !== 'super_admin') {
-      return { ok: false, status: 403, error: '仅系统超级管理员可删除回复' };
+    if (!storedActor) {
+      return { ok: false, status: 403, error: '账号无效或已失效' };
     }
     const cleanId = String(replyId ?? '').trim();
     if (!cleanId) {
@@ -3853,6 +4207,10 @@ export class ParkHupuStore {
     for (const comment of this.db.comments) {
       const idx = comment.replies.findIndex((r) => r.id === cleanId);
       if (idx >= 0) {
+        const targetReply = comment.replies[idx];
+        if (targetReply.authorId !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
+          return { ok: false, status: 403, error: '仅回复作者本人或系统超级管理员可删除回复' };
+        }
         comment.replies.splice(idx, 1);
         if (Array.isArray(this.db.notifications)) {
           this.db.notifications = this.db.notifications.filter((n) => n.replyId !== cleanId);
@@ -4509,6 +4867,9 @@ export class ParkHupuStore {
     };
 
     this.db.rooms[roomIdx] = updatedRoom;
+    if (nextStatus === 'playing') {
+      this.removePendingRoomNotifications(updatedRoom.id);
+    }
     this.saveToDisk();
     return { ok: true, room: updatedRoom };
   }
@@ -4547,6 +4908,7 @@ export class ParkHupuStore {
         };
         this.db.rooms.splice(roomIdx, 1);
         this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
+        this.removePendingRoomNotifications(room.id);
         this.saveToDisk();
         return { ok: true, room: archived };
       }
@@ -4558,6 +4920,7 @@ export class ParkHupuStore {
         room.startedAt = new Date().toISOString();
         room.invites = [];
         room.joinRequests = [];
+        this.removePendingRoomNotifications(room.id);
         this.saveToDisk();
         return { ok: true, room };
       }
@@ -4604,6 +4967,8 @@ export class ParkHupuStore {
       };
       this.db.rooms.splice(roomIdx, 1);
       this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
+      this.removePendingRoomNotifications(room.id);
+      this.pushPostMatchRateNotifications(archived, nowIso);
       this.saveToDisk();
       return { ok: true, room: archived };
     }
@@ -4616,6 +4981,7 @@ export class ParkHupuStore {
     room.status = 'playing';
     room.startedAt = new Date().toISOString();
     room.invites = [];
+    this.removePendingRoomNotifications(room.id);
     this.saveToDisk();
     return { ok: true, room };
   }
@@ -4680,6 +5046,7 @@ export class ParkHupuStore {
         return { ok: false, error: '已开饭的约饭局不能解散，请先结束饭局', status: 400 };
       }
       this.db.rooms.splice(idx, 1);
+      this.removePendingRoomNotifications(room.id);
       this.saveToDisk();
       return { ok: true };
     }
@@ -4690,6 +5057,7 @@ export class ParkHupuStore {
       return { ok: false, error: '进行中的球局不能删除，请先结束球局', status: 400 };
     }
     this.db.rooms.splice(idx, 1);
+    this.removePendingRoomNotifications(room.id);
     this.saveToDisk();
     return { ok: true };
   }
@@ -4792,6 +5160,22 @@ export class ParkHupuStore {
         invites: [invite, ...(room.invites ?? [])],
       };
       this.db.rooms[idx] = updatedRoom;
+      this.pushNotification({
+        recipientId: targetUser.id,
+        kind: 'room_invite',
+        actorId: liveInviter.id,
+        actorNickname: liveInviter.nickname,
+        actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
+        actorAvatarBg: liveInviter.avatarBg,
+        playerId: targetUser.id,
+        playerNickname: targetUser.nickname,
+        roomId: updatedRoom.id,
+        roomTitle: updatedRoom.title,
+        roomKind: 'dining',
+        inviteId: invite.id,
+        content: `邀请你加入约饭局「${updatedRoom.title}」`,
+        createdAt: nowIso,
+      });
       this.saveToDisk();
       return { ok: true, room: updatedRoom, inviteId: invite.id };
     }
@@ -4822,6 +5206,22 @@ export class ParkHupuStore {
     }
 
     this.db.rooms[idx] = result.room;
+    this.pushNotification({
+      recipientId: targetUser.id,
+      kind: 'room_invite',
+      actorId: liveInviter.id,
+      actorNickname: liveInviter.nickname,
+      actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
+      actorAvatarBg: liveInviter.avatarBg,
+      playerId: targetUser.id,
+      playerNickname: targetUser.nickname,
+      roomId: result.room.id,
+      roomTitle: result.room.title,
+      roomKind: 'basketball',
+      inviteId: invite.id,
+      content: `邀请你加入球局「${result.room.title}」`,
+      createdAt: nowIso,
+    });
     this.saveToDisk();
     return { ok: true, room: result.room, inviteId: invite.id };
   }
@@ -4952,6 +5352,26 @@ export class ParkHupuStore {
       joinRequests: [request, ...(room.joinRequests ?? [])],
     };
     this.db.rooms[idx] = updated;
+    const storedApplicant = this.db.users.find((u) => u.id === user.id);
+    this.pushNotification({
+      recipientId: room.creatorId,
+      kind: 'dining_application',
+      actorId: user.id,
+      actorNickname: storedApplicant?.nickname ?? user.nickname,
+      actorJerseyNumber: storedApplicant
+        ? formatJerseyNumber(storedApplicant.jerseyNumber)
+        : formatJerseyNumber(user.jerseyNumber),
+      actorAvatarBg: storedApplicant?.avatarBg ?? user.avatarBg,
+      playerId: room.creatorId,
+      playerNickname: room.creatorNickname,
+      roomId: updated.id,
+      roomTitle: updated.title,
+      roomKind: 'dining',
+      requestId: request.id,
+      applicationStatus: 'pending',
+      content: cleanNote || `申请加入约饭局「${updated.title}」`,
+      createdAt: request.createdAt,
+    });
     this.saveToDisk();
     return { ok: true, room: updated };
   }
@@ -4978,6 +5398,7 @@ export class ParkHupuStore {
       joinRequests: prev.filter((req) => req.userId !== user.id),
     };
     this.db.rooms[idx] = updated;
+    this.removePendingRoomNotifications(room.id, { applicantUserId: user.id });
     this.saveToDisk();
     return { ok: true, room: updated };
   }
@@ -5012,6 +5433,24 @@ export class ParkHupuStore {
         joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
       };
       this.db.rooms[idx] = updated;
+      this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
+      this.pushNotification({
+        recipientId: req.userId,
+        kind: 'dining_application',
+        actorId: liveActor.id,
+        actorNickname: liveActor.nickname,
+        actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
+        actorAvatarBg: liveActor.avatarBg,
+        playerId: req.userId,
+        playerNickname: req.nickname,
+        roomId: updated.id,
+        roomTitle: updated.title,
+        roomKind: 'dining',
+        requestId,
+        applicationStatus: 'rejected',
+        content: `婉拒了你的约饭局「${updated.title}」入局申请`,
+        createdAt: new Date().toISOString(),
+      });
       this.saveToDisk();
       return { ok: true, room: updated, applicantNickname: req.nickname };
     }
@@ -5030,6 +5469,7 @@ export class ParkHupuStore {
         joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
       };
       this.db.rooms[idx] = updated;
+      this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
       this.saveToDisk();
       return { ok: true, room: updated, applicantNickname: req.nickname };
     }
@@ -5042,6 +5482,7 @@ export class ParkHupuStore {
       return { ok: false, error: '申请账号已注销或无效', status: 400 };
     }
 
+    const nowIso = new Date().toISOString();
     const updated: MatchRoom = {
       ...room,
       diningMembers: [
@@ -5051,13 +5492,32 @@ export class ParkHupuStore {
           nickname: latestUser.nickname,
           jerseyNumber: formatJerseyNumber(latestUser.jerseyNumber),
           avatarBg: latestUser.avatarBg,
-          joinedAt: new Date().toISOString(),
+          joinedAt: nowIso,
         },
       ],
       joinRequests: (room.joinRequests ?? []).filter((r) => r.userId !== latestUser.id),
       invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== latestUser.id),
     };
     this.db.rooms[idx] = updated;
+    this.markDiningApplicationPendingRead(room.id, requestId, latestUser.id);
+    this.markRoomInviteNotificationsRead(latestUser.id, room.id);
+    this.pushNotification({
+      recipientId: latestUser.id,
+      kind: 'dining_application',
+      actorId: liveActor.id,
+      actorNickname: liveActor.nickname,
+      actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
+      actorAvatarBg: liveActor.avatarBg,
+      playerId: latestUser.id,
+      playerNickname: latestUser.nickname,
+      roomId: updated.id,
+      roomTitle: updated.title,
+      roomKind: 'dining',
+      requestId,
+      applicationStatus: 'approved',
+      content: `已通过你的约饭局「${updated.title}」入局申请`,
+      createdAt: nowIso,
+    });
     this.saveToDisk();
     return { ok: true, room: updated, applicantNickname: latestUser.nickname };
   }
@@ -5255,6 +5715,7 @@ export class ParkHupuStore {
         joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
       };
       this.db.rooms[roomIdx] = updated;
+      this.markRoomInviteNotificationsRead(user.id, room.id);
       this.saveToDisk();
       return { ok: true, room: updated };
     }
@@ -5271,6 +5732,7 @@ export class ParkHupuStore {
     if (action === 'decline') {
       const updated = removeRoomInvite(room, invite.id);
       this.db.rooms[roomIdx] = updated;
+      this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
       this.saveToDisk();
       return { ok: true, room: updated };
     }
@@ -5287,6 +5749,7 @@ export class ParkHupuStore {
     if (members.some((m) => m.userId === user.id)) {
       const cleaned = removeRoomInvite(room, invite.id);
       this.db.rooms[roomIdx] = cleaned;
+      this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
       this.saveToDisk();
       return { ok: true, room: cleaned };
     }
@@ -5310,6 +5773,7 @@ export class ParkHupuStore {
       joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
     };
     this.db.rooms[roomIdx] = updated;
+    this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
     this.saveToDisk();
     return { ok: true, room: updated };
   }
@@ -5337,6 +5801,7 @@ export class ParkHupuStore {
 
     if (action === 'decline') {
       this.db.rooms[idx] = removeRoomInvite(room, inviteId);
+      this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
       this.saveToDisk();
       return { ok: true, room: this.db.rooms[idx] };
     }
@@ -5376,6 +5841,7 @@ export class ParkHupuStore {
         joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
       };
       this.db.rooms[idx] = updated;
+      this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
       this.saveToDisk();
       return { ok: true, room: updated };
     }
@@ -5405,6 +5871,7 @@ export class ParkHupuStore {
     }
 
     this.db.rooms[idx] = accepted.room;
+    this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
     this.saveToDisk();
     return { ok: true, room: accepted.room };
   }
@@ -5439,6 +5906,7 @@ export class ParkHupuStore {
     }
 
     this.db.rooms[idx] = removeRoomInvite(room, inviteId);
+    this.removePendingRoomNotifications(room.id, { inviteId });
     this.saveToDisk();
     return { ok: true, room: this.db.rooms[idx] };
   }

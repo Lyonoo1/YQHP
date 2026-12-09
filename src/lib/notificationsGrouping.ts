@@ -1,6 +1,6 @@
 import type { UserNotification } from '../shared/types';
 
-export type NotificationFilter = 'all' | 'interaction' | 'rating';
+export type NotificationFilter = 'all' | 'interaction' | 'rating' | 'room';
 export type NotificationTimeBucket = 'today' | 'yesterday' | 'earlier';
 
 export interface NotificationTimeGroup<T extends { createdAt: string }> {
@@ -106,24 +106,44 @@ export function groupNotificationsByTime<T extends { createdAt: string }>(
   return groups;
 }
 
+export function isInteractionNotification(kind: UserNotification['kind']): boolean {
+  return kind === 'comment' || kind === 'reply' || kind === 'like';
+}
+
+export function isRoomNotification(kind: UserNotification['kind']): boolean {
+  return (
+    kind === 'room_invite' ||
+    kind === 'dining_application' ||
+    kind === 'post_match_rate'
+  );
+}
+
 /**
  * 计算各分类未读数量
  */
 export function countUnreadByFilter(
   notifications: readonly UserNotification[],
   serverUnreadCount: number,
-): { allUnread: number; interactionUnread: number; ratingUnread: number } {
+): {
+  allUnread: number;
+  interactionUnread: number;
+  ratingUnread: number;
+  roomUnread: number;
+} {
   let interactionUnread = 0;
   let ratingUnread = 0;
+  let roomUnread = 0;
   for (const item of notifications) {
     if (item.read) continue;
     if (item.kind === 'rating') ratingUnread += 1;
-    else if (item.kind === 'comment' || item.kind === 'reply') interactionUnread += 1;
+    else if (isInteractionNotification(item.kind)) interactionUnread += 1;
+    else if (isRoomNotification(item.kind)) roomUnread += 1;
   }
   return {
     allUnread: serverUnreadCount,
     interactionUnread,
     ratingUnread,
+    roomUnread,
   };
 }
 
@@ -140,7 +160,9 @@ export function filterNotifications(
   if (filter === 'rating') {
     base = base.filter((n) => n.kind === 'rating');
   } else if (filter === 'interaction') {
-    base = base.filter((n) => n.kind === 'comment' || n.kind === 'reply');
+    base = base.filter((n) => isInteractionNotification(n.kind));
+  } else if (filter === 'room') {
+    base = base.filter((n) => isRoomNotification(n.kind));
   }
   if (onlyUnread) {
     base = base.filter((n) => !n.read || sessionReadIds.has(n.id));

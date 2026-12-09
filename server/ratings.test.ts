@@ -183,7 +183,7 @@ test('ParkHupuStore backfills ratingDate on legacy persisted ratings without ove
   }
 });
 
-test('Only super_admin can delete comments and replies, preserving player ratings and rejecting players/admins', async () => {
+test('Authors (including anonymous) and super_admin can delete own comments/replies with zero privacy leak, while non-authors, targets, and delegated admins are rejected', async () => {
   const { canDeleteComment } = await import('../src/shared/scoring');
   const { store, cleanup } = createTempStore();
   try {
@@ -204,42 +204,65 @@ test('Only super_admin can delete comments and replies, preserving player rating
     if (!promoted.ok) return;
     const delegatedAdmin = promoted.user;
 
-    // Pure permission helper checks
+    // Pure moderation helper still checks super_admin only
     assert.equal(canDeleteComment(superAdmin), true);
     assert.equal(canDeleteComment(delegatedAdmin), false);
     assert.equal(canDeleteComment(p1Reg.user), false);
     assert.equal(canDeleteComment(null), false);
 
-    // Rate + comment + reply on target
-    assert.equal(store.ratePlayer(p1Reg.user, targetReg.user.id, 4.5, '需要审核的评论', false).ok, true);
-    const bootBefore = store.getBootstrap(superAdmin);
-    const createdComment = bootBefore.commentsByPlayer[targetReg.user.id][0];
-    assert.ok(createdComment);
-    const replyRes = store.addReply(p2Reg.user, createdComment.id, '楼下跟评一条');
+    // p1 rates + posts anonymous comment on target; p2 replies on it
+    assert.equal(store.ratePlayer(p1Reg.user, targetReg.user.id, 4.5, '匿名发的一条评语', true).ok, true);
+    const bootAsAuthor = store.getBootstrap(p1Reg.user);
+    const createdCommentForAuthor = bootAsAuthor.commentsByPlayer[targetReg.user.id][0];
+    assert.ok(createdCommentForAuthor);
+    // Strict zero privacy leak: anonymous authorId is ALWAYS redacted to 'anonymous', even to the author
+    assert.equal(createdCommentForAuthor.authorId, 'anonymous');
+    assert.equal(createdCommentForAuthor.canDelete, true);
+
+    // Other users and delegated admins do NOT get canDelete on p1's anonymous comment
+    const bootAsAdmin = store.getBootstrap(delegatedAdmin);
+    assert.equal(bootAsAdmin.commentsByPlayer[targetReg.user.id][0].authorId, 'anonymous');
+    assert.equal(bootAsAdmin.commentsByPlayer[targetReg.user.id][0].canDelete, undefined);
+
+    const bootAsTarget = store.getBootstrap(targetReg.user);
+    assert.equal(bootAsTarget.commentsByPlayer[targetReg.user.id][0].authorId, 'anonymous');
+    assert.equal(bootAsTarget.commentsByPlayer[targetReg.user.id][0].canDelete, undefined);
+
+    // Super admin sees canDelete: true for moderation while anonymous authorId remains redacted
+    const bootAsSuper = store.getBootstrap(superAdmin);
+    assert.equal(bootAsSuper.commentsByPlayer[targetReg.user.id][0].authorId, 'anonymous');
+    assert.equal(bootAsSuper.commentsByPlayer[targetReg.user.id][0].canDelete, true);
+
+    const replyRes = store.addReply(p2Reg.user, createdCommentForAuthor.id, '楼下跟评一条');
     assert.equal(replyRes.ok, true);
     if (!replyRes.ok) return;
 
-    // Regular player & delegated admin cannot delete reply or comment
-    const playerDelReply = store.deleteReply(p1Reg.user, replyRes.reply.id);
-    assert.equal(playerDelReply.ok, false);
-    if (!playerDelReply.ok) assert.equal(playerDelReply.status, 403);
+    // Non-author (p1) & target cannot delete p2's reply
+    const p1DelOtherReply = store.deleteReply(p1Reg.user, replyRes.reply.id);
+    assert.equal(p1DelOtherReply.ok, false);
+    if (!p1DelOtherReply.ok) assert.equal(p1DelOtherReply.status, 403);
 
-    const adminDelReply = store.deleteReply(delegatedAdmin, replyRes.reply.id);
-    assert.equal(adminDelReply.ok, false);
-    if (!adminDelReply.ok) assert.equal(adminDelReply.status, 403);
+    const targetDelOtherReply = store.deleteReply(targetReg.user, replyRes.reply.id);
+    assert.equal(targetDelOtherReply.ok, false);
+    if (!targetDelOtherReply.ok) assert.equal(targetDelOtherReply.status, 403);
 
-    const adminDelComment = store.deleteComment(delegatedAdmin, createdComment.id);
-    assert.equal(adminDelComment.ok, false);
-    if (!adminDelComment.ok) assert.equal(adminDelComment.status, 403);
+    // Delegated admin & target cannot delete p1's comment
+    const adminDelOtherComment = store.deleteComment(delegatedAdmin, createdCommentForAuthor.id);
+    assert.equal(adminDelOtherComment.ok, false);
+    if (!adminDelOtherComment.ok) assert.equal(adminDelOtherComment.status, 403);
 
-    // Even a spoofed role on a non-super_admin user object is blocked by server-side DB lookup
-    const spoofed = store.deleteComment({ ...p1Reg.user, role: 'super_admin' }, createdComment.id);
+    const targetDelOtherComment = store.deleteComment(targetReg.user, createdCommentForAuthor.id);
+    assert.equal(targetDelOtherComment.ok, false);
+    if (!targetDelOtherComment.ok) assert.equal(targetDelOtherComment.status, 403);
+
+    // Even a spoofed role on a non-author user object is blocked by server-side DB lookup
+    const spoofed = store.deleteComment({ ...delegatedAdmin, role: 'super_admin' }, createdCommentForAuthor.id);
     assert.equal(spoofed.ok, false);
     if (!spoofed.ok) assert.equal(spoofed.status, 403);
 
-    // Super admin deletes nested reply -> parent comment remains, reply removed
-    const saDelReply = store.deleteReply(superAdmin, replyRes.reply.id);
-    assert.equal(saDelReply.ok, true);
+    // Reply author (p2) CAN delete own reply
+    const selfDelReply = store.deleteReply(p2Reg.user, replyRes.reply.id);
+    assert.equal(selfDelReply.ok, true);
     let bootAfter = store.getBootstrap(superAdmin);
     assert.equal(bootAfter.commentsByPlayer[targetReg.user.id].length, 1);
     assert.equal(bootAfter.commentsByPlayer[targetReg.user.id][0].replies.length, 0);
@@ -249,14 +272,21 @@ test('Only super_admin can delete comments and replies, preserving player rating
     assert.equal(missingReply.ok, false);
     if (!missingReply.ok) assert.equal(missingReply.status, 404);
 
-    // Super admin deletes top-level comment -> comment removed, rating preserved!
-    const saDelComment = store.deleteComment(superAdmin, createdComment.id);
-    assert.equal(saDelComment.ok, true);
+    // Anonymous comment author (p1) CAN delete own anonymous comment -> comment removed, rating preserved!
+    const selfDelComment = store.deleteComment(p1Reg.user, createdCommentForAuthor.id);
+    assert.equal(selfDelComment.ok, true);
     bootAfter = store.getBootstrap(superAdmin);
     assert.equal(bootAfter.commentsByPlayer[targetReg.user.id].length, 0);
     const targetSummary = bootAfter.players.find((p) => p.id === targetReg.user.id)!;
     assert.equal(targetSummary.ratingCount, 1);
     assert.equal(targetSummary.averageScore, 9);
+
+    // Super admin can still moderate another player's comment
+    assert.equal(store.addComment(p1Reg.user, targetReg.user.id, '超管可删评语', false).ok, true);
+    const modCommentId = store.getBootstrap(superAdmin).commentsByPlayer[targetReg.user.id][0].id;
+    const saDelComment = store.deleteComment(superAdmin, modCommentId);
+    assert.equal(saDelComment.ok, true);
+    assert.equal(store.getBootstrap(superAdmin).commentsByPlayer[targetReg.user.id].length, 0);
   } finally {
     cleanup();
   }

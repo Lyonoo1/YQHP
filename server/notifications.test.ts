@@ -288,5 +288,221 @@ test('simulateNotifications creates isolated mock alerts and clearSimulatedNotif
   }
 });
 
+test('Like notifications skip self-like, merge multiple likers, decrement without marking unread on unlike, and prune on zero or comment deletion', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const author = store.register({ nickname: '发评作者', account: 'LK01', password: 'password123' });
+    const target = store.register({ nickname: '被评球员', account: 'LK02', password: 'password123' });
+    const liker1 = store.register({ nickname: '点亮甲', account: 'LK03', password: 'password123' });
+    const liker2 = store.register({ nickname: '点亮乙', account: 'LK04', password: 'password123' });
+    assert.equal(author.ok && target.ok && liker1.ok && liker2.ok, true);
+    if (!author.ok || !target.ok || !liker1.ok || !liker2.ok) return;
+
+    const cRes = store.addComment(author.user, target.user.id, '今天这记绝杀太硬了', false);
+    assert.equal(cRes.ok, true);
+    const commentId = store.getBootstrap(author.user).commentsByPlayer[target.user.id][0].id;
+
+    // Self-like does NOT create a notification
+    assert.equal(store.toggleCommentLike(author.user, commentId).ok, true);
+    assert.equal(store.getBootstrap(author.user).notifications?.length ?? 0, 0);
+
+    // liker1 likes -> creates 1 unread like notification
+    assert.equal(store.toggleCommentLike(liker1.user, commentId).ok, true);
+    let boot = store.getBootstrap(author.user);
+    assert.equal(boot.notifications?.length, 1);
+    const firstNotif = boot.notifications![0];
+    assert.equal(firstNotif.kind, 'like');
+    assert.equal(firstNotif.actorNickname, '点亮甲');
+    assert.equal(firstNotif.likeCount, 1);
+    assert.equal(firstNotif.read, false);
+    assert.equal(firstNotif.likedActorIds, undefined); // stripped in public projection
+
+    // Mark it read, then liker2 likes -> merged into SAME notification, updated to likeCount=2, unread=true
+    assert.equal(store.markNotificationsRead(author.user, { notificationId: firstNotif.id }).ok, true);
+    assert.equal(store.toggleCommentLike(liker2.user, commentId).ok, true);
+    boot = store.getBootstrap(author.user);
+    assert.equal(boot.notifications?.length, 1);
+    assert.equal(boot.notifications![0].id, firstNotif.id);
+    assert.equal(boot.notifications![0].actorNickname, '点亮乙');
+    assert.equal(boot.notifications![0].likeCount, 2);
+    assert.equal(boot.notifications![0].read, false);
+
+    // Mark read again, then liker2 unlikes -> decrements to 1, stays READ (does not re-mark unread)
+    assert.equal(store.markNotificationsRead(author.user, { notificationId: firstNotif.id }).ok, true);
+    assert.equal(store.toggleCommentLike(liker2.user, commentId).ok, true);
+    boot = store.getBootstrap(author.user);
+    assert.equal(boot.notifications?.length, 1);
+    assert.equal(boot.notifications![0].likeCount, 1);
+    assert.equal(boot.notifications![0].actorNickname, '点亮甲');
+    assert.equal(boot.notifications![0].read, true);
+
+    // liker1 unlikes -> count reaches 0 -> notification automatically removed
+    assert.equal(store.toggleCommentLike(liker1.user, commentId).ok, true);
+    boot = store.getBootstrap(author.user);
+    assert.equal(boot.notifications?.length ?? 0, 0);
+
+    // Like again, then author deletes own comment -> like notification pruned
+    assert.equal(store.toggleCommentLike(liker1.user, commentId).ok, true);
+    assert.equal(store.getBootstrap(author.user).notifications?.length, 1);
+    assert.equal(store.deleteComment(author.user, commentId).ok, true);
+    assert.equal(store.getBootstrap(author.user).notifications?.length ?? 0, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Room invite, dining application, post-match rate, and Monday rollover retention work end-to-end', () => {
+  const { store, cleanup } = createTempStore();
+  try {
+    const superLogin = store.login('yadmin', 'yqhp');
+    assert.equal(superLogin.ok, true);
+    if (!superLogin.ok) return;
+
+    const host = store.register({ nickname: '房主大刘', account: 'RM01', password: 'password123' });
+    const p2 = store.register({ nickname: '队友阿强', account: 'RM02', password: 'password123' });
+    const p3 = store.register({ nickname: '吃货小陈', account: 'RM03', password: 'password123' });
+    assert.equal(host.ok && p2.ok && p3.ok, true);
+    if (!host.ok || !p2.ok || !p3.ok) return;
+
+    // Grant dining permission to host
+    const granted = store.adminUpdateUser(superLogin.user, host.user.id, { canCreateDining: true });
+    assert.equal(granted.ok, true);
+    if (!granted.ok) return;
+    const hostUser = granted.user;
+
+    const futureSchedule = '2026-12-20T19:00:00+08:00';
+    const nextMonday = new Date('2026-12-14T00:05:00+08:00'); // Monday after current week 2026-12-09
+
+    // 1. Basketball room invite -> p2 receives room_invite; cancelling removes unread invite notif
+    const bballRes = store.createRoom(hostUser, {
+      title: '晚场3v3',
+      mode: 'half_3v3',
+      courtNote: 'A场',
+      scheduledAt: futureSchedule,
+    });
+    assert.equal(bballRes.ok, true);
+    if (!bballRes.ok) return;
+
+    const invRes = store.inviteToRoom(hostUser, bballRes.room.id, p2.user.id, 'red');
+    assert.equal(invRes.ok, true);
+    let p2Notifs = store.getBootstrap(p2.user).notifications ?? [];
+    assert.equal(
+      p2Notifs.filter((n) => n.kind === 'room_invite' && n.roomId === bballRes.room.id).length,
+      1,
+    );
+
+    const inviteId = store
+      .getBootstrap(hostUser)
+      .rooms.find((r) => r.id === bballRes.room.id)!
+      .invites![0].id;
+    assert.equal(store.cancelRoomInvite(hostUser, bballRes.room.id, inviteId).ok, true);
+    p2Notifs = store.getBootstrap(p2.user).notifications ?? [];
+    assert.equal(
+      p2Notifs.filter((n) => n.kind === 'room_invite' && n.roomId === bballRes.room.id).length,
+      0,
+    );
+
+    // Re-invite p2 and cross Monday 00:00 -> active room invite notification MUST survive rollover
+    assert.equal(store.inviteToRoom(hostUser, bballRes.room.id, p2.user.id, 'red').ok, true);
+    // Also create a regular comment notification this week -> should be cleared on Monday rollover
+    assert.equal(store.addComment(hostUser, p2.user.id, '本周评语', false).ok, true);
+
+    const p2AfterRollover = store.getBootstrap(p2.user, nextMonday).notifications ?? [];
+    assert.equal(
+      p2AfterRollover.some((n) => n.kind === 'room_invite' && n.roomId === bballRes.room.id),
+      true,
+    );
+    assert.equal(
+      p2AfterRollover.some((n) => n.kind === 'comment'),
+      false,
+    );
+
+    // 2. Dining room application pending -> withdraw cleans up -> re-apply -> approve notifies applicant
+    const diningRes = store.createRoom(hostUser, {
+      title: '赛后烤肉局',
+      mode: 'dining',
+      courtNote: '东门烧烤',
+      scheduledAt: futureSchedule,
+      diningCapacity: 6,
+    });
+    assert.equal(diningRes.ok, true);
+    if (!diningRes.ok) return;
+
+    const req1 = store.requestJoinDining(p3.user, diningRes.room.id, '带饮料来');
+    assert.equal(req1.ok, true);
+    let hostNotifs = store.getBootstrap(hostUser).notifications ?? [];
+    assert.equal(
+      hostNotifs.some(
+        (n) =>
+          n.kind === 'dining_application' &&
+          n.roomId === diningRes.room.id &&
+          n.applicationStatus === 'pending',
+      ),
+      true,
+    );
+
+    // Withdraw cleans up unread pending notification for host
+    assert.equal(store.withdrawDiningJoinRequest(p3.user, diningRes.room.id).ok, true);
+    hostNotifs = store.getBootstrap(hostUser).notifications ?? [];
+    assert.equal(
+      hostNotifs.some((n) => n.kind === 'dining_application' && n.roomId === diningRes.room.id),
+      false,
+    );
+
+    // Re-apply and approve -> applicant receives approved notification
+    assert.equal(store.requestJoinDining(p3.user, diningRes.room.id, '再来一次').ok, true);
+    const reqId = store
+      .getBootstrap(hostUser)
+      .rooms.find((r) => r.id === diningRes.room.id)!
+      .joinRequests![0].id;
+    assert.equal(
+      store.respondDiningJoinRequest(hostUser, diningRes.room.id, reqId, 'approve').ok,
+      true,
+    );
+    const p3Notifs = store.getBootstrap(p3.user).notifications ?? [];
+    assert.equal(
+      p3Notifs.some(
+        (n) =>
+          n.kind === 'dining_application' &&
+          n.roomId === diningRes.room.id &&
+          n.applicationStatus === 'approved',
+      ),
+      true,
+    );
+
+    // 3. Post-match rate notification when basketball room ends (both roster participants notified once; dining excluded)
+    const p2InvId = store
+      .getBootstrap(p2.user)
+      .rooms.find((r) => r.id === bballRes.room.id)!
+      .invites![0].id;
+    assert.equal(
+      store.respondToRoomInvite(p2.user, bballRes.room.id, p2InvId, 'accept').ok,
+      true,
+    );
+
+    assert.equal(store.updateRoomStatus(hostUser, bballRes.room.id, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(hostUser, bballRes.room.id, 'ended').ok, true);
+    const hostPostMatch = (store.getBootstrap(hostUser).notifications ?? []).filter(
+      (n) => n.kind === 'post_match_rate' && n.roomId === bballRes.room.id,
+    );
+    const p2PostMatch = (store.getBootstrap(p2.user).notifications ?? []).filter(
+      (n) => n.kind === 'post_match_rate' && n.roomId === bballRes.room.id,
+    );
+    assert.equal(hostPostMatch.length, 1);
+    assert.equal(p2PostMatch.length, 1);
+
+    // Ending dining room must NOT emit post_match_rate
+    assert.equal(store.updateRoomStatus(hostUser, diningRes.room.id, 'playing').ok, true);
+    assert.equal(store.updateRoomStatus(hostUser, diningRes.room.id, 'ended').ok, true);
+    const diningPostMatch = (store.getBootstrap(hostUser).notifications ?? []).filter(
+      (n) => n.kind === 'post_match_rate' && n.roomId === diningRes.room.id,
+    );
+    assert.equal(diningPostMatch.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+
 
 

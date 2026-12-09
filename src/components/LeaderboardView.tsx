@@ -1,16 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, ChevronDown, ChevronRight, Clock, Flame } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, ChevronDown, ChevronRight, Clock, Flame, Lightbulb, Share2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { track } from '../lib/track';
 import { isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
+  CommentRecord,
+  CommentSnapshot,
   LeaderboardSort,
   PlayerSummary,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
 } from '../shared/types';
-import { PlayerAvatar } from './PlayerAvatar';
-import { StarDisplay } from './StarRating';
+import { BottomSheetModal } from './BottomSheetModal';
+import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
+import { PlayerPosterModal } from './PlayerPosterModal';
+import { PlumpStarSvg, StarDisplay } from './StarRating';
+
+export interface ArchiveFocusRequest {
+  weekKey: string;
+  highlightPlayerId?: string;
+  seq: number;
+}
 
 interface LeaderboardViewProps {
   players: PlayerSummary[];
@@ -19,6 +29,9 @@ interface LeaderboardViewProps {
   msUntilReset?: number;
   weeklyArchives?: WeeklyArchiveIndexItem[];
   sortMode: LeaderboardSort;
+  focusArchiveRequest?: ArchiveFocusRequest | null;
+  onFocusArchiveHandled?: () => void;
+  onToast?: (msg: string) => void;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (playerId: string) => void;
 }
@@ -33,6 +46,29 @@ const SETTLEMENT_COUNTDOWN_WINDOW_MS = 28 * 60 * 60 * 1000;
 
 let cachedLeaderboardArchives: WeeklyArchiveIndexItem[] | null = null;
 
+function mapArchiveTopCommentToRecords(
+  player: PlayerSummary,
+  archive: WeeklyArchive,
+): CommentRecord[] {
+  const tc = player.topComment;
+  if (!tc) return [];
+  const likesCount = Math.max(0, Math.floor(tc.likeCount ?? 0));
+  return [
+    {
+      id: tc.id,
+      playerId: player.id,
+      authorId: tc.anonymous ? 'anonymous' : 'archive_author',
+      authorNickname: tc.anonymous ? '匿名球友' : tc.authorNickname,
+      anonymous: Boolean(tc.anonymous),
+      authorStars: null,
+      content: tc.content,
+      likedBy: Array.from({ length: likesCount }, (_, idx) => `archive_like_${idx}`),
+      replies: [],
+      createdAt: archive.range.end,
+    },
+  ];
+}
+
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
   currentDate: _currentDate,
@@ -40,6 +76,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   msUntilReset,
   weeklyArchives,
   sortMode,
+  focusArchiveRequest,
+  onFocusArchiveHandled,
+  onToast,
   onSelectPlayer,
   onViewActivity,
 }) => {
@@ -51,6 +90,27 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
   const [loadingArchive, setLoadingArchive] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [highlightedArchivePlayerId, setHighlightedArchivePlayerId] = useState<string | null>(null);
+  const [snapshotTarget, setSnapshotTarget] = useState<{
+    player: PlayerSummary;
+    rank: number;
+  } | null>(null);
+  const [posterTarget, setPosterTarget] = useState<{
+    player: PlayerSummary;
+    archive: WeeklyArchive;
+  } | null>(null);
+
+  const lastHandledFocusSeqRef = useRef<number>(0);
+  const pendingHighlightRef = useRef<{ weekKey: string; playerId: string } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (Array.isArray(weeklyArchives)) {
@@ -81,6 +141,58 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
+  // Handle deep-link from weekly_settlement notification
+  useEffect(() => {
+    if (!focusArchiveRequest || focusArchiveRequest.seq <= 0) return;
+    if (lastHandledFocusSeqRef.current === focusArchiveRequest.seq) return;
+    lastHandledFocusSeqRef.current = focusArchiveRequest.seq;
+
+    const targetWeekKey = focusArchiveRequest.weekKey.trim();
+    const targetPlayerId = focusArchiveRequest.highlightPlayerId?.trim();
+    if (!targetWeekKey) {
+      onToast?.('暂无该周期的归档榜单');
+      onFocusArchiveHandled?.();
+      return;
+    }
+
+    if (targetPlayerId) {
+      pendingHighlightRef.current = { weekKey: targetWeekKey, playerId: targetPlayerId };
+    } else {
+      pendingHighlightRef.current = null;
+    }
+
+    if (archiveCache[targetWeekKey]) {
+      setSelectedWeekKey(targetWeekKey);
+      onFocusArchiveHandled?.();
+      return;
+    }
+
+    let active = true;
+    setLoadingArchive(true);
+    api
+      .getArchive(targetWeekKey)
+      .then((archive) => {
+        if (!active) return;
+        setArchiveCache((prev) => ({ ...prev, [targetWeekKey]: archive }));
+        setSelectedWeekKey(targetWeekKey);
+        track('archive_view', { week_key: targetWeekKey });
+      })
+      .catch(() => {
+        if (!active) return;
+        pendingHighlightRef.current = null;
+        onToast?.('暂无该周期的归档榜单');
+      })
+      .finally(() => {
+        if (!active) return;
+        setLoadingArchive(false);
+        onFocusArchiveHandled?.();
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [focusArchiveRequest, archiveCache, onFocusArchiveHandled, onToast]);
+
   useEffect(() => {
     if (selectedWeekKey === 'current' || archiveCache[selectedWeekKey]) return;
     let active = true;
@@ -95,6 +207,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       .catch(() => {
         if (active) {
           setSelectedWeekKey('current');
+          onToast?.('暂无该周期的归档榜单');
         }
       })
       .finally(() => {
@@ -105,10 +218,39 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return () => {
       active = false;
     };
-  }, [selectedWeekKey, archiveCache]);
+  }, [selectedWeekKey, archiveCache, onToast]);
 
   const isArchiveMode = selectedWeekKey !== 'current';
   const activeArchive = isArchiveMode ? archiveCache[selectedWeekKey] ?? null : null;
+
+  // Scroll to highlighted player and flash red border for 2.4s once archive renders
+  useEffect(() => {
+    if (!isArchiveMode || !activeArchive) return;
+    const pending = pendingHighlightRef.current;
+    if (!pending || pending.weekKey !== activeArchive.weekKey) return;
+    pendingHighlightRef.current = null;
+
+    const targetId = pending.playerId;
+    const scrollTimer = window.setTimeout(() => {
+      const selector = `[data-archive-player-id="${CSS.escape(targetId)}"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedArchivePlayerId(targetId);
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current);
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedArchivePlayerId((curr) => (curr === targetId ? null : curr));
+          highlightTimerRef.current = null;
+        }, 2400);
+      }
+    }, 120);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+    };
+  }, [isArchiveMode, activeArchive]);
 
   const sourcePlayers = useMemo(() => {
     if (isArchiveMode) {
@@ -121,6 +263,28 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     () => sortLeaderboard(sourcePlayers, sortMode),
     [sourcePlayers, sortMode],
   );
+
+  const archiveRankByPlayerId = useMemo(() => {
+    const map = new Map<string, { player: PlayerSummary; rank: number }>();
+    if (!isArchiveMode) return map;
+    ranked.forEach((p, idx) => {
+      map.set(p.id, { player: p, rank: idx + 1 });
+    });
+    return map;
+  }, [isArchiveMode, ranked]);
+
+  const playerLookupByNickname = useMemo(() => {
+    const map = new Map<string, PlayerSummary>();
+    for (const p of players) {
+      map.set(p.nickname, p);
+    }
+    if (activeArchive) {
+      for (const p of activeArchive.players) {
+        if (!map.has(p.nickname)) map.set(p.nickname, p);
+      }
+    }
+    return map;
+  }, [players, activeArchive]);
 
   const podiumCandidates = useMemo(
     () => ranked.filter((p) => !p.belowThreshold).slice(0, 3),
@@ -176,8 +340,54 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const selectedWeekLabel = useMemo(() => {
     if (selectedWeekKey === 'current') return '本周实时';
     const matched = archives.find((item) => item.weekKey === selectedWeekKey);
-    return matched ? `${matched.range.start.slice(5)} ~ ${matched.range.end.slice(5)}` : '往期榜单';
-  }, [selectedWeekKey, archives]);
+    if (matched) return `${matched.range.start.slice(5)} ~ ${matched.range.end.slice(5)}`;
+    if (activeArchive) {
+      return `${activeArchive.range.start.slice(5)} ~ ${activeArchive.range.end.slice(5)}`;
+    }
+    return '往期榜单';
+  }, [selectedWeekKey, archives, activeArchive]);
+
+  const archivePeriodCompact = activeArchive
+    ? `${activeArchive.range.start.slice(5)} ~ ${activeArchive.range.end.slice(5)}`
+    : '';
+  const archivePosterDate = activeArchive
+    ? `${activeArchive.range.start.slice(5)}~${activeArchive.range.end.slice(5)}`
+    : '';
+
+  const openArchiveSnapshotByPlayerId = (playerId: string) => {
+    const matched = archiveRankByPlayerId.get(playerId);
+    if (matched) {
+      setSnapshotTarget(matched);
+      return;
+    }
+    if (activeArchive) {
+      const idx = activeArchive.players.findIndex((p) => p.id === playerId);
+      if (idx >= 0) {
+        setSnapshotTarget({ player: activeArchive.players[idx], rank: idx + 1 });
+      }
+    }
+  };
+
+  const renderArchiveTopCommentAvatar = (comment: CommentSnapshot) => {
+    if (comment.anonymous) {
+      return <DefaultCommentAvatar className="w-7 h-7" />;
+    }
+    const matchedAuthor = playerLookupByNickname.get(comment.authorNickname);
+    if (matchedAuthor) {
+      return (
+        <PlayerAvatar
+          nickname={matchedAuthor.nickname}
+          jerseyNumber={matchedAuthor.jerseyNumber}
+          avatarBg={matchedAuthor.avatarBg}
+          avatarPreset={matchedAuthor.avatarPreset}
+          role={matchedAuthor.role}
+          size="xs"
+          shape="circle"
+        />
+      );
+    }
+    return <DefaultCommentAvatar className="w-7 h-7" />;
+  };
 
   return (
     <div className="px-3 pt-2.5 pb-6 space-y-2.5">
@@ -199,7 +409,10 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           {isArchiveMode && activeArchive && (
             <button
               type="button"
-              onClick={() => setSelectedWeekKey('current')}
+              onClick={() => {
+                setSelectedWeekKey('current');
+                setSnapshotTarget(null);
+              }}
               className="text-[#C60100] font-semibold shrink-0 hover:underline"
             >
               回本周
@@ -218,6 +431,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                 onChange={(e) => {
                   const nextKey = e.target.value;
                   setSelectedWeekKey(nextKey);
+                  setSnapshotTarget(null);
                   if (nextKey !== 'current') {
                     track('archive_view', { week_key: nextKey });
                   }
@@ -236,7 +450,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           ) : (
             <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-semibold text-[#141518] tabular-nums">
               <Calendar className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
-              <span>本周实时</span>
+              <span>{selectedWeekLabel}</span>
             </span>
           )}
         </div>
@@ -270,29 +484,24 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                 player ? (
                   <article
                     key={player.id}
-                    className={`bg-white rounded-2xl border ${ring} px-2.5 flex flex-col items-center text-center ${
-                      rank === 1 ? 'py-4 shadow-sm' : 'py-3'
-                    }`}
+                    data-archive-player-id={isArchiveMode ? player.id : undefined}
+                    className={`bg-white rounded-2xl border px-2.5 flex flex-col items-center text-center transition-all duration-300 ${
+                      isArchiveMode && highlightedArchivePlayerId === player.id
+                        ? 'border-[#C60100] ring-2 ring-[#C60100]/75 bg-[#FFF5F5]'
+                        : ring
+                    } ${rank === 1 ? 'py-4 shadow-sm' : 'py-3'}`}
                   >
-                    <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
-                      NO.{rank}
-                    </span>
                     {isArchiveMode ? (
-                      <PlayerAvatar
-                        nickname={player.nickname}
-                        jerseyNumber={player.jerseyNumber}
-                        avatarBg={player.avatarBg}
-                        avatarPreset={player.avatarPreset}
-                        role={player.role}
-                        size={rank === 1 ? 'lg' : 'md'}
-                      />
-                    ) : (
                       <button
                         type="button"
-                        onClick={() => onViewActivity(player.id)}
-                        aria-label={`查看 ${player.nickname} 的个人活动记录`}
-                        className="rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                        data-testid={`archive-player-card-${player.id}`}
+                        onClick={() => setSnapshotTarget({ player, rank })}
+                        aria-label={`查看第${rank}名 ${player.nickname} 当周归档快照`}
+                        className="w-full flex flex-col items-center text-center active:opacity-80"
                       >
+                        <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
+                          NO.{rank}
+                        </span>
                         <PlayerAvatar
                           nickname={player.nickname}
                           jerseyNumber={player.jerseyNumber}
@@ -301,39 +510,57 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                           role={player.role}
                           size={rank === 1 ? 'lg' : 'md'}
                         />
+                        <div className="w-full flex flex-col items-center mt-2">
+                          <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
+                            {player.nickname}
+                          </span>
+                          <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
+                            {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                          </span>
+                          <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
+                            热度 {player.heatScore}
+                          </span>
+                        </div>
                       </button>
-                    )}
-                    {isArchiveMode ? (
-                      <div className="w-full flex flex-col items-center mt-2">
-                        <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
-                          {player.nickname}
-                        </span>
-                        <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
-                          {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                        </span>
-                        <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
-                          热度 {player.heatScore}
-                        </span>
-                      </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => onSelectPlayer(player.id)}
-                        aria-label={`第${rank}名 ${player.nickname}，评分 ${
-                          player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
-                        }`}
-                        className="w-full flex flex-col items-center mt-2 active:opacity-80"
-                      >
-                        <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
-                          {player.nickname}
+                      <>
+                        <span className={`font-score text-lg font-extrabold leading-none mb-2 ${tone}`}>
+                          NO.{rank}
                         </span>
-                        <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
-                          {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                        </span>
-                        <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
-                          热度 {player.heatScore}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onViewActivity(player.id)}
+                          aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                          className="rounded-xl hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                        >
+                          <PlayerAvatar
+                            nickname={player.nickname}
+                            jerseyNumber={player.jerseyNumber}
+                            avatarBg={player.avatarBg}
+                            avatarPreset={player.avatarPreset}
+                            role={player.role}
+                            size={rank === 1 ? 'lg' : 'md'}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectPlayer(player.id)}
+                          aria-label={`第${rank}名 ${player.nickname}，评分 ${
+                            player.averageScore !== null ? player.averageScore.toFixed(1) : '暂无'
+                          }`}
+                          className="w-full flex flex-col items-center mt-2 active:opacity-80"
+                        >
+                          <span className="text-xs font-semibold text-[#1D1D1F] truncate w-full">
+                            {player.nickname}
+                          </span>
+                          <span className="text-[22px] font-medium tracking-[-0.02em] tabular-nums text-[#C60100] leading-[1.08] mt-1">
+                            {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                          </span>
+                          <span className="text-[11px] text-[#86868B] mt-1 tabular-nums">
+                            热度 {player.heatScore}
+                          </span>
+                        </button>
+                      </>
                     )}
                   </article>
                 ) : (
@@ -362,31 +589,30 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
             {rest.map((player, idx) => {
               const rank = podiumCandidates.length + idx + 1;
               const dimmedClass = player.belowThreshold ? 'opacity-50' : '';
+              const isHighlighted =
+                isArchiveMode && highlightedArchivePlayerId === player.id;
               return (
                 <div
                   key={player.id}
-                  className={`w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFBFD] transition-colors ${dimmedClass}`}
+                  data-archive-player-id={isArchiveMode ? player.id : undefined}
+                  className={`w-full min-h-[64px] px-3.5 py-2.5 flex items-center justify-between gap-3 transition-all duration-300 ${
+                    isHighlighted
+                      ? 'bg-[#FFF5F5] ring-2 ring-inset ring-[#C60100]'
+                      : 'hover:bg-[#FAFBFD]'
+                  } ${dimmedClass}`}
                 >
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
-                      {rank}
-                    </span>
-                    {isArchiveMode ? (
-                      <PlayerAvatar
-                        nickname={player.nickname}
-                        jerseyNumber={player.jerseyNumber}
-                        avatarBg={player.avatarBg}
-                        avatarPreset={player.avatarPreset}
-                        role={player.role}
-                        size="sm"
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onViewActivity(player.id)}
-                        aria-label={`查看 ${player.nickname} 的个人活动记录`}
-                        className="rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all shrink-0"
-                      >
+                  {isArchiveMode ? (
+                    <button
+                      type="button"
+                      data-testid={`archive-player-card-${player.id}`}
+                      onClick={() => setSnapshotTarget({ player, rank })}
+                      aria-label={`查看第${rank}名 ${player.nickname} 当周归档快照`}
+                      className="w-full flex items-center justify-between gap-3 min-w-0 text-left active:opacity-80"
+                    >
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
+                          {rank}
+                        </span>
                         <PlayerAvatar
                           nickname={player.nickname}
                           jerseyNumber={player.jerseyNumber}
@@ -395,45 +621,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                           role={player.role}
                           size="sm"
                         />
-                      </button>
-                    )}
-                  </div>
-
-                  {isArchiveMode ? (
-                    <div className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
-                            {player.nickname}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#86868B] tabular-nums mt-0.5 truncate whitespace-nowrap">
-                          热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
-                        </p>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="text-right">
-                          <span
-                            className={`text-[21px] font-medium tracking-[-0.02em] tabular-nums leading-[1.08] ${
-                              player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
-                            }`}
-                          >
-                            {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
-                          </span>
-                          <div className="mt-0.5 flex justify-end">
-                            <StarDisplay score={player.averageScore} size="xs" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onSelectPlayer(player.id)}
-                      aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
-                      className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left active:opacity-80"
-                    >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
@@ -461,14 +650,327 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                         <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
                       </div>
                     </button>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="w-6 text-center font-score text-lg font-bold text-[#6B7280] shrink-0">
+                          {rank}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onViewActivity(player.id)}
+                          aria-label={`查看 ${player.nickname} 的个人活动记录`}
+                          className="rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all shrink-0"
+                        >
+                          <PlayerAvatar
+                            nickname={player.nickname}
+                            jerseyNumber={player.jerseyNumber}
+                            avatarBg={player.avatarBg}
+                            avatarPreset={player.avatarPreset}
+                            role={player.role}
+                            size="sm"
+                          />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onSelectPlayer(player.id)}
+                        aria-label={`第${rank}名 ${player.nickname}，热度 ${player.heatScore}`}
+                        className="flex items-center justify-between gap-3 min-w-0 flex-1 text-left active:opacity-80"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
+                              {player.nickname}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#86868B] tabular-nums mt-0.5 truncate whitespace-nowrap">
+                            热度 {player.heatScore} · {player.ratingCount}次评分 · {player.commentCount}互动
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <span
+                              className={`text-[21px] font-medium tracking-[-0.02em] tabular-nums leading-[1.08] ${
+                                player.averageScore !== null ? 'text-[#C60100]' : 'text-[#C7C7CC]'
+                              }`}
+                            >
+                              {player.averageScore !== null ? player.averageScore.toFixed(1) : '--'}
+                            </span>
+                            <div className="mt-0.5 flex justify-end">
+                              <StarDisplay score={player.averageScore} size="xs" />
+                            </div>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-[#C4C9D2]" aria-hidden="true" />
+                        </div>
+                      </button>
+                    </>
                   )}
                 </div>
               );
             })}
           </section>
+
+          {/* Archive Mode: 当周十大神评 */}
+          {isArchiveMode && activeArchive && activeArchive.topComments.length > 0 && (
+            <section
+              aria-label="当周十大神评"
+              data-testid="archive-top-comments"
+              className="bg-white rounded-2xl border border-[#E6E8EC] overflow-hidden"
+            >
+              <div className="px-3.5 py-3 border-b border-[#F0F2F5] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="w-[3px] h-3.5 rounded-full bg-[#C60100] shrink-0" aria-hidden="true" />
+                  <h2 className="text-[14.5px] font-bold text-[#141518] leading-none">
+                    当周十大神评
+                  </h2>
+                  <span className="text-[12px] font-semibold text-[#8E95A2] tabular-nums leading-none">
+                    /{activeArchive.topComments.length}
+                  </span>
+                </div>
+                <span className="text-[11px] text-[#8E95A2] tabular-nums shrink-0">
+                  {archivePeriodCompact}
+                </span>
+              </div>
+
+              <div className="divide-y divide-[#F4F5F7]">
+                {activeArchive.topComments.slice(0, 10).map((comment, idx) => {
+                  const rankNum = idx + 1;
+                  const topBadgeTone =
+                    rankNum === 1
+                      ? 'bg-[#C60100] text-white'
+                      : rankNum <= 3
+                        ? 'bg-[#FEF0F0] text-[#C60100]'
+                        : 'bg-[#F3F4F6] text-[#6B7280]';
+                  const displayAuthor = comment.anonymous
+                    ? '匿名球友'
+                    : comment.authorNickname;
+
+                  return (
+                    <article key={comment.id} className="px-3.5 py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-bold tabular-nums leading-none shrink-0 ${topBadgeTone}`}
+                          >
+                            TOP {rankNum}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`archive-top-comment-target-${comment.id}`}
+                            onClick={() => openArchiveSnapshotByPlayerId(comment.playerId)}
+                            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#FAF5F5] border border-[#F2E2E2] text-[11.5px] font-medium text-[#C60100] hover:bg-[#FDF0F0] active:scale-[0.98] transition-all truncate max-w-[180px]"
+                          >
+                            <span className="truncate">评 @{comment.playerNickname}</span>
+                          </button>
+                        </div>
+
+                        <span
+                          aria-label={`亮了 ${comment.likeCount} 次`}
+                          className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#8E95A2] tabular-nums shrink-0"
+                        >
+                          <Lightbulb className="w-3.5 h-3.5 text-[#D97706]" aria-hidden="true" />
+                          <span>{comment.likeCount}</span>
+                        </span>
+                      </div>
+
+                      <p className="text-[14px] leading-[1.48] text-[#141518] break-words">
+                        {comment.content}
+                      </p>
+
+                      <div className="flex items-center gap-2">
+                        {renderArchiveTopCommentAvatar(comment)}
+                        <span className="text-[12px] font-medium text-[#6B7280] truncate">
+                          {displayAuthor}
+                        </span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </>
+      )}
+
+      {/* Archive Player Snapshot Drawer (Strictly uses BottomSheetModal, NO X close button) */}
+      {snapshotTarget && activeArchive && (
+        <BottomSheetModal
+          ariaLabel={`${snapshotTarget.player.nickname} 往期归档快照`}
+          zIndexClass="z-[60]"
+          onClose={() => setSnapshotTarget(null)}
+          panelClassName="w-full max-w-[480px] max-h-[86dvh] bg-white rounded-t-[26px] sm:rounded-[24px] px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl overflow-y-auto app-scroll"
+        >
+          <div data-testid="archive-snapshot-modal" className="space-y-4">
+            {/* Header Block: Period + Rank + Avatar */}
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-3 min-w-0">
+                <PlayerAvatar
+                  nickname={snapshotTarget.player.nickname}
+                  jerseyNumber={snapshotTarget.player.jerseyNumber}
+                  avatarBg={snapshotTarget.player.avatarBg}
+                  avatarPreset={snapshotTarget.player.avatarPreset}
+                  role={snapshotTarget.player.role}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h3 className="text-[17px] font-bold text-[#141518] truncate">
+                      {snapshotTarget.player.nickname}
+                    </h3>
+                    <span className="text-xs font-score text-[#8E95A2] shrink-0">
+                      #{snapshotTarget.player.jerseyNumber}
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-[#6B7280] tabular-nums mt-0.5">
+                    归档周期 {archivePeriodCompact}
+                  </p>
+                </div>
+              </div>
+
+              <span className="px-2.5 py-1 rounded-full bg-[#FEF0F0] text-[#C60100] text-[12px] font-semibold tabular-nums shrink-0">
+                {snapshotTarget.player.belowThreshold
+                  ? '未达上榜门槛'
+                  : `当周第 ${snapshotTarget.rank} 名`}
+              </span>
+            </div>
+
+            {/* Score & 5-1 Star Distribution Card */}
+            <div className="rounded-2xl bg-[#FAF8F8] border border-[#F2ECEC] p-3.5 space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="w-[82px] shrink-0 flex flex-col justify-center">
+                  <span className="text-[11px] font-extrabold tracking-tight text-[#141518] italic leading-none">
+                    当周均分
+                  </span>
+                  <div
+                    className={`text-[30px] font-medium leading-[1.08] tracking-[-0.02em] tabular-nums mt-1 ${
+                      snapshotTarget.player.averageScore !== null
+                        ? 'text-[#C60100]'
+                        : 'text-[#C7C7CC]'
+                    }`}
+                  >
+                    {snapshotTarget.player.averageScore !== null
+                      ? snapshotTarget.player.averageScore.toFixed(1)
+                      : '--'}
+                  </div>
+                  <div className="mt-1">
+                    <StarDisplay score={snapshotTarget.player.averageScore} size="xs" />
+                  </div>
+                </div>
+
+                <div className="flex-1 min-w-0 space-y-1">
+                  {snapshotTarget.player.starDistribution.map((row) => (
+                    <div key={row.stars} className="flex items-center gap-1.5">
+                      <div
+                        className="w-[44px] flex items-center justify-end gap-[1px] shrink-0"
+                        aria-hidden="true"
+                      >
+                        {Array.from({ length: row.stars }).map((_, idx) => (
+                          <PlumpStarSvg
+                            key={idx}
+                            className="w-[8px] h-[8px] text-[#E68A8A]"
+                          />
+                        ))}
+                      </div>
+                      <div className="flex-1 h-[4.5px] bg-[#FCE8E8] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#C60100] rounded-full"
+                          style={{
+                            width: `${row.percent}%`,
+                            minWidth: row.percent > 0 ? '4px' : undefined,
+                          }}
+                        />
+                      </div>
+                      <span className="w-[36px] text-right text-[10.5px] text-[#6B7280] tabular-nums shrink-0">
+                        {row.percent.toFixed(1)}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-[#F0E6E6] text-center">
+                <div>
+                  <p className="text-[15px] font-medium text-[#141518] tabular-nums">
+                    {snapshotTarget.player.ratingCount}
+                  </p>
+                  <p className="text-[11px] text-[#8E95A2]">评分次数</p>
+                </div>
+                <div>
+                  <p className="text-[15px] font-medium text-[#141518] tabular-nums">
+                    {snapshotTarget.player.heatScore}
+                  </p>
+                  <p className="text-[11px] text-[#8E95A2]">当周热度</p>
+                </div>
+                <div>
+                  <p className="text-[15px] font-medium text-[#141518] tabular-nums">
+                    {snapshotTarget.player.commentCount}
+                  </p>
+                  <p className="text-[11px] text-[#8E95A2]">互动热评</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Top Comment Snapshot */}
+            {snapshotTarget.player.topComment ? (
+              <div className="rounded-xl bg-[#FDF7F1] border border-[#F5E6DA] px-3.5 py-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-semibold text-[#AB6A4D]">当周头号神评</span>
+                  <span className="inline-flex items-center gap-1 text-[#AB6A4D] tabular-nums">
+                    <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{snapshotTarget.player.topComment.likeCount}</span>
+                  </span>
+                </div>
+                <p className="text-[13.5px] leading-[1.45] text-[#141518] break-words">
+                  “{snapshotTarget.player.topComment.content}”
+                </p>
+                <p className="text-[11.5px] text-[#8E95A2]">
+                  ——{' '}
+                  {snapshotTarget.player.topComment.anonymous
+                    ? '匿名球友'
+                    : snapshotTarget.player.topComment.authorNickname}
+                </p>
+              </div>
+            ) : (
+              <p className="text-center text-[12px] text-[#9CA3AF] py-1">
+                当周暂未产生置顶神评
+              </p>
+            )}
+
+            {/* Primary CTA: Generate Commemorative Poster */}
+            <button
+              type="button"
+              data-testid="archive-generate-poster-btn"
+              onClick={() => {
+                setPosterTarget({
+                  player: snapshotTarget.player,
+                  archive: activeArchive,
+                });
+                setSnapshotTarget(null);
+              }}
+              className="w-full min-h-[46px] rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.99] text-white text-[14.5px] font-semibold inline-flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Share2 className="w-4 h-4" aria-hidden="true" />
+              <span>生成当周纪念海报</span>
+            </button>
+          </div>
+        </BottomSheetModal>
+      )}
+
+      {/* Reused PlayerPosterModal for Archive Commemorative Poster */}
+      {posterTarget && (
+        <PlayerPosterModal
+          open={Boolean(posterTarget)}
+          player={posterTarget.player}
+          players={posterTarget.archive.players}
+          comments={mapArchiveTopCommentToRecords(posterTarget.player, posterTarget.archive)}
+          currentDate={archivePosterDate}
+          onClose={() => setPosterTarget(null)}
+          onToast={(msg) => onToast?.(msg)}
+        />
       )}
     </div>
   );
 };
-

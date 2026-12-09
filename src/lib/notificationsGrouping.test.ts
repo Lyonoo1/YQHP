@@ -87,39 +87,51 @@ test('groupNotificationsByTime omits empty buckets and preserves order inside ea
   );
 });
 
-test('filterNotifications keeps sessionReadIds visible under onlyUnread mode', () => {
+test('filterNotifications keeps sessionReadIds visible under onlyUnread mode and routes 4 tabs accurately', () => {
   const items = [
     makeNotification({ id: 'n1', kind: 'rating', read: false }),
     makeNotification({ id: 'n2', kind: 'comment', read: true }),
     makeNotification({ id: 'n3', kind: 'reply', read: true }),
+    makeNotification({ id: 'n4', kind: 'like', read: false, likeCount: 2 }),
+    makeNotification({ id: 'n5', kind: 'room_invite', read: false, roomId: 'r1' }),
+    makeNotification({ id: 'n6', kind: 'dining_application', read: true, roomId: 'r2' }),
+    makeNotification({ id: 'n7', kind: 'post_match_rate', read: false, roomId: 'r3' }),
   ];
   const sessionReadIds = new Set(['n2']);
 
   assert.deepEqual(
     filterNotifications(items, 'all', true, sessionReadIds).map((x) => x.id),
-    ['n1', 'n2'],
+    ['n1', 'n2', 'n4', 'n5', 'n7'],
   );
   assert.deepEqual(
     filterNotifications(items, 'interaction', false, new Set()).map((x) => x.id),
-    ['n2', 'n3'],
+    ['n2', 'n3', 'n4'],
   );
   assert.deepEqual(
     filterNotifications(items, 'rating', false, new Set()).map((x) => x.id),
     ['n1'],
   );
+  assert.deepEqual(
+    filterNotifications(items, 'room', false, new Set()).map((x) => x.id),
+    ['n5', 'n6', 'n7'],
+  );
 });
 
-test('countUnreadByFilter tallies unread counts per category', () => {
+test('countUnreadByFilter tallies unread counts across all 4 categories', () => {
   const items = [
     makeNotification({ id: '1', kind: 'rating', read: false }),
     makeNotification({ id: '2', kind: 'comment', read: false }),
     makeNotification({ id: '3', kind: 'reply', read: true }),
-    makeNotification({ id: '4', kind: 'weekly_settlement', read: false }),
+    makeNotification({ id: '4', kind: 'like', read: false, likeCount: 3 }),
+    makeNotification({ id: '5', kind: 'room_invite', read: false, roomId: 'r1' }),
+    makeNotification({ id: '6', kind: 'post_match_rate', read: false, roomId: 'r2' }),
+    makeNotification({ id: '7', kind: 'weekly_settlement', read: false }),
   ];
 
-  assert.deepEqual(countUnreadByFilter(items, 3), {
-    allUnread: 3,
-    interactionUnread: 1,
+  assert.deepEqual(countUnreadByFilter(items, 6), {
+    allUnread: 6,
+    interactionUnread: 2,
     ratingUnread: 1,
+    roomUnread: 2,
   });
 });

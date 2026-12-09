@@ -38,13 +38,17 @@ import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InstallGuideModal } from './components/InstallGuideModal';
 import { InstallLightBanner } from './components/InstallLightBanner';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
-import { LeaderboardView } from './components/LeaderboardView';
+import { LeaderboardView, type ArchiveFocusRequest } from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
 import { PlayerDetailSheet, type CommentFocusTarget } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
 import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
+import {
+  RATING_QUICK_FILTER_OPTIONS,
+  type RatingQuickFilter,
+} from './lib/ratingFeedFilter';
 import { UserActivityModal } from './components/UserActivityModal';
 import { usePWAInstall } from './lib/usePWAInstall';
 import { setTrackingEnabled, track, usePageView } from './lib/track';
@@ -160,9 +164,12 @@ export default function App() {
   const [directRatingPlayerId, setDirectRatingPlayerId] = useState<string | null>(null);
   const [optimisticStarsByPlayer, setOptimisticStarsByPlayer] = useState<Record<string, number>>({});
   const [activityPlayerId, setActivityPlayerId] = useState<string | null>(null);
-  const [focusRoomRequest, setFocusRoomRequest] = useState<{ roomId: string; seq: number } | null>(
-    null,
-  );
+  const [focusRoomRequest, setFocusRoomRequest] = useState<{
+    roomId: string;
+    openPostMatchRate?: boolean;
+    seq: number;
+  } | null>(null);
+  const [focusArchiveRequest, setFocusArchiveRequest] = useState<ArchiveFocusRequest | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [toast, setToast] = useState<{
@@ -177,6 +184,9 @@ export default function App() {
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [ratingSearchQuery, setRatingSearchQuery] = useState('');
+  const [ratingQuickFilter, setRatingQuickFilter] = useState<RatingQuickFilter | null>(null);
+  const [ratingSearchFocused, setRatingSearchFocused] = useState(false);
+  const [pinnedFilterPlayerIds, setPinnedFilterPlayerIds] = useState<Set<string>>(() => new Set());
   const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>('heat');
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
@@ -192,8 +202,14 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const ratingSearchInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextScrollTopRef = useRef(false);
   const mutationSeqRef = useRef(0);
+  const dataRef = useRef<BootstrapResponse | null>(null);
+  const ratingQuickFilterRef = useRef<RatingQuickFilter | null>(null);
+
+  dataRef.current = data;
+  ratingQuickFilterRef.current = ratingQuickFilter;
 
   const hasBootstrapData = Boolean(data);
   const trackingEnabledFlag = data?.trackingEnabled;
@@ -228,6 +244,8 @@ export default function App() {
   }, [trimmedSearchQuery]);
 
   useEffect(() => {
+    setRatingSearchFocused(false);
+    setPinnedFilterPlayerIds((prev) => (prev.size > 0 ? new Set() : prev));
     if (skipNextScrollTopRef.current) {
       skipNextScrollTopRef.current = false;
       return;
@@ -267,14 +285,21 @@ export default function App() {
     };
   }, [activeTab, loading, error, data]);
 
-  const handleJumpToRoom = useCallback((roomId: string) => {
-    setActivityPlayerId(null);
-    setSelectedPlayerId(null);
-    setNotificationsOpen(false);
-    skipNextScrollTopRef.current = true;
-    setActiveTab('rooms');
-    setFocusRoomRequest((prev) => ({ roomId, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
+  const handleJumpToRoom = useCallback(
+    (roomId: string, options?: { openPostMatchRate?: boolean }) => {
+      setActivityPlayerId(null);
+      setSelectedPlayerId(null);
+      setNotificationsOpen(false);
+      skipNextScrollTopRef.current = true;
+      setActiveTab('rooms');
+      setFocusRoomRequest((prev) => ({
+        roomId,
+        openPostMatchRate: options?.openPostMatchRate,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [],
+  );
 
   const dismissInviteLink = useCallback(() => {
     setPendingLinkInvite(null);
@@ -353,6 +378,7 @@ export default function App() {
         }
         setCommentPromptPackVersion((v) => v + 1);
       }
+      setPinnedFilterPlayerIds((prev) => (prev.size > 0 ? new Set() : prev));
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : '刷新失败，请稍后重试');
@@ -478,6 +504,8 @@ export default function App() {
     }
     setAuthToken(null);
     setNotificationsOpen(false);
+    setRatingQuickFilter((prev) => (prev === 'unrated_today' ? null : prev));
+    setPinnedFilterPlayerIds(new Set());
     await fetchBootstrap(true);
     showToast('已退出登录');
   }, [fetchBootstrap, showToast]);
@@ -497,6 +525,23 @@ export default function App() {
 
   const handlePlayerPatch = useCallback((patch: PlayerPatchResponse) => {
     mutationSeqRef.current += 1;
+    const activeQuickFilter = ratingQuickFilterRef.current;
+    const prevPlayer = dataRef.current?.players.find((p) => p.id === patch.player.id) ?? null;
+    if (
+      (activeQuickFilter === 'unrated_today' &&
+        prevPlayer?.myStars === null &&
+        patch.player.myStars !== null) ||
+      (activeQuickFilter === 'no_comments' &&
+        prevPlayer?.commentCount === 0 &&
+        patch.player.commentCount > 0)
+    ) {
+      setPinnedFilterPlayerIds((prev) => {
+        if (prev.has(patch.player.id)) return prev;
+        const next = new Set(prev);
+        next.add(patch.player.id);
+        return next;
+      });
+    }
     setData((prev) => {
       if (!prev) return prev;
       const nextPlayers = prev.players.map((p) => (p.id === patch.player.id ? patch.player : p));
@@ -654,8 +699,57 @@ export default function App() {
     [],
   );
 
+  const handleSelectQuickFilter = useCallback(
+    (filter: RatingQuickFilter) => {
+      if (filter === 'unrated_today' && !data?.currentUser) {
+        ratingSearchInputRef.current?.blur();
+        setRatingSearchFocused(false);
+        showToast('登录后即可筛选今日未评球手');
+        openAuth('login');
+        return;
+      }
+      setRatingQuickFilter((prev) => (prev === filter ? null : filter));
+      setPinnedFilterPlayerIds(new Set());
+      setRatingSearchFocused(false);
+      ratingSearchInputRef.current?.blur();
+    },
+    [data?.currentUser, openAuth, showToast],
+  );
+
+  const handleClearQuickFilter = useCallback(() => {
+    setRatingQuickFilter(null);
+    setPinnedFilterPlayerIds(new Set());
+  }, []);
+
   const handleSelectNotificationDetail = useCallback(
     (item: UserNotification) => {
+      if (item.kind === 'weekly_settlement') {
+        setNotificationsOpen(false);
+        setSelectedPlayerId(null);
+        setActiveTab('leaderboard');
+        setFocusArchiveRequest((prev) => ({
+          weekKey: item.weekKey ?? '',
+          highlightPlayerId: item.playerId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        return;
+      }
+      if (item.kind === 'room_invite' || item.kind === 'dining_application') {
+        if (!item.roomId) {
+          showToast('该房间信息已失效');
+          return;
+        }
+        handleJumpToRoom(item.roomId);
+        return;
+      }
+      if (item.kind === 'post_match_rate') {
+        if (!item.roomId) {
+          showToast('该球局信息已失效');
+          return;
+        }
+        handleJumpToRoom(item.roomId, { openPostMatchRate: true });
+        return;
+      }
       if (data && !data.players.some((p) => p.id === item.playerId)) {
         showToast('该球员信息已不存在');
         return;
@@ -671,7 +765,7 @@ export default function App() {
         setFocusCommentTarget(null);
       }
     },
-    [data, showToast],
+    [data, handleJumpToRoom, showToast],
   );
 
   const handleInstallAction = useCallback(async () => {
@@ -872,10 +966,13 @@ export default function App() {
                 搜索球员昵称或球号
               </label>
               <input
+                ref={ratingSearchInputRef}
                 id="header-player-search"
                 data-testid="header-player-search"
                 type="search"
                 value={ratingSearchQuery}
+                onFocus={() => setRatingSearchFocused(true)}
+                onBlur={() => setRatingSearchFocused(false)}
                 onChange={(e) => setRatingSearchQuery(e.target.value)}
                 placeholder="搜索球手昵称或球号"
                 className="w-full h-9 pl-9 pr-9 rounded-full bg-white/95 text-[13.5px] leading-none text-[#141518] placeholder:text-[#8E8E93] focus:outline-none focus:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-colors [&::-webkit-search-cancel-button]:appearance-none"
@@ -883,6 +980,7 @@ export default function App() {
               {ratingSearchQuery && (
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setRatingSearchQuery('')}
                   aria-label="清空搜索"
                   className="absolute right-0 w-9 h-9 flex items-center justify-center group"
@@ -933,14 +1031,29 @@ export default function App() {
           )}
 
           {activeTab === 'rooms' && (
-            <div className="flex items-center gap-2 ml-auto shrink-0">
+            <div className="flex items-center gap-1.5 ml-auto shrink-0">
+              {aiAvailableForCurrentUser && (
+                <button
+                  type="button"
+                  data-testid="rooms-ai-btn"
+                  data-track="click_header_ai"
+                  onClick={() => {
+                    track('ai_bubble_click', { entry: 'rooms_header' });
+                    setAiChatOpen(true);
+                  }}
+                  aria-label="打开 AI 球探对话"
+                  className="w-8 h-8 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+                >
+                  <Sparkles className="w-4 h-4 text-white" strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="rooms-records-btn"
                 data-track="click_rooms_records_open"
                 onClick={() => setRoomsRecordsSeq((s) => s + 1)}
                 aria-label="查看记录"
-                className="h-8 px-3 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 text-white text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all"
+                className="h-8 px-2.5 sm:px-3 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 text-white text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all"
               >
                 <History className="w-3.5 h-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
                 <span>记录</span>
@@ -951,7 +1064,7 @@ export default function App() {
                   data-testid="rooms-create-btn"
                   data-track="click_rooms_create_open"
                   onClick={() => setRoomsCreateSeq((s) => s + 1)}
-                  className="h-8 px-3 rounded-full bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-[0_1px_2px_rgba(0,0,0,0.1)]"
+                  className="h-8 px-2.5 sm:px-3 rounded-full bg-white hover:bg-white/95 active:scale-95 text-[#C60100] text-[12px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap transition-all shadow-[0_1px_2px_rgba(0,0,0,0.1)]"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
                   <span>创建房间</span>
@@ -1007,6 +1120,36 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {/* Search-Focus Floating Quick-Filter Strip (Zero footprint when unfocused) */}
+        {activeTab === 'ratings' && ratingSearchFocused && (
+          <div
+            data-testid="rating-quick-filter-bar"
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute inset-x-0 top-full z-30 bg-white/95 backdrop-blur-md border-b border-[#E6E8EC] px-4 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.08)] flex items-center gap-2 overflow-x-auto no-scrollbar"
+          >
+            <span className="text-[11px] font-medium text-[#86868B] shrink-0">快捷筛选</span>
+            {RATING_QUICK_FILTER_OPTIONS.map((opt) => {
+              const active = ratingQuickFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`quick-filter-${opt.id}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleSelectQuickFilter(opt.id)}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium leading-none whitespace-nowrap shrink-0 transition-all active:scale-95 ${
+                    active
+                      ? 'bg-[#C60100] text-white shadow-[0_1px_3px_rgba(198,1,0,0.28)]'
+                      : 'bg-[#F5F5F7] text-[#3A3A3C] hover:bg-[#ECEEF2]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       {/* Mobile-First App Shell (Edge-to-Edge on all phones, clean centered phone viewport on desktop) */}
@@ -1017,7 +1160,12 @@ export default function App() {
         {/* In-flow spacer matching fixed header height so scroll container & scrollbar stay cleanly below header */}
         <div
           className={`header-spacer-main shrink-0 ${
-            activeTab === 'ratings' && !ratingSearchQuery.trim() && !loading && !error && data
+            activeTab === 'ratings' &&
+            !ratingSearchQuery.trim() &&
+            !ratingQuickFilter &&
+            !loading &&
+            !error &&
+            data
               ? 'bg-[#C60100]'
               : ''
           }`}
@@ -1026,12 +1174,17 @@ export default function App() {
 
         {/* Scroll viewport wrapper: top-half #C60100 / bottom-half #F5F5F7 overscroll backing ensures zero gap on pull-down while keeping bottom overscroll gray */}
         <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          {activeTab === 'ratings' && !ratingSearchQuery.trim() && !loading && !error && data && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,#C60100_0%,#C60100_50%,#F5F5F7_50%,#F5F5F7_100%)]"
-            />
-          )}
+          {activeTab === 'ratings' &&
+            !ratingSearchQuery.trim() &&
+            !ratingQuickFilter &&
+            !loading &&
+            !error &&
+            data && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,#C60100_0%,#C60100_50%,#F5F5F7_50%,#F5F5F7_100%)]"
+              />
+            )}
 
           {/* Main Scrollable Viewport (omit z-index so <main> does not create a stacking context that traps BottomSheetModal beneath the z-30 header/bottom nav) */}
           <main
@@ -1069,10 +1222,14 @@ export default function App() {
                   commentsByPlayer={data.commentsByPlayer}
                   rooms={data.rooms}
                   roomHistory={data.roomHistory ?? []}
+                  onlineCount={data.onlineCount}
                   currentUserId={currentUserId}
                   currentDate={data.currentDate}
                   query={ratingSearchQuery}
+                  quickFilter={ratingQuickFilter}
+                  pinnedPlayerIds={pinnedFilterPlayerIds}
                   onClearQuery={() => setRatingSearchQuery('')}
+                  onClearQuickFilter={handleClearQuickFilter}
                   onSelectPlayer={(id) => {
                     setFocusCommentTarget(null);
                     setSelectedPlayerId(id);
@@ -1118,6 +1275,9 @@ export default function App() {
                   msUntilReset={data.msUntilReset}
                   weeklyArchives={data.weeklyArchives}
                   sortMode={leaderboardSort}
+                  focusArchiveRequest={focusArchiveRequest}
+                  onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
+                  onToast={showToast}
                   onSelectPlayer={(id) => setSelectedPlayerId(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                 />

@@ -1121,7 +1121,6 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   router.delete(
     '/api/comments/:commentId',
     requireAuth,
-    requireSuperAdmin,
     (req: AuthedRequest, res: Response) => {
       const result = store.deleteComment(req.user!, String(req.params.commentId));
       if (!result.ok) {
@@ -1135,7 +1134,6 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   router.delete(
     '/api/replies/:replyId',
     requireAuth,
-    requireSuperAdmin,
     (req: AuthedRequest, res: Response) => {
       const result = store.deleteReply(req.user!, String(req.params.replyId));
       if (!result.ok) {

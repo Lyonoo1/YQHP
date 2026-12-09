@@ -100,7 +100,7 @@ interface RoomsViewProps {
   players: PlayerSummary[];
   spectators?: PublicPlayer[];
   currentUser: PublicPlayer | null;
-  focusRoomRequest?: { roomId: string; seq: number } | null;
+  focusRoomRequest?: { roomId: string; openPostMatchRate?: boolean; seq: number } | null;
   onFocusRoomHandled?: () => void;
   openRecordsSeq?: number;
   openCreateSeq?: number;
@@ -500,11 +500,30 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   useEffect(() => {
     if (!focusRoomRequest) return;
-    const { roomId } = focusRoomRequest;
+    const { roomId, openPostMatchRate } = focusRoomRequest;
     const inActive = rooms.some((r) => r.id === roomId);
     const historyIdx = roomHistory.findIndex((r) => r.id === roomId);
     if (!inActive && historyIdx === -1) {
       onToast('该约球房间已被删除');
+      onFocusRoomHandled?.();
+      return;
+    }
+    if (openPostMatchRate) {
+      setHistoryOpen(false);
+      setPostMatchRateRoomId(roomId);
+      if (inActive) {
+        let raf2 = 0;
+        const raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => {
+            handleFocusRoom(roomId);
+            onFocusRoomHandled?.();
+          });
+        });
+        return () => {
+          window.cancelAnimationFrame(raf1);
+          if (raf2) window.cancelAnimationFrame(raf2);
+        };
+      }
       onFocusRoomHandled?.();
       return;
     }

@@ -800,9 +800,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 >
                   回复
                 </button>
-                {canModerateComments && (
+                {(c.canDelete || canModerateComments) && (
                   <button
                     type="button"
+                    data-testid={`delete-comment-btn-${c.id}`}
                     onClick={() =>
                       setDeleteTarget({
                         kind: 'comment',
@@ -907,9 +908,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                             >
                               回复
                             </button>
-                            {canModerateComments && (
+                            {(rep.canDelete || canModerateComments) && (
                               <button
                                 type="button"
+                                data-testid={`delete-reply-btn-${rep.id}`}
                                 onClick={() =>
                                   setDeleteTarget({
                                     kind: 'reply',
