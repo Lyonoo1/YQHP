@@ -12,6 +12,7 @@ import type {
   AnalyticsConfigResponse,
   AnalyticsEnvResponse,
   AnalyticsFeaturesResponse,
+  AnalyticsMembersResponse,
   AnalyticsOverviewResponse,
   AnalyticsPagesResponse,
   AnalyticsRetentionResponse,
@@ -20,7 +21,13 @@ import type {
   TrackRoleFilter,
 } from '../../../shared/types';
 
-export type AnalyticsSectionKey = 'overview' | 'pages' | 'features' | 'retention' | 'env';
+export type AnalyticsSectionKey =
+  | 'overview'
+  | 'pages'
+  | 'features'
+  | 'members'
+  | 'retention'
+  | 'env';
 
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0s';
@@ -89,6 +96,10 @@ export interface UseAnalyticsAdminResult {
   featuresLoading: boolean;
   featuresError: string | null;
 
+  members: AnalyticsMembersResponse | null;
+  membersLoading: boolean;
+  membersError: string | null;
+
   retention: AnalyticsRetentionResponse | null;
   retentionLoading: boolean;
   retentionError: string | null;
@@ -102,6 +113,7 @@ export interface UseAnalyticsAdminResult {
   fetchOverview: () => Promise<AnalyticsOverviewResponse | null>;
   fetchPages: () => Promise<AnalyticsPagesResponse | null>;
   fetchFeatures: () => Promise<AnalyticsFeaturesResponse | null>;
+  fetchMembers: () => Promise<AnalyticsMembersResponse | null>;
   fetchRetention: () => Promise<AnalyticsRetentionResponse | null>;
   fetchEnv: () => Promise<AnalyticsEnvResponse | null>;
   refreshCurrent: (section: AnalyticsSectionKey) => Promise<void>;
@@ -133,6 +145,10 @@ export function useAnalyticsAdmin({
   const [featuresLoading, setFeaturesLoading] = useState(false);
   const [featuresError, setFeaturesError] = useState<string | null>(null);
 
+  const [members, setMembers] = useState<AnalyticsMembersResponse | null>(null);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
+
   const [retention, setRetention] = useState<AnalyticsRetentionResponse | null>(null);
   const [retentionLoading, setRetentionLoading] = useState(false);
   const [retentionError, setRetentionError] = useState<string | null>(null);
@@ -146,6 +162,7 @@ export function useAnalyticsAdmin({
   const overviewSeqRef = useRef(0);
   const pagesSeqRef = useRef(0);
   const featuresSeqRef = useRef(0);
+  const membersSeqRef = useRef(0);
   const retentionSeqRef = useRef(0);
   const envSeqRef = useRef(0);
 
@@ -172,6 +189,7 @@ export function useAnalyticsAdmin({
     setOverview((prev) => (prev ? { ...prev, trackingEnabled } : prev));
     setPages((prev) => (prev ? { ...prev, trackingEnabled } : prev));
     setFeatures((prev) => (prev ? { ...prev, trackingEnabled } : prev));
+    setMembers((prev) => (prev ? { ...prev, trackingEnabled } : prev));
     setRetention((prev) => (prev ? { ...prev, trackingEnabled } : prev));
     setEnv((prev) => (prev ? { ...prev, trackingEnabled } : prev));
   }, []);
@@ -320,6 +338,33 @@ export function useAnalyticsAdmin({
     }
   }, [enabled, offset, period, role]);
 
+  const fetchMembers = useCallback(async (): Promise<AnalyticsMembersResponse | null> => {
+    if (!enabled) {
+      setMembersLoading(false);
+      return null;
+    }
+    const seq = ++membersSeqRef.current;
+    try {
+      setMembersLoading(true);
+      setMembersError(null);
+      const res = await api.adminGetAnalyticsMembers({ period, offset, role });
+      if (!mountedRef.current || seq !== membersSeqRef.current) return null;
+      setMembers(res);
+      return res;
+    } catch (err) {
+      if (mountedRef.current && seq === membersSeqRef.current) {
+        const msg = err instanceof Error ? err.message : '加载人员维度统计失败';
+        setMembersError(msg);
+        onToastRef.current(msg);
+      }
+      return null;
+    } finally {
+      if (mountedRef.current && seq === membersSeqRef.current) {
+        setMembersLoading(false);
+      }
+    }
+  }, [enabled, offset, period, role]);
+
   const fetchRetention = useCallback(async (): Promise<AnalyticsRetentionResponse | null> => {
     if (!enabled) {
       setRetentionLoading(false);
@@ -386,6 +431,9 @@ export function useAnalyticsAdmin({
         case 'features':
           await Promise.all([fetchConfig(), fetchFeatures()]);
           break;
+        case 'members':
+          await Promise.all([fetchConfig(), fetchMembers()]);
+          break;
         case 'retention':
           await Promise.all([fetchConfig(), fetchRetention()]);
           break;
@@ -394,7 +442,15 @@ export function useAnalyticsAdmin({
           break;
       }
     },
-    [fetchConfig, fetchEnv, fetchFeatures, fetchOverview, fetchPages, fetchRetention],
+    [
+      fetchConfig,
+      fetchEnv,
+      fetchFeatures,
+      fetchMembers,
+      fetchOverview,
+      fetchPages,
+      fetchRetention,
+    ],
   );
 
   useEffect(() => {
@@ -426,6 +482,10 @@ export function useAnalyticsAdmin({
       featuresLoading,
       featuresError,
 
+      members,
+      membersLoading,
+      membersError,
+
       retention,
       retentionLoading,
       retentionError,
@@ -439,6 +499,7 @@ export function useAnalyticsAdmin({
       fetchOverview,
       fetchPages,
       fetchFeatures,
+      fetchMembers,
       fetchRetention,
       fetchEnv,
       refreshCurrent,
@@ -459,6 +520,9 @@ export function useAnalyticsAdmin({
       features,
       featuresLoading,
       featuresError,
+      members,
+      membersLoading,
+      membersError,
       retention,
       retentionLoading,
       retentionError,
@@ -470,6 +534,7 @@ export function useAnalyticsAdmin({
       fetchOverview,
       fetchPages,
       fetchFeatures,
+      fetchMembers,
       fetchRetention,
       fetchEnv,
       refreshCurrent,

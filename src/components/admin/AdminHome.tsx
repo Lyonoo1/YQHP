@@ -12,6 +12,7 @@ import {
   Smartphone,
   Sparkles,
   TrendingUp,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { setTrackingEnabled } from '../../lib/track';
@@ -39,6 +40,7 @@ import {
   AnalyticsAdminProvider,
   AnalyticsEnvPage,
   AnalyticsFeaturesPage,
+  AnalyticsMembersPage,
   AnalyticsOverviewPage,
   AnalyticsPagesPage,
   AnalyticsRetentionPage,
@@ -154,7 +156,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               title: '成员列表',
               largeTitle: true,
               backLabel: '管理',
-              trackPage: 'admin_users',
               render: () => <UsersListPage routeKey="users" />,
             })
           }
@@ -190,7 +191,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-model',
               title: '模型与密钥',
               backLabel: '管理',
-              trackPage: 'admin_ai_model',
               render: () => <AiModelPage />,
             })
           }
@@ -206,7 +206,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-daily-tags',
               title: '每日热词',
               backLabel: '管理',
-              trackPage: 'admin_ai_daily_tags',
               render: () => <AiDailyTagsPage />,
             })
           }
@@ -222,7 +221,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-usage',
               title: '用量统计',
               backLabel: '管理',
-              trackPage: 'admin_ai_usage',
               render: () => <AiUsagePage routeKey="ai-usage" />,
             })
           }
@@ -238,7 +236,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-logs',
               title: '调用日志',
               backLabel: '管理',
-              trackPage: 'admin_ai_logs',
               render: () => <AiLogsPage routeKey="ai-logs" />,
             })
           }
@@ -260,7 +257,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               key: 'ai-quota',
               title: '配额与计价',
               backLabel: '管理',
-              trackPage: 'admin_ai_quota',
               render: () => <AiQuotaPage />,
             })
           }
@@ -294,7 +290,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
                 key: 'analytics-overview',
                 title: '数据概览',
                 backLabel: '管理',
-                trackPage: 'admin_analytics_overview',
                 render: () => <AnalyticsOverviewPage />,
               })
             }
@@ -309,7 +304,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
                 key: 'analytics-pages',
                 title: '页面分析',
                 backLabel: '管理',
-                trackPage: 'admin_analytics_pages',
                 render: () => <AnalyticsPagesPage />,
               })
             }
@@ -324,8 +318,21 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
                 key: 'analytics-features',
                 title: '点击与功能',
                 backLabel: '管理',
-                trackPage: 'admin_analytics_features',
                 render: () => <AnalyticsFeaturesPage />,
+              })
+            }
+          />
+
+          <ListRow
+            icon={<ListIconBadge color="#EC4899" icon={<UserCheck />} />}
+            title="人员维度"
+            chevron
+            onClick={() =>
+              push({
+                key: 'analytics-members',
+                title: '人员维度',
+                backLabel: '管理',
+                render: () => <AnalyticsMembersPage />,
               })
             }
           />
@@ -339,7 +346,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
                 key: 'analytics-retention',
                 title: '用户留存',
                 backLabel: '管理',
-                trackPage: 'admin_analytics_retention',
                 render: () => <AnalyticsRetentionPage />,
               })
             }
@@ -354,7 +360,6 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
                 key: 'analytics-env',
                 title: '运行环境',
                 backLabel: '管理',
-                trackPage: 'admin_analytics_env',
                 render: () => <AnalyticsEnvPage />,
               })
             }
@@ -395,7 +400,6 @@ const AdminHomeBridge: React.FC<AdminHomeProps> = ({
           key: 'admin-home',
           title: '管理',
           largeTitle: true,
-          trackPage: 'admin_home',
           render: () => (
             <AdminHomeContent
               aiStatus={aiStatus}

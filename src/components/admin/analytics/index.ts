@@ -49,6 +49,11 @@ export {
 } from './AnalyticsFeaturesPage';
 
 export {
+  AnalyticsMembersPage,
+  type AnalyticsMembersPageProps,
+} from './AnalyticsMembersPage';
+
+export {
   AnalyticsRetentionPage,
   type AnalyticsRetentionPageProps,
 } from './AnalyticsRetentionPage';

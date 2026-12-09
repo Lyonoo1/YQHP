@@ -3,6 +3,7 @@ import { PillTabs, Toggle } from '../ui';
 import { AnalyticsControls } from './AnalyticsControls';
 import { AnalyticsEnvPage } from './AnalyticsEnvPage';
 import { AnalyticsFeaturesPage } from './AnalyticsFeaturesPage';
+import { AnalyticsMembersPage } from './AnalyticsMembersPage';
 import { AnalyticsOverviewPage } from './AnalyticsOverviewPage';
 import { AnalyticsPagesPage } from './AnalyticsPagesPage';
 import { AnalyticsRetentionPage } from './AnalyticsRetentionPage';
@@ -12,6 +13,7 @@ const SECTION_OPTIONS: ReadonlyArray<{ value: AnalyticsSectionKey; label: string
   { value: 'overview', label: '概览' },
   { value: 'pages', label: '页面' },
   { value: 'features', label: '功能' },
+  { value: 'members', label: '人员' },
   { value: 'retention', label: '留存' },
   { value: 'env', label: '环境' },
 ];
@@ -40,6 +42,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     pagesLoading,
     features,
     featuresLoading,
+    members,
+    membersLoading,
     retention,
     retentionLoading,
     env,
@@ -69,6 +73,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         return { periodLabel: pages?.periodLabel, loading: pagesLoading };
       case 'features':
         return { periodLabel: features?.periodLabel, loading: featuresLoading };
+      case 'members':
+        return { periodLabel: members?.periodLabel, loading: membersLoading };
       case 'retention':
         return { periodLabel: retention?.periodLabel, loading: retentionLoading };
       case 'env':
@@ -119,7 +125,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         </div>
       </section>
 
-      {/* 2. Sub-module 5-Tab PillTabs (Single-row compact fit on 375px~480px) */}
+      {/* 2. Sub-module 6-Tab PillTabs (Single-row compact fit on 375px~480px) */}
       <PillTabs<AnalyticsSectionKey>
         options={SECTION_OPTIONS}
         value={activeSection}
@@ -129,7 +135,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         size="sm"
         variant="red"
         fullWidth
-        className="[&_[role=tab]]:!px-1.5 [&_[role=tab]]:text-[12px]"
+        className="[&_[role=tab]]:!px-1 [&_[role=tab]]:text-[11.5px]"
       />
 
       {/* 3. Shared Controls Bar */}
@@ -149,6 +155,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       )}
       {activeSection === 'features' && (
         <AnalyticsFeaturesPage showControls={false} embedded />
+      )}
+      {activeSection === 'members' && (
+        <AnalyticsMembersPage showControls={false} embedded />
       )}
       {activeSection === 'retention' && (
         <AnalyticsRetentionPage showControls={false} embedded />

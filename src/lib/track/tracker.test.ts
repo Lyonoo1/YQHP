@@ -742,3 +742,51 @@ test('covers edge cases: basePath, multi-batch beacon >50, offline reload hydrat
 
   resetTrackerForTest();
 });
+
+test('enterPage ignores admin_* pages and admin pageType without emitting page_view or page_leave', async () => {
+  resetTrackerForTest();
+  const storage = new MemoryStorage();
+  const doc = new MockDocument();
+  const win = new MockWindow();
+  const clock = createClock(1_765_000_000_000);
+  const sentEvents: TrackEvent[] = [];
+
+  initTracker({
+    storage,
+    documentRef: doc,
+    windowRef: win,
+    now: clock.now,
+    transport: async (req) => {
+      sentEvents.push(...req.events);
+      return { ok: true, status: 200 };
+    },
+  });
+
+  enterPage('tab_profile', 'tab');
+  clock.advance(5_000);
+
+  // Admin pages must not emit page_view / page_leave or alter referrer stack
+  enterPage('admin_home', 'admin');
+  enterPage('admin_analytics_overview');
+  clock.advance(10_000);
+  leavePage('admin_analytics_overview');
+  leavePage('admin_home');
+
+  enterPage('tab_ratings', 'tab');
+  await flushTrackQueue();
+
+  const views = sentEvents.filter((e) => e.event === 'page_view');
+  assert.deepEqual(
+    views.map((v) => ({ page: v.page, referrer: v.referrer_page })),
+    [
+      { page: 'tab_profile', referrer: undefined },
+      { page: 'tab_ratings', referrer: 'tab_profile' },
+    ],
+  );
+  assert.equal(
+    sentEvents.some((e) => typeof e.page === 'string' && e.page.startsWith('admin_')),
+    false,
+  );
+
+  resetTrackerForTest();
+});

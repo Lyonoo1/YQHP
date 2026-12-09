@@ -1,9 +1,12 @@
 import { getShanghaiDateParts, shiftShanghaiPeriod } from './aiAnalytics';
 import {
+  getAiSourcePageLabel,
   getEventDef,
   getPageLabel,
   getPageType,
+  isAdminPage,
   matchesRoleFilter,
+  resolveAiSourcePage,
   TRACK_MODULE_LABELS,
   type TrackEvent,
   type TrackEventModule,
@@ -12,11 +15,20 @@ import {
   type TrackRoleFilter,
 } from './trackEvents';
 import type {
+  AnalyticsAiMemberItem,
+  AnalyticsAiMemberPageItem,
+  AnalyticsAiScoutBreakdown,
+  AnalyticsAiSourcePageItem,
   AnalyticsDistributionItem,
   AnalyticsEnvResponse,
   AnalyticsFeatureItem,
   AnalyticsFeatureModuleGroup,
   AnalyticsFeaturesResponse,
+  AnalyticsMemberFeatureItem,
+  AnalyticsMemberItem,
+  AnalyticsMemberPageItem,
+  AnalyticsMemberProfile,
+  AnalyticsMembersResponse,
   AnalyticsOverviewResponse,
   AnalyticsOverviewTrendPoint,
   AnalyticsPageItem,
@@ -25,6 +37,7 @@ import type {
   AnalyticsRetentionResponse,
 } from './types';
 
+export const DAILY_SNAPSHOT_VERSION = 2;
 export const MAX_STAY_DURATION_MS = 30 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -52,6 +65,44 @@ export interface EventCountBucket {
   actorIds: string[];
 }
 
+export interface AiSourcePageDayBucket {
+  clicks: number;
+  opens: number;
+  messages: number;
+  suggestions: number;
+  actorIds: string[];
+}
+
+export interface MemberPageDayBucket {
+  pv: number;
+  totalDurationMs: number;
+  durationCount: number;
+}
+
+export interface MemberAiPageDayBucket {
+  clicks: number;
+  opens: number;
+  messages: number;
+  suggestions: number;
+}
+
+export interface MemberDayBucket {
+  isAnonymous: boolean;
+  userId?: string;
+  role: TrackRole;
+  deviceIds: string[];
+  pv: number;
+  sessionCount: number;
+  totalDurationMs: number;
+  durationCount: number;
+  clickCount: number;
+  featureCount: number;
+  pages: Record<string, MemberPageDayBucket>;
+  clicks: Record<string, number>;
+  features: Record<string, number>;
+  aiByPage: Record<string, MemberAiPageDayBucket>;
+}
+
 export interface DeviceEnvRecord {
   standalone: boolean;
   os: string;
@@ -74,10 +125,12 @@ export interface RoleDayBucket {
   clicks: Record<string, EventCountBucket>;
   features: Record<string, EventCountBucket>;
   deviceEnvs: Record<string, DeviceEnvRecord>;
+  aiBySourcePage?: Record<string, AiSourcePageDayBucket>;
+  members?: Record<string, MemberDayBucket>;
 }
 
 export interface DailyAnalyticsSnapshot {
-  version: 1;
+  version: 1 | 2;
   dateKey: string;
   updatedAt: string;
   byRole: Partial<Record<TrackRole, RoleDayBucket>>;
@@ -90,6 +143,7 @@ export interface BuildTrackAnalyticsInput {
   role: TrackRoleFilter;
   trackingEnabled: boolean;
   nowMs?: number;
+  memberProfiles?: Record<string, AnalyticsMemberProfile>;
 }
 
 function pad2(n: number): string {
@@ -204,6 +258,36 @@ export function aggregateDayEvents(
     >();
     const clicksMap = new Map<string, { count: number; actorIdSet: Set<string> }>();
     const featuresMap = new Map<string, { count: number; actorIdSet: Set<string> }>();
+    const aiBySourcePageMap = new Map<
+      string,
+      {
+        clicks: number;
+        opens: number;
+        messages: number;
+        suggestions: number;
+        actorIdSet: Set<string>;
+      }
+    >();
+    const membersMap = new Map<
+      string,
+      {
+        isAnonymous: boolean;
+        userId?: string;
+        role: TrackRole;
+        deviceIdSet: Set<string>;
+        sessionIdSet: Set<string>;
+        pv: number;
+        totalDurationMs: number;
+        durationCount: number;
+        clickCount: number;
+        featureCount: number;
+        pages: Record<string, MemberPageDayBucket>;
+        clicks: Record<string, number>;
+        features: Record<string, number>;
+        aiByPage: Record<string, MemberAiPageDayBucket>;
+      }
+    >();
+    const lastAiSourceBySession = new Map<string, string>();
     const deviceEnvs: Record<string, DeviceEnvRecord> = {};
 
     const ensurePage = (pageKey: string) => {
@@ -223,7 +307,70 @@ export function aggregateDayEvents(
       return entry;
     };
 
+    const ensureAiSource = (pageKey: string) => {
+      let entry = aiBySourcePageMap.get(pageKey);
+      if (!entry) {
+        entry = {
+          clicks: 0,
+          opens: 0,
+          messages: 0,
+          suggestions: 0,
+          actorIdSet: new Set<string>(),
+        };
+        aiBySourcePageMap.set(pageKey, entry);
+      }
+      return entry;
+    };
+
+    const ensureMember = (userId: string) => {
+      const isAnonymous = !userId;
+      const memberKey = isAnonymous ? 'anonymous' : `u:${userId}`;
+      let entry = membersMap.get(memberKey);
+      if (!entry) {
+        entry = {
+          isAnonymous,
+          ...(isAnonymous ? {} : { userId }),
+          role: isAnonymous ? 'anonymous' : role,
+          deviceIdSet: new Set<string>(),
+          sessionIdSet: new Set<string>(),
+          pv: 0,
+          totalDurationMs: 0,
+          durationCount: 0,
+          clickCount: 0,
+          featureCount: 0,
+          pages: {},
+          clicks: {},
+          features: {},
+          aiByPage: {},
+        };
+        membersMap.set(memberKey, entry);
+      }
+      return entry;
+    };
+
+    const ensureMemberAiPage = (
+      member: { aiByPage: Record<string, MemberAiPageDayBucket> },
+      pageKey: string,
+    ) => {
+      let entry = member.aiByPage[pageKey];
+      if (!entry) {
+        entry = { clicks: 0, opens: 0, messages: 0, suggestions: 0 };
+        member.aiByPage[pageKey] = entry;
+      }
+      return entry;
+    };
+
     for (const evt of roleEvents) {
+      const page = typeof evt.page === 'string' ? evt.page.trim() : '';
+
+      // Super admin management pages are excluded from tracking analytics
+      if (
+        (evt.event === 'page_view' || evt.event === 'page_leave' || evt.event === 'session_start') &&
+        isAdminPage(page)
+      ) {
+        continue;
+      }
+
       const deviceId = typeof evt.device_id === 'string' ? evt.device_id.trim() : '';
       const userId = typeof evt.user_id === 'string' ? evt.user_id.trim() : '';
       const sessionId = typeof evt.session_id === 'string' ? evt.session_id.trim() : '';
@@ -255,7 +402,11 @@ export function aggregateDayEvents(
         sessionsMap.set(sessionId, { pvCount: 0, entryPage: null });
       }
 
-      const page = typeof evt.page === 'string' ? evt.page.trim() : '';
+      const member = actorId ? ensureMember(userId) : null;
+      if (member) {
+        if (deviceId) member.deviceIdSet.add(deviceId);
+        if (sessionId) member.sessionIdSet.add(sessionId);
+      }
 
       if (evt.event === 'page_view') {
         pv += 1;
@@ -266,9 +417,18 @@ export function aggregateDayEvents(
             p.deviceIdSet.add(deviceId);
           }
           const referrer = typeof evt.referrer_page === 'string' ? evt.referrer_page.trim() : '';
-          if (referrer && referrer !== page) {
+          if (referrer && referrer !== page && !isAdminPage(referrer)) {
             p.referrers[referrer] = (p.referrers[referrer] ?? 0) + 1;
           }
+          if (member) {
+            member.pv += 1;
+            const mp =
+              member.pages[page] ??
+              (member.pages[page] = { pv: 0, totalDurationMs: 0, durationCount: 0 });
+            mp.pv += 1;
+          }
+        } else if (member) {
+          member.pv += 1;
         }
         if (sessionId) {
           const sess = sessionsMap.get(sessionId)!;
@@ -290,12 +450,25 @@ export function aggregateDayEvents(
             p.totalDurationMs += dur;
             p.durationCount += 1;
           }
+          if (member) {
+            member.totalDurationMs += dur;
+            member.durationCount += 1;
+            if (page) {
+              const mp =
+                member.pages[page] ??
+                (member.pages[page] = { pv: 0, totalDurationMs: 0, durationCount: 0 });
+              mp.totalDurationMs += dur;
+              mp.durationCount += 1;
+            }
+          }
         }
         continue;
       }
 
       const def = getEventDef(evt.event);
       if (!def) continue;
+
+      const aiContextKey = sessionId || actorId;
 
       if (def.category === 'click') {
         let bucket = clicksMap.get(evt.event);
@@ -307,6 +480,16 @@ export function aggregateDayEvents(
         if (actorId) {
           bucket.actorIdSet.add(actorId);
         }
+        if (member) {
+          member.clickCount += 1;
+          member.clicks[evt.event] = (member.clicks[evt.event] ?? 0) + 1;
+        }
+        if (evt.event === 'click_header_ai' && aiContextKey) {
+          const resolved = resolveAiSourcePage(evt);
+          if (resolved !== 'unknown_source' && resolved !== 'legacy_header') {
+            lastAiSourceBySession.set(aiContextKey, resolved);
+          }
+        }
       } else if (def.category === 'feature') {
         let bucket = featuresMap.get(evt.event);
         if (!bucket) {
@@ -316,6 +499,52 @@ export function aggregateDayEvents(
         bucket.count += 1;
         if (actorId) {
           bucket.actorIdSet.add(actorId);
+        }
+        if (member) {
+          member.featureCount += 1;
+          member.features[evt.event] = (member.features[evt.event] ?? 0) + 1;
+        }
+
+        if (
+          evt.event === 'ai_bubble_click' ||
+          evt.event === 'ai_chat_open' ||
+          evt.event === 'ai_message_send' ||
+          evt.event === 'ai_suggestion_use'
+        ) {
+          let sourcePage = resolveAiSourcePage(evt);
+          if (
+            (sourcePage === 'unknown_source' || sourcePage === 'legacy_header') &&
+            aiContextKey &&
+            lastAiSourceBySession.has(aiContextKey)
+          ) {
+            sourcePage = lastAiSourceBySession.get(aiContextKey)!;
+          } else if (
+            sourcePage !== 'unknown_source' &&
+            sourcePage !== 'legacy_header' &&
+            aiContextKey
+          ) {
+            lastAiSourceBySession.set(aiContextKey, sourcePage);
+          }
+
+          const aiSrc = ensureAiSource(sourcePage);
+          if (actorId) {
+            aiSrc.actorIdSet.add(actorId);
+          }
+          const memberAi = member ? ensureMemberAiPage(member, sourcePage) : null;
+
+          if (evt.event === 'ai_bubble_click') {
+            aiSrc.clicks += 1;
+            if (memberAi) memberAi.clicks += 1;
+          } else if (evt.event === 'ai_chat_open') {
+            aiSrc.opens += 1;
+            if (memberAi) memberAi.opens += 1;
+          } else if (evt.event === 'ai_message_send') {
+            aiSrc.messages += 1;
+            if (memberAi) memberAi.messages += 1;
+          } else if (evt.event === 'ai_suggestion_use') {
+            aiSrc.suggestions += 1;
+            if (memberAi) memberAi.suggestions += 1;
+          }
         }
       }
     }
@@ -363,6 +592,47 @@ export function aggregateDayEvents(
       };
     }
 
+    const aiBySourcePage: Record<string, AiSourcePageDayBucket> = {};
+    for (const [pageKey, a] of aiBySourcePageMap.entries()) {
+      aiBySourcePage[pageKey] = {
+        clicks: a.clicks,
+        opens: a.opens,
+        messages: a.messages,
+        suggestions: a.suggestions,
+        actorIds: Array.from(a.actorIdSet),
+      };
+    }
+
+    const members: Record<string, MemberDayBucket> = {};
+    for (const [memberKey, m] of membersMap.entries()) {
+      members[memberKey] = {
+        isAnonymous: m.isAnonymous,
+        ...(m.userId ? { userId: m.userId } : {}),
+        role: m.role,
+        deviceIds: Array.from(m.deviceIdSet),
+        pv: m.pv,
+        sessionCount: m.sessionIdSet.size,
+        totalDurationMs: m.totalDurationMs,
+        durationCount: m.durationCount,
+        clickCount: m.clickCount,
+        featureCount: m.featureCount,
+        pages: m.pages,
+        clicks: m.clicks,
+        features: m.features,
+        aiByPage: m.aiByPage,
+      };
+    }
+
+    if (
+      pv === 0 &&
+      deviceIdSet.size === 0 &&
+      actorIdSet.size === 0 &&
+      Object.keys(clicks).length === 0 &&
+      Object.keys(features).length === 0
+    ) {
+      continue;
+    }
+
     byRole[role] = {
       pv,
       deviceIds: Array.from(deviceIdSet),
@@ -377,11 +647,13 @@ export function aggregateDayEvents(
       clicks,
       features,
       deviceEnvs,
+      aiBySourcePage,
+      members,
     };
   }
 
   return {
-    version: 1,
+    version: DAILY_SNAPSHOT_VERSION,
     dateKey,
     updatedAt: new Date().toISOString(),
     byRole,
@@ -608,10 +880,8 @@ export function buildPagesAnalytics(
 
   for (const snap of periodSnapshots) {
     for (const bucket of getMatchingRoleBuckets(snap, role)) {
-      totalPv += bucket.pv;
-      for (const id of bucket.deviceIds) totalDeviceSet.add(id);
-
       for (const [pageKey, pageBucket] of Object.entries(bucket.pages ?? {})) {
+        if (isAdminPage(pageKey)) continue;
         let agg = pageAggMap.get(pageKey);
         if (!agg) {
           agg = {
@@ -626,13 +896,18 @@ export function buildPagesAnalytics(
           pageAggMap.set(pageKey, agg);
         }
         agg.pv += pageBucket.pv;
-        for (const id of pageBucket.deviceIds) agg.deviceSet.add(id);
+        totalPv += pageBucket.pv;
+        for (const id of pageBucket.deviceIds) {
+          agg.deviceSet.add(id);
+          totalDeviceSet.add(id);
+        }
         agg.totalDurationMs += pageBucket.totalDurationMs;
         agg.durationCount += pageBucket.durationCount;
         agg.entrySessions += pageBucket.entrySessions;
         agg.bounceSessions += pageBucket.bounceSessions;
 
         for (const [refPage, count] of Object.entries(pageBucket.referrers ?? {})) {
+          if (isAdminPage(refPage)) continue;
           agg.referrers.set(refPage, (agg.referrers.get(refPage) ?? 0) + count);
         }
       }
@@ -676,16 +951,111 @@ export function buildPagesAnalytics(
   };
 }
 
+function resolveMemberDisplay(
+  isAnonymous: boolean,
+  userId: string | undefined,
+  fallbackRole: TrackRole,
+  memberProfiles?: Record<string, AnalyticsMemberProfile>,
+): {
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  role: TrackRole;
+  disabled?: boolean;
+} {
+  if (isAnonymous || !userId) {
+    return {
+      nickname: '未登录访客',
+      account: '',
+      jerseyNumber: '',
+      role: 'anonymous',
+    };
+  }
+  const profile = memberProfiles?.[userId];
+  if (profile) {
+    return {
+      nickname: profile.nickname,
+      account: profile.account,
+      jerseyNumber: profile.jerseyNumber,
+      ...(profile.avatarBg ? { avatarBg: profile.avatarBg } : {}),
+      ...(profile.avatarPreset ? { avatarPreset: profile.avatarPreset } : {}),
+      role: profile.role,
+      ...(profile.disabled ? { disabled: true } : {}),
+    };
+  }
+  return {
+    nickname: '已注销成员',
+    account: '',
+    jerseyNumber: '--',
+    role: fallbackRole,
+  };
+}
+
+function buildSortedAiMemberPages(
+  aiByPage: Map<string, MemberAiPageDayBucket>,
+): AnalyticsAiMemberPageItem[] {
+  return Array.from(aiByPage.entries())
+    .map(([page, stat]) => ({
+      page,
+      label: getAiSourcePageLabel(page),
+      clicks: stat.clicks,
+      opens: stat.opens,
+      messages: stat.messages,
+      suggestions: stat.suggestions,
+    }))
+    .filter((item) => item.clicks + item.opens + item.messages + item.suggestions > 0)
+    .sort(
+      (a, b) =>
+        b.clicks - a.clicks ||
+        b.messages - a.messages ||
+        b.opens - a.opens ||
+        b.suggestions - a.suggestions ||
+        a.page.localeCompare(b.page),
+    );
+}
+
 export function buildFeaturesAnalytics(
   input: BuildTrackAnalyticsInput,
 ): AnalyticsFeaturesResponse {
-  const { snapshots, period, offset, role, trackingEnabled, nowMs = Date.now() } = input;
+  const {
+    snapshots,
+    period,
+    offset,
+    role,
+    trackingEnabled,
+    nowMs = Date.now(),
+    memberProfiles,
+  } = input;
   const target = shiftShanghaiPeriod(period, offset, nowMs);
   const periodSnapshots = filterSnapshotsByPeriod(snapshots, period, target.parts);
 
   const activeActorSet = new Set<string>();
   const clickAggMap = new Map<string, { count: number; actorSet: Set<string> }>();
   const featureAggMap = new Map<string, { count: number; actorSet: Set<string> }>();
+  const aiSourceAggMap = new Map<
+    string,
+    {
+      clicks: number;
+      opens: number;
+      messages: number;
+      suggestions: number;
+      actorSet: Set<string>;
+    }
+  >();
+  const aiAllActorSet = new Set<string>();
+  const aiAnonDeviceSet = new Set<string>();
+  const aiMemberAggMap = new Map<
+    string,
+    {
+      isAnonymous: boolean;
+      userId?: string;
+      role: TrackRole;
+      deviceSet: Set<string>;
+      aiByPage: Map<string, MemberAiPageDayBucket>;
+    }
+  >();
 
   for (const snap of periodSnapshots) {
     for (const bucket of getMatchingRoleBuckets(snap, role)) {
@@ -711,6 +1081,68 @@ export function buildFeaturesAnalytics(
         }
         agg.count += data.count;
         for (const id of data.actorIds) agg.actorSet.add(id);
+      }
+
+      for (const [pageKey, data] of Object.entries(bucket.aiBySourcePage ?? {})) {
+        if (isAdminPage(pageKey)) continue;
+        if (data.clicks + data.opens + data.messages + data.suggestions <= 0) continue;
+        let agg = aiSourceAggMap.get(pageKey);
+        if (!agg) {
+          agg = {
+            clicks: 0,
+            opens: 0,
+            messages: 0,
+            suggestions: 0,
+            actorSet: new Set<string>(),
+          };
+          aiSourceAggMap.set(pageKey, agg);
+        }
+        agg.clicks += data.clicks;
+        agg.opens += data.opens;
+        agg.messages += data.messages;
+        agg.suggestions += data.suggestions;
+        for (const id of data.actorIds ?? []) {
+          agg.actorSet.add(id);
+          aiAllActorSet.add(id);
+        }
+      }
+
+      for (const [rawMemberKey, memberBucket] of Object.entries(bucket.members ?? {})) {
+        const aiEntries = Object.entries(memberBucket.aiByPage ?? {}).filter(
+          ([pageKey, stat]) =>
+            !isAdminPage(pageKey) &&
+            stat.clicks + stat.opens + stat.messages + stat.suggestions > 0,
+        );
+        if (aiEntries.length === 0) continue;
+
+        const isAnonymous = Boolean(memberBucket.isAnonymous || !memberBucket.userId);
+        const memberKey = isAnonymous ? 'anonymous' : rawMemberKey;
+        let agg = aiMemberAggMap.get(memberKey);
+        if (!agg) {
+          agg = {
+            isAnonymous,
+            ...(isAnonymous ? {} : { userId: memberBucket.userId }),
+            role: memberBucket.role,
+            deviceSet: new Set<string>(),
+            aiByPage: new Map<string, MemberAiPageDayBucket>(),
+          };
+          aiMemberAggMap.set(memberKey, agg);
+        }
+        for (const devId of memberBucket.deviceIds ?? []) {
+          agg.deviceSet.add(devId);
+          if (isAnonymous) {
+            aiAnonDeviceSet.add(devId);
+          }
+        }
+        for (const [pageKey, stat] of aiEntries) {
+          const cur =
+            agg.aiByPage.get(pageKey) ?? { clicks: 0, opens: 0, messages: 0, suggestions: 0 };
+          cur.clicks += stat.clicks;
+          cur.opens += stat.opens;
+          cur.messages += stat.messages;
+          cur.suggestions += stat.suggestions;
+          agg.aiByPage.set(pageKey, cur);
+        }
       }
     }
   }
@@ -779,6 +1211,116 @@ export function buildFeaturesAnalytics(
     })
     .sort((a, b) => b.totalCount - a.totalCount || b.users - a.users || a.module.localeCompare(b.module));
 
+  let totalAiClicks = 0;
+  let totalAiOpens = 0;
+  let totalAiMessages = 0;
+  let totalAiSuggestions = 0;
+  for (const src of aiSourceAggMap.values()) {
+    totalAiClicks += src.clicks;
+    totalAiOpens += src.opens;
+    totalAiMessages += src.messages;
+    totalAiSuggestions += src.suggestions;
+  }
+
+  // Fallback totals from featureAggMap when reading legacy v1 snapshots without aiBySourcePage
+  if (aiSourceAggMap.size === 0) {
+    totalAiClicks = featureAggMap.get('ai_bubble_click')?.count ?? 0;
+    totalAiOpens = featureAggMap.get('ai_chat_open')?.count ?? 0;
+    totalAiMessages = featureAggMap.get('ai_message_send')?.count ?? 0;
+    totalAiSuggestions = featureAggMap.get('ai_suggestion_use')?.count ?? 0;
+    for (const evtName of ['ai_bubble_click', 'ai_chat_open', 'ai_message_send', 'ai_suggestion_use']) {
+      for (const id of featureAggMap.get(evtName)?.actorSet ?? []) {
+        aiAllActorSet.add(id);
+      }
+    }
+  }
+
+  const shareBase =
+    totalAiClicks > 0
+      ? totalAiClicks
+      : totalAiOpens > 0
+        ? totalAiOpens
+        : totalAiMessages + totalAiSuggestions;
+
+  const bySourcePage: AnalyticsAiSourcePageItem[] = Array.from(aiSourceAggMap.entries())
+    .map(([page, src]) => {
+      const numerator =
+        totalAiClicks > 0
+          ? src.clicks
+          : totalAiOpens > 0
+            ? src.opens
+            : src.messages + src.suggestions;
+      return {
+        page,
+        label: getAiSourcePageLabel(page),
+        clicks: src.clicks,
+        opens: src.opens,
+        messages: src.messages,
+        suggestions: src.suggestions,
+        users: src.actorSet.size,
+        shareRate: shareBase > 0 ? clampRate(numerator / shareBase) : 0,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.clicks - a.clicks ||
+        b.opens - a.opens ||
+        b.messages - a.messages ||
+        b.users - a.users ||
+        a.page.localeCompare(b.page),
+    );
+
+  const aiMembers: AnalyticsAiMemberItem[] = Array.from(aiMemberAggMap.entries())
+    .map(([memberKey, agg]) => {
+      const byPage = buildSortedAiMemberPages(agg.aiByPage);
+      let mClicks = 0;
+      let mOpens = 0;
+      let mMessages = 0;
+      let mSuggestions = 0;
+      for (const p of byPage) {
+        mClicks += p.clicks;
+        mOpens += p.opens;
+        mMessages += p.messages;
+        mSuggestions += p.suggestions;
+      }
+      const display = resolveMemberDisplay(agg.isAnonymous, agg.userId, agg.role, memberProfiles);
+      return {
+        memberKey,
+        isAnonymous: agg.isAnonymous,
+        ...(agg.userId ? { userId: agg.userId } : {}),
+        ...(agg.isAnonymous ? { anonymousDevices: agg.deviceSet.size } : {}),
+        ...display,
+        clicks: mClicks,
+        opens: mOpens,
+        messages: mMessages,
+        suggestions: mSuggestions,
+        totalActions: mClicks + mOpens + mMessages + mSuggestions,
+        byPage,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.clicks - a.clicks ||
+        b.messages - a.messages ||
+        b.opens - a.opens ||
+        b.totalActions - a.totalActions ||
+        a.nickname.localeCompare(b.nickname, 'zh-CN'),
+    );
+
+  const aiScout: AnalyticsAiScoutBreakdown = {
+    summary: {
+      clicks: totalAiClicks,
+      opens: totalAiOpens,
+      messages: totalAiMessages,
+      suggestions: totalAiSuggestions,
+      users: aiAllActorSet.size,
+      anonymousDevices: aiAnonDeviceSet.size,
+      penetrationRate: activeDenominator > 0 ? clampRate(aiAllActorSet.size / activeDenominator) : 0,
+    },
+    bySourcePage,
+    members: aiMembers,
+  };
+
   return {
     trackingEnabled,
     period,
@@ -790,6 +1332,249 @@ export function buildFeaturesAnalytics(
     clicks,
     features,
     modules,
+    aiScout,
+  };
+}
+
+export function buildMembersAnalytics(
+  input: BuildTrackAnalyticsInput,
+): AnalyticsMembersResponse {
+  const {
+    snapshots,
+    period,
+    offset,
+    role,
+    trackingEnabled,
+    nowMs = Date.now(),
+    memberProfiles,
+  } = input;
+  const target = shiftShanghaiPeriod(period, offset, nowMs);
+  const periodSnapshots = filterSnapshotsByPeriod(snapshots, period, target.parts);
+
+  const memberAggMap = new Map<
+    string,
+    {
+      isAnonymous: boolean;
+      userId?: string;
+      role: TrackRole;
+      deviceSet: Set<string>;
+      pv: number;
+      sessionCount: number;
+      totalDurationMs: number;
+      durationCount: number;
+      clickCount: number;
+      featureCount: number;
+      pages: Map<string, MemberPageDayBucket>;
+      clicks: Map<string, number>;
+      features: Map<string, number>;
+      aiByPage: Map<string, MemberAiPageDayBucket>;
+    }
+  >();
+
+  for (const snap of periodSnapshots) {
+    for (const bucket of getMatchingRoleBuckets(snap, role)) {
+      for (const [rawMemberKey, memberBucket] of Object.entries(bucket.members ?? {})) {
+        const isAnonymous = Boolean(memberBucket.isAnonymous || !memberBucket.userId);
+        const memberKey = isAnonymous ? 'anonymous' : rawMemberKey;
+
+        let agg = memberAggMap.get(memberKey);
+        if (!agg) {
+          agg = {
+            isAnonymous,
+            ...(isAnonymous ? {} : { userId: memberBucket.userId }),
+            role: memberBucket.role,
+            deviceSet: new Set<string>(),
+            pv: 0,
+            sessionCount: 0,
+            totalDurationMs: 0,
+            durationCount: 0,
+            clickCount: 0,
+            featureCount: 0,
+            pages: new Map<string, MemberPageDayBucket>(),
+            clicks: new Map<string, number>(),
+            features: new Map<string, number>(),
+            aiByPage: new Map<string, MemberAiPageDayBucket>(),
+          };
+          memberAggMap.set(memberKey, agg);
+        }
+
+        for (const devId of memberBucket.deviceIds ?? []) {
+          agg.deviceSet.add(devId);
+        }
+        agg.pv += memberBucket.pv;
+        agg.sessionCount += memberBucket.sessionCount;
+        agg.totalDurationMs += memberBucket.totalDurationMs;
+        agg.durationCount += memberBucket.durationCount;
+        agg.clickCount += memberBucket.clickCount;
+        agg.featureCount += memberBucket.featureCount;
+
+        for (const [pageKey, pStat] of Object.entries(memberBucket.pages ?? {})) {
+          if (isAdminPage(pageKey)) continue;
+          const cur =
+            agg.pages.get(pageKey) ?? { pv: 0, totalDurationMs: 0, durationCount: 0 };
+          cur.pv += pStat.pv;
+          cur.totalDurationMs += pStat.totalDurationMs;
+          cur.durationCount += pStat.durationCount;
+          agg.pages.set(pageKey, cur);
+        }
+
+        for (const [eventKey, count] of Object.entries(memberBucket.clicks ?? {})) {
+          if (count <= 0) continue;
+          agg.clicks.set(eventKey, (agg.clicks.get(eventKey) ?? 0) + count);
+        }
+
+        for (const [eventKey, count] of Object.entries(memberBucket.features ?? {})) {
+          if (count <= 0) continue;
+          agg.features.set(eventKey, (agg.features.get(eventKey) ?? 0) + count);
+        }
+
+        for (const [pageKey, aiStat] of Object.entries(memberBucket.aiByPage ?? {})) {
+          if (isAdminPage(pageKey)) continue;
+          const cur =
+            agg.aiByPage.get(pageKey) ?? { clicks: 0, opens: 0, messages: 0, suggestions: 0 };
+          cur.clicks += aiStat.clicks;
+          cur.opens += aiStat.opens;
+          cur.messages += aiStat.messages;
+          cur.suggestions += aiStat.suggestions;
+          agg.aiByPage.set(pageKey, cur);
+        }
+      }
+    }
+  }
+
+  let loggedInUsers = 0;
+  let anonymousDevices = 0;
+  let totalPv = 0;
+  let totalFeatureCount = 0;
+  let aiActiveUsers = 0;
+
+  const members: AnalyticsMemberItem[] = Array.from(memberAggMap.entries())
+    .map(([memberKey, agg]) => {
+      const display = resolveMemberDisplay(agg.isAnonymous, agg.userId, agg.role, memberProfiles);
+      const aiByPage = buildSortedAiMemberPages(agg.aiByPage);
+
+      let aiClicks = 0;
+      let aiOpens = 0;
+      let aiMessages = 0;
+      let aiSuggestions = 0;
+      for (const p of aiByPage) {
+        aiClicks += p.clicks;
+        aiOpens += p.opens;
+        aiMessages += p.messages;
+        aiSuggestions += p.suggestions;
+      }
+
+      const topPages: AnalyticsMemberPageItem[] = Array.from(agg.pages.entries())
+        .map(([page, pStat]) => ({
+          page,
+          label: getPageLabel(page),
+          pageType: getPageType(page),
+          pv: pStat.pv,
+          totalDurationMs: pStat.totalDurationMs,
+          avgDurationMs:
+            pStat.durationCount > 0 ? Math.round(pStat.totalDurationMs / pStat.durationCount) : 0,
+        }))
+        .filter((p) => p.pv > 0 || p.totalDurationMs > 0)
+        .sort((a, b) => b.pv - a.pv || b.totalDurationMs - a.totalDurationMs || a.page.localeCompare(b.page))
+        .slice(0, 12);
+
+      const featureList: AnalyticsMemberFeatureItem[] = [];
+      for (const [eventKey, count] of agg.features.entries()) {
+        const def = getEventDef(eventKey);
+        if (!def) continue;
+        featureList.push({
+          event: eventKey,
+          label: def.label,
+          category: def.category,
+          module: def.module,
+          count,
+        });
+      }
+      for (const [eventKey, count] of agg.clicks.entries()) {
+        const def = getEventDef(eventKey);
+        if (!def) continue;
+        featureList.push({
+          event: eventKey,
+          label: def.label,
+          category: def.category,
+          module: def.module,
+          count,
+        });
+      }
+      const topFeatures = featureList
+        .sort((a, b) => b.count - a.count || a.event.localeCompare(b.event))
+        .slice(0, 15);
+
+      if (agg.isAnonymous) {
+        anonymousDevices += agg.deviceSet.size;
+      } else {
+        loggedInUsers += 1;
+      }
+      totalPv += agg.pv;
+      totalFeatureCount += agg.featureCount;
+      if (aiClicks + aiOpens + aiMessages + aiSuggestions > 0) {
+        aiActiveUsers += agg.isAnonymous ? Math.max(1, agg.deviceSet.size) : 1;
+      }
+
+      const avgDurationMs =
+        agg.durationCount > 0 ? Math.round(agg.totalDurationMs / agg.durationCount) : 0;
+
+      return {
+        memberKey,
+        isAnonymous: agg.isAnonymous,
+        ...(agg.userId ? { userId: agg.userId } : {}),
+        ...(agg.isAnonymous ? { anonymousDevices: agg.deviceSet.size } : {}),
+        ...display,
+        pv: agg.pv,
+        sessionCount: agg.sessionCount,
+        totalDurationMs: agg.totalDurationMs,
+        avgDurationMs,
+        clickCount: agg.clickCount,
+        featureCount: agg.featureCount,
+        aiClicks,
+        aiOpens,
+        aiMessages,
+        aiSuggestions,
+        aiByPage,
+        topPages,
+        topFeatures,
+      };
+    })
+    .sort((a, b) => {
+      const scoreA = a.pv + a.featureCount * 2 + a.clickCount;
+      const scoreB = b.pv + b.featureCount * 2 + b.clickCount;
+      return (
+        scoreB - scoreA ||
+        b.pv - a.pv ||
+        b.featureCount - a.featureCount ||
+        a.nickname.localeCompare(b.nickname, 'zh-CN')
+      );
+    });
+
+  const totalActiveActors = loggedInUsers + anonymousDevices;
+  const avgPvPerMember =
+    totalActiveActors > 0 ? Math.round((totalPv / totalActiveActors) * 10) / 10 : 0;
+  const avgFeaturesPerMember =
+    totalActiveActors > 0 ? Math.round((totalFeatureCount / totalActiveActors) * 10) / 10 : 0;
+
+  return {
+    trackingEnabled,
+    period,
+    offset,
+    periodKey: target.key,
+    periodLabel: target.label,
+    role,
+    summary: {
+      loggedInUsers,
+      anonymousDevices,
+      totalActiveActors,
+      totalPv,
+      totalFeatureCount,
+      aiActiveUsers,
+      avgPvPerMember,
+      avgFeaturesPerMember,
+    },
+    members,
   };
 }
 

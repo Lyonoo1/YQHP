@@ -53,6 +53,7 @@ import { BottomSheetModal } from './BottomSheetModal';
 
 interface AiChatSheetProps {
   open: boolean;
+  sourcePage?: string;
   currentUser: PublicPlayer;
   players: PlayerSummary[];
   rooms: MatchRoom[];
@@ -65,6 +66,7 @@ interface AiChatSheetProps {
 
 export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   open,
+  sourcePage,
   currentUser,
   players,
   rooms,
@@ -935,6 +937,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           messages: historyPayload,
           enableThinking,
           presetTag,
+          sourcePage,
           signal: controller.signal,
           onThinking: (delta) => {
             if (smoothStateRef.current.assistantId !== assistantId) return;
@@ -1030,12 +1033,16 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       onToast,
       scheduleSmoothDrain,
       scrollToBottom,
+      sourcePage,
       streamingId,
     ],
   );
 
   const handleSelectPrompt = (item: AiPromptSuggestion) => {
-    track('ai_suggestion_use', { tag: item.tag });
+    track('ai_suggestion_use', {
+      tag: item.tag,
+      ...(sourcePage ? { source_page: sourcePage } : {}),
+    });
     void sendPrompt(item.prompt, item.tag);
   };
 
@@ -1388,10 +1395,10 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const prevOpenForTrackRef = useRef(false);
   useEffect(() => {
     if (open && !prevOpenForTrackRef.current) {
-      track('ai_chat_open');
+      track('ai_chat_open', sourcePage ? { source_page: sourcePage } : undefined);
     }
     prevOpenForTrackRef.current = open;
-  }, [open]);
+  }, [open, sourcePage]);
 
   if (!open) return null;
 

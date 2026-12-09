@@ -722,6 +722,71 @@ export interface AnalyticsFeatureModuleGroup {
   items: AnalyticsFeatureItem[];
 }
 
+export interface AnalyticsMemberProfile {
+  userId: string;
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  role: UserRole;
+  disabled?: boolean;
+}
+
+export interface AnalyticsAiSourcePageItem {
+  page: string;
+  label: string;
+  clicks: number;
+  opens: number;
+  messages: number;
+  suggestions: number;
+  users: number;
+  shareRate: number;
+}
+
+export interface AnalyticsAiMemberPageItem {
+  page: string;
+  label: string;
+  clicks: number;
+  opens: number;
+  messages: number;
+  suggestions: number;
+}
+
+export interface AnalyticsAiMemberItem {
+  memberKey: string;
+  isAnonymous: boolean;
+  userId?: string;
+  anonymousDevices?: number;
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  role: TrackRole;
+  disabled?: boolean;
+  clicks: number;
+  opens: number;
+  messages: number;
+  suggestions: number;
+  totalActions: number;
+  byPage: AnalyticsAiMemberPageItem[];
+}
+
+export interface AnalyticsAiScoutBreakdown {
+  summary: {
+    clicks: number;
+    opens: number;
+    messages: number;
+    suggestions: number;
+    users: number;
+    anonymousDevices: number;
+    penetrationRate: number;
+  };
+  bySourcePage: AnalyticsAiSourcePageItem[];
+  members: AnalyticsAiMemberItem[];
+}
+
 export interface AnalyticsFeaturesResponse {
   trackingEnabled: boolean;
   period: TrackPeriod;
@@ -733,6 +798,71 @@ export interface AnalyticsFeaturesResponse {
   clicks: AnalyticsFeatureItem[];
   features: AnalyticsFeatureItem[];
   modules: AnalyticsFeatureModuleGroup[];
+  aiScout: AnalyticsAiScoutBreakdown;
+}
+
+export interface AnalyticsMemberPageItem {
+  page: string;
+  label: string;
+  pageType: TrackPageType;
+  pv: number;
+  totalDurationMs: number;
+  avgDurationMs: number;
+}
+
+export interface AnalyticsMemberFeatureItem {
+  event: string;
+  label: string;
+  category: TrackEventCategory;
+  module: TrackEventModule;
+  count: number;
+}
+
+export interface AnalyticsMemberItem {
+  memberKey: string;
+  isAnonymous: boolean;
+  userId?: string;
+  anonymousDevices?: number;
+  nickname: string;
+  account: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  role: TrackRole;
+  disabled?: boolean;
+  pv: number;
+  sessionCount: number;
+  totalDurationMs: number;
+  avgDurationMs: number;
+  clickCount: number;
+  featureCount: number;
+  aiClicks: number;
+  aiOpens: number;
+  aiMessages: number;
+  aiSuggestions: number;
+  aiByPage: AnalyticsAiMemberPageItem[];
+  topPages: AnalyticsMemberPageItem[];
+  topFeatures: AnalyticsMemberFeatureItem[];
+}
+
+export interface AnalyticsMembersResponse {
+  trackingEnabled: boolean;
+  period: TrackPeriod;
+  offset: number;
+  periodKey: string;
+  periodLabel: string;
+  role: TrackRoleFilter;
+  summary: {
+    loggedInUsers: number;
+    anonymousDevices: number;
+    totalActiveActors: number;
+    totalPv: number;
+    totalFeatureCount: number;
+    aiActiveUsers: number;
+    avgPvPerMember: number;
+    avgFeaturesPerMember: number;
+  };
+  members: AnalyticsMemberItem[];
 }
 
 export interface AnalyticsRetentionCohortRow {

@@ -183,6 +183,7 @@ export default function App() {
   const pwaInstall = usePWAInstall();
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [aiChatSourcePage, setAiChatSourcePage] = useState<string>('tab_ratings');
   const [ratingSearchQuery, setRatingSearchQuery] = useState('');
   const [ratingQuickFilter, setRatingQuickFilter] = useState<RatingQuickFilter | null>(null);
   const [ratingSearchFocused, setRatingSearchFocused] = useState(false);
@@ -1037,8 +1038,10 @@ export default function App() {
                   type="button"
                   data-testid="rooms-ai-btn"
                   data-track="click_header_ai"
+                  data-track-props='{"source_page":"tab_rooms","entry":"rooms_header"}'
                   onClick={() => {
-                    track('ai_bubble_click', { entry: 'rooms_header' });
+                    setAiChatSourcePage('tab_rooms');
+                    track('ai_bubble_click', { entry: 'rooms_header', source_page: 'tab_rooms' });
                     setAiChatOpen(true);
                   }}
                   aria-label="打开 AI 球探对话"
@@ -1085,8 +1088,16 @@ export default function App() {
                   type="button"
                   data-testid="header-ai-btn"
                   data-track="click_header_ai"
+                  data-track-props={
+                    activeTab === 'profile'
+                      ? '{"source_page":"tab_profile","entry":"profile_header"}'
+                      : '{"source_page":"tab_ratings","entry":"ratings_header"}'
+                  }
                   onClick={() => {
-                    track('ai_bubble_click', { entry: 'header' });
+                    const sourcePage = activeTab === 'profile' ? 'tab_profile' : 'tab_ratings';
+                    const entry = activeTab === 'profile' ? 'profile_header' : 'ratings_header';
+                    setAiChatSourcePage(sourcePage);
+                    track('ai_bubble_click', { entry, source_page: sourcePage });
                     setAiChatOpen(true);
                   }}
                   aria-label="打开 AI 球探对话"
@@ -1532,6 +1543,7 @@ export default function App() {
         {aiAvailableForCurrentUser && data?.currentUser && (
           <AiChatSheet
             open={aiChatOpen}
+            sourcePage={aiChatSourcePage}
             currentUser={data.currentUser}
             players={data.players}
             rooms={data.rooms}

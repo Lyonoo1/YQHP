@@ -33,9 +33,11 @@ import {
   formatAvatarFileSize,
 } from './src/shared/avatarRules';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
+import { isAdminPage } from './src/shared/trackEvents';
 import type {
   AiCallStatus,
   AiUsagePeriod,
+  AnalyticsMemberProfile,
   DiningCostMode,
   PublicPlayer,
   RoomMode,
@@ -1679,8 +1681,16 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     req.on('aborted', handleClientDisconnect);
     res.on('close', handleClientDisconnect);
 
+    const rawSourcePage =
+      typeof req.body?.sourcePage === 'string' ? req.body.sourcePage.trim().slice(0, 100) : '';
+    const cleanSourcePage =
+      rawSourcePage && rawSourcePage !== 'sheet_ai_chat' && !isAdminPage(rawSourcePage)
+        ? rawSourcePage
+        : undefined;
+
     recordBusinessEvent(req, 'ai_message_send', {
       ...(presetTag ? { preset_tag: presetTag } : {}),
+      ...(cleanSourcePage ? { source_page: cleanSourcePage } : {}),
       enable_thinking: enableThinking,
     });
     aiStore.beginStream(user.id);
@@ -2337,12 +2347,53 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     },
   );
 
+  const buildAnalyticsMemberProfiles = (
+    actor: PublicPlayer,
+  ): Record<string, AnalyticsMemberProfile> => {
+    const profiles: Record<string, AnalyticsMemberProfile> = {};
+    const listResult = store.listUsersForAdmin(actor);
+    if (!listResult.ok) return profiles;
+    const aiDisabledSet = new Set(aiStore.getAdminConfig().governance.disabledUserIds ?? []);
+    for (const u of listResult.users) {
+      profiles[u.id] = {
+        userId: u.id,
+        nickname: u.nickname,
+        account: u.account,
+        jerseyNumber: u.jerseyNumber,
+        ...(u.avatarBg ? { avatarBg: u.avatarBg } : {}),
+        ...(u.avatarPreset ? { avatarPreset: u.avatarPreset } : {}),
+        role: u.role,
+        ...(aiDisabledSet.has(u.id) ? { disabled: true } : {}),
+      };
+    }
+    return profiles;
+  };
+
   router.get(
     '/api/admin/analytics/features',
     requireAuth,
     requireSuperAdmin,
     (req: AuthedRequest, res: Response) => {
-      res.json(analyticsStore.getFeatures(parseAnalyticsQueryParams(req)));
+      res.json(
+        analyticsStore.getFeatures({
+          ...parseAnalyticsQueryParams(req),
+          memberProfiles: buildAnalyticsMemberProfiles(req.user!),
+        }),
+      );
+    },
+  );
+
+  router.get(
+    '/api/admin/analytics/members',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      res.json(
+        analyticsStore.getMembers({
+          ...parseAnalyticsQueryParams(req),
+          memberProfiles: buildAnalyticsMemberProfiles(req.user!),
+        }),
+      );
     },
   );
 

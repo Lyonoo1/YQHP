@@ -10,7 +10,7 @@ import {
   useAnalyticsAdminContext,
 } from './useAnalyticsAdmin';
 
-type PageFilterKey = 'all' | TrackPageType;
+type PageFilterKey = 'all' | 'tab' | 'sheet';
 type PageRankMetric = 'pv' | 'uv';
 
 const PAGE_TYPE_BADGE: Record<TrackPageType, { label: string; className: string }> = {
@@ -119,7 +119,6 @@ export const AnalyticsPagesPage: React.FC<AnalyticsPagesPageProps> = ({
           { value: 'all', label: '全部', badge: typeCounts.all },
           { value: 'tab', label: '主 Tab', badge: typeCounts.tab },
           { value: 'sheet', label: '弹窗', badge: typeCounts.sheet },
-          { value: 'admin', label: '超管页', badge: typeCounts.admin },
         ]}
         value={pageTypeFilter}
         onChange={(next) => {

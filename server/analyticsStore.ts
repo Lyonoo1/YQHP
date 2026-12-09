@@ -7,13 +7,16 @@ import {
   aggregateDayEvents,
   buildEnvAnalytics,
   buildFeaturesAnalytics,
+  buildMembersAnalytics,
   buildOverviewAnalytics,
   buildPagesAnalytics,
   buildRetentionAnalytics,
+  DAILY_SNAPSHOT_VERSION,
   getShanghaiDateKey,
   type DailyAnalyticsSnapshot,
 } from '../src/shared/trackAnalytics';
 import {
+  isAdminPage,
   isRegisteredEvent,
   type TrackEnv,
   type TrackEvent,
@@ -25,6 +28,8 @@ import type {
   AnalyticsConfigResponse,
   AnalyticsEnvResponse,
   AnalyticsFeaturesResponse,
+  AnalyticsMemberProfile,
+  AnalyticsMembersResponse,
   AnalyticsOverviewResponse,
   AnalyticsPagesResponse,
   AnalyticsRetentionResponse,
@@ -71,6 +76,7 @@ export interface AnalyticsQueryParams {
   offset: number;
   role: TrackRoleFilter;
   nowMs?: number;
+  memberProfiles?: Record<string, AnalyticsMemberProfile>;
 }
 
 export interface RecordServerEventParams {
@@ -263,7 +269,7 @@ function readJsonlEvents(filePath: string): TrackEvent[] {
 function isValidDailySnapshot(data: unknown, expectedDateKey?: string): data is DailyAnalyticsSnapshot {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const obj = data as Record<string, unknown>;
-  if (obj.version !== 1) return false;
+  if (obj.version !== 1 && obj.version !== DAILY_SNAPSHOT_VERSION) return false;
   if (typeof obj.dateKey !== 'string' || !DATE_KEY_RE.test(obj.dateKey)) return false;
   if (expectedDateKey && obj.dateKey !== expectedDateKey) return false;
   if (!obj.byRole || typeof obj.byRole !== 'object' || Array.isArray(obj.byRole)) return false;
@@ -606,7 +612,17 @@ export class AnalyticsStore {
       }
 
       const page = sanitizeOptionalShortText(item.page, MAX_PAGE_LEN);
-      const referrerPage = sanitizeOptionalShortText(item.referrer_page, MAX_PAGE_LEN);
+      if (
+        (item.event === 'page_view' ||
+          item.event === 'page_leave' ||
+          item.event === 'session_start') &&
+        isAdminPage(page)
+      ) {
+        dropped += 1;
+        continue;
+      }
+      const rawReferrerPage = sanitizeOptionalShortText(item.referrer_page, MAX_PAGE_LEN);
+      const referrerPage = isAdminPage(rawReferrerPage) ? undefined : rawReferrerPage;
       const props = sanitizeProps(item.props);
       const env = sanitizeEnv(item.env);
 
@@ -747,7 +763,8 @@ export class AnalyticsStore {
     for (const file of jsonlFiles) {
       if (file.dateKey >= todayKey) continue;
 
-      if (this.readDailySnapshotFromDisk(file.dateKey)) continue;
+      const existingSnap = this.readDailySnapshotFromDisk(file.dateKey);
+      if (existingSnap && existingSnap.version >= DAILY_SNAPSHOT_VERSION) continue;
 
       const dailyPath = this.getDailyFilePath(file.dateKey);
       const events = readJsonlEvents(path.join(this.dataDir, file.filename));
@@ -864,7 +881,7 @@ export class AnalyticsStore {
       byDate.set(this.currentDateKey, this.getTodaySnapshot());
     }
 
-    // Fallback for any historical JSONL in range that has not been rolled into daily/*.json yet
+    // Fallback & v1->v2 upgrade for any historical JSONL in range that is missing or outdated
     let rootEntries: string[] = [];
     try {
       rootEntries = fs.readdirSync(this.dataDir);
@@ -877,11 +894,21 @@ export class AnalyticsStore {
       if (!match) continue;
       const dateKey = match[1];
       if (dateKey < startDateKey || dateKey > endDateKey) continue;
-      if (byDate.has(dateKey)) continue;
+      if (dateKey === this.currentDateKey) continue;
+      const existing = byDate.get(dateKey);
+      if (existing && existing.version >= DAILY_SNAPSHOT_VERSION) continue;
 
       const events = readJsonlEvents(path.join(this.dataDir, filename));
       const snapshot = aggregateDayEvents(dateKey, events, this.deviceFirstSeen);
       byDate.set(dateKey, snapshot);
+      if (dateKey < this.currentDateKey) {
+        try {
+          atomicWriteJson(this.getDailyFilePath(dateKey), snapshot, false);
+          this.cacheDailySnapshot(snapshot);
+        } catch {
+          // Non-fatal: still return freshly aggregated snapshot in memory
+        }
+      }
     }
 
     return Array.from(byDate.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
@@ -959,6 +986,22 @@ export class AnalyticsStore {
       role: params.role,
       trackingEnabled: this.config.trackingEnabled,
       nowMs,
+      memberProfiles: params.memberProfiles,
+    });
+  }
+
+  public getMembers(params: AnalyticsQueryParams): AnalyticsMembersResponse {
+    const { nowMs, target } = this.resolveQueryContext(params);
+    const bounds = getPeriodDateBounds(params.period, target.parts);
+    const snapshots = this.loadSnapshotsInRange(bounds.startDateKey, bounds.endDateKey);
+    return buildMembersAnalytics({
+      snapshots,
+      period: params.period,
+      offset: params.offset,
+      role: params.role,
+      trackingEnabled: this.config.trackingEnabled,
+      nowMs,
+      memberProfiles: params.memberProfiles,
     });
   }
 

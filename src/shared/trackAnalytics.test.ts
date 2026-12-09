@@ -5,11 +5,14 @@ import {
   PAGE_DICT,
   TRACK_MODULE_LABELS,
   TRACK_ROLE_FILTER_OPTIONS,
+  getAiSourcePageLabel,
   getEventDef,
   getPageLabel,
   getPageType,
+  isAdminPage,
   isRegisteredEvent,
   matchesRoleFilter,
+  resolveAiSourcePage,
   type TrackEnv,
   type TrackEvent,
   type TrackEventModule,
@@ -19,6 +22,7 @@ import {
   aggregateDayEvents,
   buildEnvAnalytics,
   buildFeaturesAnalytics,
+  buildMembersAnalytics,
   buildOverviewAnalytics,
   buildPagesAnalytics,
   buildRetentionAnalytics,
@@ -741,7 +745,7 @@ test('role filter merges super_admin with admin, isolates anonymous, and never l
       user_id: 'usr_super_secret_1',
       role: 'super_admin',
       session_id: 'sess_secret_1',
-      page: 'admin_analytics_overview',
+      page: 'tab_ratings',
     }),
     makeEvent({
       event: 'page_view',
@@ -749,7 +753,7 @@ test('role filter merges super_admin with admin, isolates anonymous, and never l
       user_id: 'usr_admin_secret_2',
       role: 'admin',
       session_id: 'sess_secret_2',
-      page: 'admin_users',
+      page: 'tab_rooms',
     }),
     makeEvent({
       event: 'rating_star_submit',
@@ -835,5 +839,319 @@ test('role filter merges super_admin with admin, isolates anonymous, and never l
         `Response leaked forbidden field/id "${secret}"`,
       );
     }
+  }
+});
+
+test('excludes admin_* pages and admin_* referrers from aggregation and page analytics', () => {
+  const dateKey = '2026-12-10';
+  const nowMs = Date.parse('2026-12-10T06:00:00.000Z');
+  assert.equal(isAdminPage('admin_analytics_overview'), true);
+  assert.equal(isAdminPage('admin_users'), true);
+  assert.equal(isAdminPage('tab_ratings'), false);
+
+  const events: TrackEvent[] = [
+    makeEvent({
+      event: 'session_start',
+      device_id: 'dev_sa',
+      user_id: 'usr_sa',
+      role: 'super_admin',
+      session_id: 'sess_sa',
+      page: 'admin_home',
+    }),
+    makeEvent({
+      event: 'page_view',
+      device_id: 'dev_sa',
+      user_id: 'usr_sa',
+      role: 'super_admin',
+      session_id: 'sess_sa',
+      page: 'admin_analytics_overview',
+      referrer_page: 'admin_home',
+    }),
+    makeEvent({
+      event: 'page_leave',
+      device_id: 'dev_sa',
+      user_id: 'usr_sa',
+      role: 'super_admin',
+      session_id: 'sess_sa',
+      page: 'admin_analytics_overview',
+      props: { duration_ms: 15_000 },
+    }),
+    makeEvent({
+      event: 'page_view',
+      device_id: 'dev_sa',
+      user_id: 'usr_sa',
+      role: 'super_admin',
+      session_id: 'sess_sa',
+      page: 'tab_profile',
+      referrer_page: 'admin_home',
+    }),
+  ];
+
+  const snap = aggregateDayEvents(dateKey, events, {});
+  const pagesRes = buildPagesAnalytics({
+    snapshots: [snap],
+    period: 'daily',
+    offset: 0,
+    role: 'all',
+    trackingEnabled: true,
+    nowMs,
+  });
+
+  assert.equal(pagesRes.totalPv, 1);
+  assert.equal(pagesRes.pages.length, 1);
+  assert.equal(pagesRes.pages[0].page, 'tab_profile');
+  assert.deepEqual(pagesRes.pages[0].topReferrers, []);
+});
+
+test('builds AI Scout source-page and per-member breakdown with chronological fallback and merged anonymous visitors', () => {
+  const dateKey = '2026-12-10';
+  const baseTs = Date.parse('2026-12-10T04:00:00.000Z');
+  const nowMs = Date.parse('2026-12-10T06:00:00.000Z');
+
+  assert.equal(
+    resolveAiSourcePage({ props: { source_page: 'tab_rooms' }, page: 'sheet_ai_chat' }),
+    'tab_rooms',
+  );
+  assert.equal(resolveAiSourcePage({ props: { entry: 'rooms_header' } }), 'tab_rooms');
+  assert.equal(getAiSourcePageLabel('tab_rooms'), '约球房页');
+
+  const events: TrackEvent[] = [
+    // Player 1 clicks AI from tab_ratings (click_header_ai should NOT double count clicks)
+    makeEvent({
+      ts: baseTs + 1000,
+      event: 'click_header_ai',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      page: 'tab_ratings',
+      props: { source_page: 'tab_ratings' },
+    }),
+    makeEvent({
+      ts: baseTs + 1010,
+      event: 'ai_bubble_click',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      page: 'tab_ratings',
+      props: { source_page: 'tab_ratings', entry: 'header_ai_btn' },
+    }),
+    // Open & send without explicit source_page -> inferred chronologically from sess_p1 ('tab_ratings')
+    makeEvent({
+      ts: baseTs + 1200,
+      event: 'ai_chat_open',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      page: 'sheet_ai_chat',
+    }),
+    makeEvent({
+      ts: baseTs + 1500,
+      event: 'ai_suggestion_use',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      page: 'sheet_ai_chat',
+    }),
+    makeEvent({
+      ts: baseTs + 2000,
+      event: 'ai_message_send',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      source: 'server',
+    }),
+    // Player 1 also clicks AI from tab_rooms
+    makeEvent({
+      ts: baseTs + 5000,
+      event: 'ai_bubble_click',
+      device_id: 'dev_p1',
+      user_id: 'player_1',
+      role: 'player',
+      session_id: 'sess_p1',
+      page: 'tab_rooms',
+      props: { source_page: 'tab_rooms', entry: 'rooms_fab' },
+    }),
+    // Two distinct anonymous devices click AI from tab_profile
+    makeEvent({
+      ts: baseTs + 6000,
+      event: 'ai_bubble_click',
+      device_id: 'dev_anon_a',
+      role: 'anonymous',
+      session_id: 'sess_anon_a',
+      page: 'tab_profile',
+      props: { source_page: 'tab_profile' },
+    }),
+    makeEvent({
+      ts: baseTs + 7000,
+      event: 'ai_bubble_click',
+      device_id: 'dev_anon_b',
+      role: 'anonymous',
+      session_id: 'sess_anon_b',
+      page: 'tab_profile',
+      props: { source_page: 'tab_profile' },
+    }),
+  ];
+
+  const snap = aggregateDayEvents(dateKey, events, {});
+  const features = buildFeaturesAnalytics({
+    snapshots: [snap],
+    period: 'daily',
+    offset: 0,
+    role: 'all',
+    trackingEnabled: true,
+    nowMs,
+    memberProfiles: {
+      player_1: {
+        userId: 'player_1',
+        nickname: '库里一号',
+        account: 'YY01',
+        jerseyNumber: '30',
+        role: 'player',
+      },
+    },
+  });
+
+  assert.equal(features.aiScout.summary.clicks, 4);
+  assert.equal(features.aiScout.summary.opens, 1);
+  assert.equal(features.aiScout.summary.suggestions, 1);
+  assert.equal(features.aiScout.summary.messages, 1);
+  assert.equal(features.aiScout.summary.users, 3);
+  assert.equal(features.aiScout.summary.anonymousDevices, 2);
+
+  const profileSource = features.aiScout.bySourcePage.find((p) => p.page === 'tab_profile');
+  const ratingsSource = features.aiScout.bySourcePage.find((p) => p.page === 'tab_ratings');
+  const roomsSource = features.aiScout.bySourcePage.find((p) => p.page === 'tab_rooms');
+  assert.ok(profileSource && ratingsSource && roomsSource);
+  assert.equal(profileSource.clicks, 2);
+  assert.equal(profileSource.shareRate, 0.5);
+  assert.equal(ratingsSource.clicks, 1);
+  assert.equal(ratingsSource.opens, 1);
+  assert.equal(ratingsSource.suggestions, 1);
+  assert.equal(ratingsSource.messages, 1);
+  assert.equal(roomsSource.clicks, 1);
+
+  assert.equal(features.aiScout.members.length, 2);
+  const p1Member = features.aiScout.members.find((m) => m.userId === 'player_1');
+  const anonMember = features.aiScout.members.find((m) => m.isAnonymous);
+  assert.ok(p1Member && anonMember);
+  assert.equal(p1Member.nickname, '库里一号');
+  assert.equal(p1Member.clicks, 2);
+  assert.equal(p1Member.messages, 1);
+  assert.equal(p1Member.byPage.length, 2);
+  assert.equal(anonMember.nickname, '未登录访客');
+  assert.equal(anonMember.anonymousDevices, 2);
+  assert.equal(anonMember.clicks, 2);
+
+  const serialized = JSON.stringify(features.aiScout);
+  assert.equal(serialized.includes('dev_anon_a'), false);
+  assert.equal(serialized.includes('dev_anon_b'), false);
+  assert.equal(serialized.includes('sess_p1'), false);
+});
+
+test('buildMembersAnalytics computes full-site member ranking, merges anonymous visitors, and never leaks device/session IDs', () => {
+  const dateKey = '2026-12-10';
+  const baseTs = Date.parse('2026-12-10T04:00:00.000Z');
+  const nowMs = Date.parse('2026-12-10T06:00:00.000Z');
+
+  const events: TrackEvent[] = [
+    makeEvent({
+      ts: baseTs + 1000,
+      event: 'page_view',
+      device_id: 'dev_u1',
+      user_id: 'u1',
+      role: 'player',
+      session_id: 'sess_u1',
+      page: 'tab_ratings',
+    }),
+    makeEvent({
+      ts: baseTs + 2000,
+      event: 'page_leave',
+      device_id: 'dev_u1',
+      user_id: 'u1',
+      role: 'player',
+      session_id: 'sess_u1',
+      page: 'tab_ratings',
+      props: { duration_ms: 25_000 },
+    }),
+    makeEvent({
+      ts: baseTs + 3000,
+      event: 'rating_star_submit',
+      device_id: 'dev_u1',
+      user_id: 'u1',
+      role: 'player',
+      session_id: 'sess_u1',
+      source: 'server',
+    }),
+    makeEvent({
+      ts: baseTs + 4000,
+      event: 'ai_bubble_click',
+      device_id: 'dev_u1',
+      user_id: 'u1',
+      role: 'player',
+      session_id: 'sess_u1',
+      page: 'tab_ratings',
+      props: { source_page: 'tab_ratings' },
+    }),
+    makeEvent({
+      ts: baseTs + 5000,
+      event: 'page_view',
+      device_id: 'dev_anon_1',
+      role: 'anonymous',
+      session_id: 'sess_anon_1',
+      page: 'tab_rooms',
+    }),
+    makeEvent({
+      ts: baseTs + 6000,
+      event: 'page_view',
+      device_id: 'dev_anon_2',
+      role: 'anonymous',
+      session_id: 'sess_anon_2',
+      page: 'tab_rooms',
+    }),
+  ];
+
+  const snap = aggregateDayEvents(dateKey, events, {});
+  const res = buildMembersAnalytics({
+    snapshots: [snap],
+    period: 'daily',
+    offset: 0,
+    role: 'all',
+    trackingEnabled: true,
+    nowMs,
+    memberProfiles: {
+      u1: { userId: 'u1', nickname: '阿强', account: 'YY09', jerseyNumber: '9', role: 'player' },
+    },
+  });
+
+  assert.equal(res.summary.loggedInUsers, 1);
+  assert.equal(res.summary.anonymousDevices, 2);
+  assert.equal(res.summary.aiActiveUsers, 1);
+  assert.equal(res.members.length, 2);
+
+  const u1 = res.members.find((m) => m.userId === 'u1');
+  const anon = res.members.find((m) => m.isAnonymous);
+  assert.ok(u1 && anon);
+  assert.equal(u1.nickname, '阿强');
+  assert.equal(u1.pv, 1);
+  assert.equal(u1.totalDurationMs, 25_000);
+  assert.equal(u1.featureCount, 2);
+  assert.equal(u1.aiClicks, 1);
+  assert.equal(u1.aiByPage[0].page, 'tab_ratings');
+  assert.equal(u1.topPages[0].page, 'tab_ratings');
+  assert.deepEqual(
+    u1.topFeatures.map((f) => f.event).sort(),
+    ['ai_bubble_click', 'rating_star_submit'],
+  );
+  assert.equal(anon.anonymousDevices, 2);
+  assert.equal(anon.pv, 2);
+
+  const serialized = JSON.stringify(res);
+  for (const forbidden of ['dev_u1', 'dev_anon_1', 'dev_anon_2', 'sess_u1', 'sess_anon_1']) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
   }
 });

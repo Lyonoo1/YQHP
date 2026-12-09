@@ -1,6 +1,7 @@
 import { MAX_STAY_DURATION_MS } from '../../shared/trackAnalytics';
 import {
   getPageType,
+  isAdminPage,
   isRegisteredEvent,
   type TrackEvent,
   type TrackPageType,
@@ -617,6 +618,9 @@ export function enterPage(
   if (!trimmedPage) return;
 
   const resolvedType = pageType ?? getPageType(trimmedPage);
+  if (resolvedType === 'admin' || isAdminPage(trimmedPage)) {
+    return;
+  }
   const nowMs = getNow();
 
   if (resolvedType === 'sheet') {

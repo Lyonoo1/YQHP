@@ -278,8 +278,8 @@ export const NavigationStack: React.FC<NavigationStackProps> = ({
       : effectiveRoot.trackPage;
 
   usePageView(topTrackPage ?? '', {
-    pageType: 'admin',
-    active: Boolean(topTrackPage),
+    pageType: topTrackPage?.startsWith('admin_') ? 'admin' : 'sheet',
+    active: Boolean(topTrackPage && !topTrackPage.startsWith('admin_')),
   });
 
   const canGoBack =

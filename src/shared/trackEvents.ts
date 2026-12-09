@@ -215,6 +215,70 @@ export function getPageType(page: string): TrackPageType {
   return 'tab';
 }
 
+export function isAdminPage(page: string | null | undefined): boolean {
+  if (typeof page !== 'string') return false;
+  const trimmed = page.trim();
+  if (!trimmed) return false;
+  return getPageType(trimmed) === 'admin';
+}
+
+const AI_ENTRY_TO_PAGE: Record<string, string> = {
+  rooms_header: 'tab_rooms',
+  ratings_header: 'tab_ratings',
+  profile_header: 'tab_profile',
+  leaderboard_header: 'tab_leaderboard',
+};
+
+const AI_SOURCE_PAGE_LABELS: Record<string, string> = {
+  tab_ratings: '评分页',
+  tab_rooms: '约球房页',
+  tab_profile: '我的页',
+  tab_leaderboard: '热度榜页',
+  legacy_header: '顶部栏（历史未分页面）',
+  unknown_source: '未记录来源页',
+};
+
+export function resolveAiSourcePage(
+  evt: Pick<TrackEvent, 'page' | 'referrer_page' | 'props'>,
+): string {
+  const props = evt.props;
+  const rawSourcePage =
+    typeof props?.source_page === 'string' ? props.source_page.trim() : '';
+  if (rawSourcePage && rawSourcePage !== 'sheet_ai_chat' && !isAdminPage(rawSourcePage)) {
+    return rawSourcePage;
+  }
+
+  const rawEntry = typeof props?.entry === 'string' ? props.entry.trim() : '';
+  if (rawEntry && Object.prototype.hasOwnProperty.call(AI_ENTRY_TO_PAGE, rawEntry)) {
+    return AI_ENTRY_TO_PAGE[rawEntry];
+  }
+
+  const rawPage = typeof evt.page === 'string' ? evt.page.trim() : '';
+  if (rawPage && rawPage !== 'sheet_ai_chat' && !isAdminPage(rawPage)) {
+    return rawPage;
+  }
+
+  const rawReferrer = typeof evt.referrer_page === 'string' ? evt.referrer_page.trim() : '';
+  if (rawReferrer && rawReferrer !== 'sheet_ai_chat' && !isAdminPage(rawReferrer)) {
+    return rawReferrer;
+  }
+
+  if (rawEntry === 'header') {
+    return 'legacy_header';
+  }
+
+  return 'unknown_source';
+}
+
+export function getAiSourcePageLabel(pageKey: string): string {
+  const trimmed = pageKey?.trim() ?? '';
+  if (!trimmed) return AI_SOURCE_PAGE_LABELS.unknown_source;
+  if (Object.prototype.hasOwnProperty.call(AI_SOURCE_PAGE_LABELS, trimmed)) {
+    return AI_SOURCE_PAGE_LABELS[trimmed];
+  }
+  return getPageLabel(trimmed);
+}
+
 export function matchesRoleFilter(role: TrackRole, filter: TrackRoleFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'admin') return role === 'admin' || role === 'super_admin';

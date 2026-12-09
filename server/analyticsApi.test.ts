@@ -14,6 +14,7 @@ import type {
   AnalyticsConfigResponse,
   AnalyticsEnvResponse,
   AnalyticsFeaturesResponse,
+  AnalyticsMembersResponse,
   AnalyticsOverviewResponse,
   AnalyticsPagesResponse,
   AnalyticsRetentionResponse,
@@ -138,6 +139,7 @@ it('HTTP analytics RBAC, query clamping, config toggle, JSON/text-plain beacon /
       '/api/admin/analytics/overview',
       '/api/admin/analytics/pages',
       '/api/admin/analytics/features',
+      '/api/admin/analytics/members',
       '/api/admin/analytics/retention',
       '/api/admin/analytics/env',
     ];
@@ -841,7 +843,44 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
     });
     assert.equal(linkAcceptRes.status, 200);
 
-    // 9. AI chat streaming -> ai_message_send
+    // 9. AI Scout entry click (from tab_rooms) + admin page exclusion + AI chat streaming -> ai_message_send
+    const aiTrackRes = await fetch(`${baseUrl}/api/track`, {
+      method: 'POST',
+      headers: {
+        ...iosWechatHeaders,
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${loginData.token}`,
+      },
+      body: JSON.stringify({
+        events: [
+          {
+            event: 'ai_bubble_click',
+            device_id: 'dev_biz_ios_1',
+            session_id: 'sess_biz_ios_1',
+            page: 'tab_rooms',
+            props: { source_page: 'tab_rooms', entry: 'rooms_fab' },
+          },
+          {
+            event: 'ai_chat_open',
+            device_id: 'dev_biz_ios_1',
+            session_id: 'sess_biz_ios_1',
+            page: 'sheet_ai_chat',
+            props: { source_page: 'tab_rooms' },
+          },
+          {
+            event: 'page_view',
+            device_id: 'dev_biz_ios_1',
+            session_id: 'sess_biz_ios_1',
+            page: 'admin_analytics_overview',
+          },
+        ],
+      }),
+    });
+    assert.equal(aiTrackRes.status, 200);
+    const aiTrackJson = (await aiTrackRes.json()) as { accepted: number; dropped: number };
+    assert.equal(aiTrackJson.accepted, 2);
+    assert.equal(aiTrackJson.dropped, 1);
+
     const aiChatRes = await fetch(`${baseUrl}/api/ai/chat`, {
       method: 'POST',
       headers: {
@@ -853,13 +892,14 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
         messages: [{ role: 'user', content: '分析一下今天表现' }],
         enableThinking: false,
         presetTag: '榜单分析',
+        sourcePage: 'tab_rooms',
       }),
     });
     assert.equal(aiChatRes.status, 200);
     await aiChatRes.text();
 
-    // 10. Query all 5 admin analytics dimensions as super_admin and assert expected event counts + zero personal trajectory leakage
-    const [overviewRes, pagesRes, featuresRes, retentionRes, envRes] = await Promise.all([
+    // 10. Query all 6 admin analytics dimensions as super_admin and assert expected event counts + zero raw device/session/secret leakage
+    const [overviewRes, pagesRes, featuresRes, membersRes, retentionRes, envRes] = await Promise.all([
       fetch(`${baseUrl}/api/admin/analytics/overview?period=daily&offset=0&role=all`, {
         headers: { Authorization: `Bearer ${superLogin.token}` },
       }),
@@ -867,6 +907,9 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
         headers: { Authorization: `Bearer ${superLogin.token}` },
       }),
       fetch(`${baseUrl}/api/admin/analytics/features?period=daily&offset=0&role=all`, {
+        headers: { Authorization: `Bearer ${superLogin.token}` },
+      }),
+      fetch(`${baseUrl}/api/admin/analytics/members?period=daily&offset=0&role=all`, {
         headers: { Authorization: `Bearer ${superLogin.token}` },
       }),
       fetch(`${baseUrl}/api/admin/analytics/retention?period=daily&offset=0&role=all`, {
@@ -880,12 +923,14 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
     assert.equal(overviewRes.status, 200);
     assert.equal(pagesRes.status, 200);
     assert.equal(featuresRes.status, 200);
+    assert.equal(membersRes.status, 200);
     assert.equal(retentionRes.status, 200);
     assert.equal(envRes.status, 200);
 
     const overview = (await overviewRes.json()) as AnalyticsOverviewResponse;
     const pages = (await pagesRes.json()) as AnalyticsPagesResponse;
     const features = (await featuresRes.json()) as AnalyticsFeaturesResponse;
+    const members = (await membersRes.json()) as AnalyticsMembersResponse;
     const retention = (await retentionRes.json()) as AnalyticsRetentionResponse;
     const env = (await envRes.json()) as AnalyticsEnvResponse;
 
@@ -913,25 +958,55 @@ it('Server business event hooks record account, rating, room, dining, and AI eve
     assert.equal(getFeatureCount('dining_join'), 3);
     assert.equal(getFeatureCount('ai_message_send'), 1);
 
+    // Admin pages must never appear in pages analytics
+    assert.equal(
+      pages.pages.some((p) => p.page.startsWith('admin_')),
+      false,
+    );
+
+    // AI Scout source-page & member breakdown assertions
+    assert.equal(features.aiScout.summary.clicks, 1);
+    assert.equal(features.aiScout.summary.opens, 1);
+    assert.equal(features.aiScout.summary.messages, 1);
+    const roomsAiSource = features.aiScout.bySourcePage.find((p) => p.page === 'tab_rooms');
+    assert.ok(roomsAiSource);
+    assert.equal(roomsAiSource.clicks, 1);
+    assert.equal(roomsAiSource.opens, 1);
+    assert.equal(roomsAiSource.messages, 1);
+    const aiMember = features.aiScout.members.find((m) => m.userId === regData.user.id);
+    assert.ok(aiMember);
+    assert.equal(aiMember.nickname, '埋点新星');
+    assert.equal(aiMember.byPage[0].page, 'tab_rooms');
+
+    // Full-site member dimension assertions
+    assert.equal(members.summary.loggedInUsers >= 3, true);
+    assert.equal(members.summary.aiActiveUsers, 1);
+    const activeMember = members.members.find((m) => m.userId === regData.user.id);
+    assert.ok(activeMember);
+    assert.equal(activeMember.nickname, '埋点新星');
+    assert.equal(activeMember.aiClicks, 1);
+    assert.equal(activeMember.aiMessages, 1);
+
     assert.equal(env.totalDevices >= 1, true);
     assert.equal(env.os.find((o) => o.key === 'ios')?.count, 1);
     assert.equal(env.wechat.find((w) => w.key === 'wechat')?.count, 1);
 
-    // Ensure zero personal IDs or trajectory arrays leak in any analytics endpoint response
-    const combinedJson = JSON.stringify([overview, pages, features, retention, env]);
+    // Ensure non-member endpoints never leak user IDs, and NO endpoint ever leaks raw device/session/secret fields
+    const nonMemberJson = JSON.stringify([overview, pages, retention, env]);
+    for (const forbidden of [regData.user.id, p2Login.user.id, yy08Login.user.id, yy07Login.user.id, 'TRK01']) {
+      assert.equal(nonMemberJson.includes(forbidden), false, `non-member endpoint must not leak ${forbidden}`);
+    }
+    const allJson = JSON.stringify([overview, pages, features, members, retention, env]);
     for (const forbidden of [
       'dev_biz_ios_1',
       'sess_biz_ios_1',
-      regData.user.id,
-      p2Login.user.id,
-      yy08Login.user.id,
-      yy07Login.user.id,
       'deviceIds',
       'userIds',
       'actorIds',
       'deviceEnvs',
+      'passwordHash',
     ]) {
-      assert.equal(combinedJson.includes(forbidden), false, `must not leak ${forbidden}`);
+      assert.equal(allJson.includes(forbidden), false, `must not leak ${forbidden}`);
     }
   } finally {
     await new Promise<void>((resolve) => {

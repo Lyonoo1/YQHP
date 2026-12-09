@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
-import { setTrackingEnabled, usePageView } from '../lib/track';
+import { setTrackingEnabled } from '../lib/track';
 import type { DevInstallMockMode } from '../lib/usePWAInstall';
 import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
@@ -94,15 +94,6 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
   const analyticsTrackingEnabled = analyticsConfig?.trackingEnabled ?? true;
   const isAiTab = effectiveTab === 'ai';
   const isAnalyticsTab = effectiveTab === 'analytics';
-
-  const adminTrackPage =
-    effectiveTab === 'users'
-      ? 'admin_users'
-      : effectiveTab === 'ai'
-        ? 'admin_ai'
-        : `admin_analytics_${analyticsSection}`;
-
-  usePageView(adminTrackPage, { pageType: 'admin' });
 
   return (
     <AdminUsersProvider

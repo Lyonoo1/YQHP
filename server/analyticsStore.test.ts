@@ -582,7 +582,7 @@ test('Includes admin & super_admin events, filters roles accurately, computes al
           event: 'page_view',
           device_id: 'dev_a1',
           session_id: 'sess_a1_d1',
-          page: 'admin_users',
+          page: 'tab_rooms',
           env: { standalone: false, os: 'desktop', browser: 'chrome', in_wechat: false, viewport: '1440x900' },
         }),
       ],
@@ -596,7 +596,7 @@ test('Includes admin & super_admin events, filters roles accurately, computes al
           event: 'page_view',
           device_id: 'dev_sa1',
           session_id: 'sess_sa1_d1',
-          page: 'admin_analytics_overview',
+          page: 'tab_profile',
           env: { standalone: false, os: 'desktop', browser: 'edge', in_wechat: false, viewport: '1280x800' },
         }),
       ],
@@ -639,7 +639,7 @@ test('Includes admin & super_admin events, filters roles accurately, computes al
           event: 'page_view',
           device_id: 'dev_sa1',
           session_id: 'sess_sa1_d2',
-          page: 'admin_analytics_retention',
+          page: 'tab_ratings',
           env: { standalone: false, os: 'desktop', browser: 'edge', in_wechat: false, viewport: '1280x800' },
         }),
       ],
@@ -727,6 +727,131 @@ test('Includes admin & super_admin events, filters roles accurately, computes al
     ]) {
       assert.equal(combinedJson.includes(forbidden), false, `must not leak ${forbidden}`);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ingestClientBatch drops admin_* page events, strips admin_* referrers, and upgrades v1 snapshots when JSONL exists', () => {
+  const dir = createTempDir();
+  try {
+    const histMs = Date.parse('2026-12-08T04:00:00.000Z'); // 2026-12-08 CST
+    const todayMs = Date.parse('2026-12-09T04:00:00.000Z'); // 2026-12-09 CST
+    const store = new AnalyticsStore({ dataDir: dir, nowFn: () => todayMs });
+
+    // 1. admin_* page_view / page_leave / session_start are dropped at ingestion; referrer_page is stripped
+    const ingestRes = store.ingestClientBatch(
+      [
+        makeRawClientEvent({
+          event: 'page_view',
+          device_id: 'dev_sa',
+          session_id: 'sess_sa',
+          page: 'admin_analytics_overview',
+        }),
+        makeRawClientEvent({
+          event: 'page_leave',
+          device_id: 'dev_sa',
+          session_id: 'sess_sa',
+          page: 'admin_users',
+          props: { duration_ms: 5000 },
+        }),
+        makeRawClientEvent({
+          event: 'page_view',
+          device_id: 'dev_sa',
+          session_id: 'sess_sa',
+          page: 'tab_profile',
+          referrer_page: 'admin_home',
+        }),
+        makeRawClientEvent({
+          event: 'ai_bubble_click',
+          device_id: 'dev_p1',
+          session_id: 'sess_p1',
+          page: 'tab_rooms',
+          props: { source_page: 'tab_rooms' },
+        }),
+      ],
+      { user: samplePlayer },
+      todayMs,
+    );
+    assert.equal(ingestRes.ok, true);
+    if (ingestRes.ok) {
+      assert.equal(ingestRes.accepted, 2);
+      assert.equal(ingestRes.dropped, 2);
+    }
+
+    const pagesToday = store.getPages({ period: 'daily', offset: 0, role: 'all', nowMs: todayMs });
+    assert.equal(pagesToday.totalPv, 1);
+    assert.equal(pagesToday.pages[0].page, 'tab_profile');
+    assert.deepEqual(pagesToday.pages[0].topReferrers, []);
+
+    const membersToday = store.getMembers({
+      period: 'daily',
+      offset: 0,
+      role: 'all',
+      nowMs: todayMs,
+      memberProfiles: {
+        [samplePlayer.id]: {
+          userId: samplePlayer.id,
+          nickname: samplePlayer.nickname,
+          account: samplePlayer.account,
+          jerseyNumber: samplePlayer.jerseyNumber ?? '',
+          role: samplePlayer.role ?? 'player',
+        },
+      },
+    });
+    assert.equal(membersToday.summary.loggedInUsers, 1);
+    assert.equal(membersToday.members[0].aiClicks, 1);
+    assert.equal(membersToday.members[0].aiByPage[0].page, 'tab_rooms');
+
+    // 2. Write a legacy v1 snapshot alongside a historical 2026-12-08 JSONL containing AI click & verify automatic v2 upgrade
+    const rawEvent = {
+      ts: histMs,
+      event: 'ai_bubble_click',
+      device_id: 'dev_hist_1',
+      user_id: samplePlayer.id,
+      role: 'player',
+      session_id: 'sess_hist_1',
+      page: 'tab_ratings',
+      props: { source_page: 'tab_ratings' },
+      env: { standalone: false, os: 'ios', browser: 'safari', in_wechat: false, viewport: '390x844' },
+      source: 'client',
+    };
+    fs.writeFileSync(path.join(dir, 'events-2026-12-08.jsonl'), `${JSON.stringify(rawEvent)}\n`, 'utf8');
+    fs.mkdirSync(path.join(dir, 'daily'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'daily', '2026-12-08.json'),
+      JSON.stringify({
+        dateKey: '2026-12-08',
+        version: 1,
+        updatedAt: histMs,
+        roles: {},
+      }),
+      'utf8',
+    );
+
+    const histFeatures = store.getFeatures({
+      period: 'daily',
+      offset: -1,
+      role: 'all',
+      nowMs: todayMs,
+      memberProfiles: {
+        [samplePlayer.id]: {
+          userId: samplePlayer.id,
+          nickname: samplePlayer.nickname,
+          account: samplePlayer.account,
+          jerseyNumber: samplePlayer.jerseyNumber ?? '',
+          role: samplePlayer.role ?? 'player',
+        },
+      },
+    });
+    assert.equal(histFeatures.aiScout.summary.clicks, 1);
+    assert.equal(histFeatures.aiScout.bySourcePage[0].page, 'tab_ratings');
+    assert.equal(histFeatures.aiScout.members[0].userId, samplePlayer.id);
+
+    const upgradedSnap = JSON.parse(
+      fs.readFileSync(path.join(dir, 'daily', '2026-12-08.json'), 'utf8'),
+    ) as { version: number };
+    assert.equal(upgradedSnap.version, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

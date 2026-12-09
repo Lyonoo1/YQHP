@@ -14,6 +14,7 @@ import type {
   AnalyticsConfigResponse,
   AnalyticsEnvResponse,
   AnalyticsFeaturesResponse,
+  AnalyticsMembersResponse,
   AnalyticsOverviewResponse,
   AnalyticsPagesResponse,
   AnalyticsRetentionResponse,
@@ -897,6 +898,19 @@ export const api = {
     return request<AnalyticsFeaturesResponse>(`/api/admin/analytics/features?${qs.toString()}`);
   },
 
+  adminGetAnalyticsMembers(params: {
+    period: TrackPeriod;
+    offset: number;
+    role: TrackRoleFilter;
+  }): Promise<AnalyticsMembersResponse> {
+    const qs = new URLSearchParams({
+      period: params.period,
+      offset: String(params.offset),
+      role: params.role,
+    });
+    return request<AnalyticsMembersResponse>(`/api/admin/analytics/members?${qs.toString()}`);
+  },
+
   adminGetAnalyticsRetention(params: {
     period: TrackPeriod;
     offset: number;
@@ -928,6 +942,7 @@ export async function streamAiChat(params: {
   messages: AiChatMessagePayload[];
   enableThinking: boolean;
   presetTag?: string;
+  sourcePage?: string;
   signal: AbortSignal;
   onThinking: (delta: string) => void;
   onContent: (delta: string) => void;
@@ -962,6 +977,7 @@ export async function streamAiChat(params: {
       messages: params.messages,
       enableThinking: params.enableThinking,
       presetTag: params.presetTag,
+      ...(params.sourcePage ? { sourcePage: params.sourcePage } : {}),
     }),
   });
   syncRefreshedSessionToken(res);
