@@ -622,6 +622,11 @@ export interface BootstrapResponse {
   weeklyArchives?: WeeklyArchiveIndexItem[];
   aiStatus: AiPublicStatus;
   trackingEnabled?: boolean;
+  installBannerEnabled?: boolean;
+}
+
+export interface SiteConfigResponse {
+  installBannerEnabled: boolean;
 }
 
 export interface PlayerPatchResponse {

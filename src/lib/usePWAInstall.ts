@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  INSTALL_BANNER_DISMISS_COOLDOWN_MS,
   detectInstallEnvironment,
   detectIsStandalone,
   hasWebAppManifest,
   isInstallBannerDismissed,
   isPwaInstallEligible,
   persistInstallBannerDismiss,
+  shouldShowInstallBanner,
   type InstallEnvironment,
 } from './pwaInstall';
 import { track } from './track';
@@ -101,13 +103,20 @@ export interface PWAInstallState {
   dismissBanner: () => void;
 }
 
-export function usePWAInstall(): PWAInstallState {
+export interface UsePWAInstallOptions {
+  /** Global super-admin switch controlling whether the install banner is enabled site-wide. */
+  bannerEnabled?: boolean;
+}
+
+export function usePWAInstall(options?: UsePWAInstallOptions): PWAInstallState {
+  const bannerEnabled = options?.bannerEnabled ?? true;
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(() => detectIsStandalone());
   const [hasManifest, setHasManifest] = useState<boolean>(() => hasWebAppManifest());
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() =>
     isInstallBannerDismissed(),
   );
+  const sessionDismissedAtRef = useRef<number | null>(null);
 
   const realEnv = useMemo(
     () => detectInstallEnvironment({ isStandalone: isInstalled }),
@@ -160,6 +169,30 @@ export function usePWAInstall(): PWAInstallState {
     };
   }, []);
 
+  // Re-evaluate persisted 7-day cooldown when global toggle turns ON or user returns to the tab.
+  // Never clears or resets the user's cooldown: within 7 days stays dismissed; >= 7 days becomes eligible again.
+  useEffect(() => {
+    if (isMockActive || typeof document === 'undefined') return;
+    const syncDismissState = () => {
+      const sessionStillCooling =
+        sessionDismissedAtRef.current !== null &&
+        Date.now() - sessionDismissedAtRef.current < INSTALL_BANNER_DISMISS_COOLDOWN_MS;
+      setBannerDismissed(sessionStillCooling || isInstallBannerDismissed());
+    };
+    if (bannerEnabled) {
+      syncDismissState();
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncDismissState();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [bannerEnabled, isMockActive]);
+
   const setDevMockMode = useCallback((mode: DevInstallMockMode) => {
     if (!import.meta.env.DEV) return;
     setDevMockModeState(mode);
@@ -197,6 +230,7 @@ export function usePWAInstall(): PWAInstallState {
 
   const dismissBanner = useCallback(() => {
     if (!isMockActive) {
+      sessionDismissedAtRef.current = Date.now();
       persistInstallBannerDismiss();
     }
     setBannerDismissed(true);
@@ -215,7 +249,13 @@ export function usePWAInstall(): PWAInstallState {
         isSecureContext,
         hasManifest,
       });
-  const showLightBanner = isEligible && !bannerDismissed;
+  const showLightBanner = isMockActive
+    ? bannerEnabled && isEligible && !bannerDismissed
+    : shouldShowInstallBanner({
+        globalEnabled: bannerEnabled,
+        isEligible,
+        sessionDismissed: bannerDismissed,
+      });
   const canShowProfileEntry = isEligible;
 
   return {

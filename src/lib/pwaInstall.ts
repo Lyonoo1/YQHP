@@ -505,3 +505,22 @@ export function persistInstallBannerDismiss(
     // Ignore storage write errors in private mode
   }
 }
+
+/**
+ * 综合判定是否展示顶部「添加到桌面」引导条：
+ * - 全局开关关闭（globalEnabled === false）：所有用户一律不展示；
+ * - 全局开关开启（globalEnabled === true）：严格沿用原有环境判定与 7 天冷却规则
+ *   （已关闭且未满 7 天时，即便开关打开依然不展示；满 7 天或从未关闭时展示一次）。
+ */
+export function shouldShowInstallBanner(params: {
+  globalEnabled: boolean;
+  isEligible: boolean;
+  sessionDismissed?: boolean;
+  nowMs?: number;
+  storage?: Pick<Storage, 'getItem'> | null;
+}): boolean {
+  if (!params.globalEnabled) return false;
+  if (!params.isEligible) return false;
+  if (params.sessionDismissed) return false;
+  return !isInstallBannerDismissed(params.nowMs, params.storage);
+}

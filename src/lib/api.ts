@@ -31,6 +31,7 @@ import type {
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  SiteConfigResponse,
   TrackPeriod,
   TrackRoleFilter,
   UserRole,
@@ -854,6 +855,19 @@ export const api = {
     trackingEnabled: boolean;
   }): Promise<{ config: AnalyticsConfigResponse; bootstrap: BootstrapResponse }> {
     return request('/api/admin/analytics/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  adminGetSiteConfig(): Promise<SiteConfigResponse> {
+    return request<SiteConfigResponse>('/api/admin/site-config');
+  },
+
+  adminUpdateSiteConfig(payload: {
+    installBannerEnabled: boolean;
+  }): Promise<SiteConfigResponse & { bootstrap: BootstrapResponse }> {
+    return request('/api/admin/site-config', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });

@@ -2329,6 +2329,42 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     },
   );
 
+  // =====================================================================
+  // Super Admin Exclusive Site Feature Config (Install Banner Toggle, etc.)
+  // =====================================================================
+  router.get(
+    '/api/admin/site-config',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json({
+        installBannerEnabled: store.isInstallBannerEnabled(),
+      });
+    },
+  );
+
+  router.patch(
+    '/api/admin/site-config',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const installBannerEnabled = req.body?.installBannerEnabled;
+      if (typeof installBannerEnabled !== 'boolean') {
+        res.status(400).json({ error: 'installBannerEnabled 必须为布尔值' });
+        return;
+      }
+      const result = store.setInstallBannerEnabled(req.user!, installBannerEnabled);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({
+        installBannerEnabled: result.installBannerEnabled,
+        bootstrap: store.getBootstrap(req.user!),
+      });
+    },
+  );
+
   router.get(
     '/api/admin/analytics/overview',
     requireAuth,

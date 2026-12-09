@@ -180,7 +180,8 @@ export default function App() {
   const [msLeft, setMsLeft] = useState<number>(0);
   const [emblemFailed, setEmblemFailed] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
-  const pwaInstall = usePWAInstall();
+  const installBannerEnabled = data ? data.installBannerEnabled !== false : false;
+  const pwaInstall = usePWAInstall({ bannerEnabled: installBannerEnabled });
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [aiChatSourcePage, setAiChatSourcePage] = useState<string>('tab_ratings');
@@ -1320,6 +1321,7 @@ export default function App() {
                   players={data.players}
                   rooms={data.rooms}
                   aiStatus={aiStatus}
+                  installBannerEnabled={data.installBannerEnabled !== false}
                   countdownText={countdownText}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}

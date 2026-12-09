@@ -127,6 +127,7 @@ interface DatabaseSchema {
   currentDate: string;
   jerseySeedVersion?: number;
   adminMigrationVersion?: number;
+  installBannerEnabled?: boolean;
   users: StoredUser[];
   ratings: PlayerRatingRecord[];
   comments: CommentRecord[];
@@ -2968,6 +2969,7 @@ export class ParkHupuStore {
       weeklyArchives: this.listWeeklyArchives(),
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
       trackingEnabled: this.analyticsStoreRef.isTrackingEnabled(),
+      installBannerEnabled: this.isInstallBannerEnabled(),
     };
   }
 
@@ -6784,6 +6786,28 @@ export class ParkHupuStore {
       ok: true,
       deletedUserId: target.id,
       deletedNickname: target.nickname,
+    };
+  }
+
+  public isInstallBannerEnabled(): boolean {
+    return this.db.installBannerEnabled !== false;
+  }
+
+  public setInstallBannerEnabled(
+    actor: PublicPlayer,
+    enabled: boolean,
+  ):
+    | { ok: true; installBannerEnabled: boolean }
+    | { ok: false; status: number; error: string } {
+    const liveActor = this.db.users.find((u) => u.id === actor.id);
+    if (!liveActor || !isSuperAdminRole(liveActor.role)) {
+      return { ok: false, status: 403, error: '仅系统超级管理员可执行此操作' };
+    }
+    this.db.installBannerEnabled = Boolean(enabled);
+    this.saveToDisk();
+    return {
+      ok: true,
+      installBannerEnabled: this.isInstallBannerEnabled(),
     };
   }
 }

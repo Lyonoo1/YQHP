@@ -9,6 +9,7 @@ import {
   isInstallBannerDismissed,
   isPwaInstallEligible,
   persistInstallBannerDismiss,
+  shouldShowInstallBanner,
 } from './pwaInstall';
 
 test('detectInstallEnvironment classifies iOS Safari, iOS WeChat, and iPadOS', () => {
@@ -230,6 +231,97 @@ test('isPwaInstallEligible enforces uninstalled state and PWA install criteria',
       hasDeferredPrompt: true,
       isSecureContext: true,
       hasManifest: true,
+    }),
+    false,
+  );
+});
+
+test('shouldShowInstallBanner hides for everyone when globalEnabled is false and preserves 7-day cooldown when true', () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  const t0 = 10_000;
+
+  // Global switch OFF: hidden even for eligible user who never dismissed
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: false,
+      isEligible: true,
+      nowMs: t0,
+      storage,
+    }),
+    false,
+  );
+
+  // Global switch ON: shown for eligible user who never dismissed
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: true,
+      isEligible: true,
+      nowMs: t0,
+      storage,
+    }),
+    true,
+  );
+
+  // User dismisses at t0
+  persistInstallBannerDismiss(t0, storage);
+
+  // Within 7 days: stays hidden even when global switch is ON (and after OFF -> ON toggle)
+  const day3 = t0 + 3 * 24 * 60 * 60 * 1000;
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: false,
+      isEligible: true,
+      nowMs: day3,
+      storage,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: true,
+      isEligible: true,
+      nowMs: day3,
+      storage,
+    }),
+    false,
+  );
+
+  // Past 7 days: hidden when switch is OFF, shown once when switch is ON
+  const after7Days = t0 + INSTALL_BANNER_DISMISS_COOLDOWN_MS + 1;
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: false,
+      isEligible: true,
+      nowMs: after7Days,
+      storage,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: true,
+      isEligible: true,
+      nowMs: after7Days,
+      storage,
+    }),
+    true,
+  );
+
+  // Once dismissed again at after7Days, another 7-day cooldown starts
+  persistInstallBannerDismiss(after7Days, storage);
+  assert.equal(
+    shouldShowInstallBanner({
+      globalEnabled: true,
+      isEligible: true,
+      nowMs: after7Days + 60_000,
+      storage,
     }),
     false,
   );

@@ -659,5 +659,63 @@ test('demoted dining host cannot generate/copy dining invite tokens and archived
   }
 });
 
+test('installBannerEnabled defaults to true, enforces super_admin RBAC, syncs via bootstrap, and persists across restart', () => {
+  const dir = createTempDir();
+  try {
+    const store1 = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+
+    const sa = store1.login('yadmin', 'yqhp');
+    const yy01 = store1.login('YY01', '123456');
+    assert.equal(sa.ok && yy01.ok, true);
+    if (!sa.ok || !yy01.ok) return;
+
+    // Default enabled for guests, players, and super_admin
+    assert.equal(store1.isInstallBannerEnabled(), true);
+    assert.equal(store1.getBootstrap(null).installBannerEnabled, true);
+    assert.equal(store1.getBootstrap(yy01.user).installBannerEnabled, true);
+
+    // Regular player is rejected with 403
+    const playerDenied = store1.setInstallBannerEnabled(yy01.user, false);
+    assert.equal(playerDenied.ok, false);
+    if (!playerDenied.ok) assert.equal(playerDenied.status, 403);
+
+    // Delegated admin is also rejected with 403 (strictly super_admin only)
+    const promoted = store1.adminUpdateUser(sa.user, yy01.user.id, { role: 'admin' });
+    assert.equal(promoted.ok, true);
+    if (!promoted.ok) return;
+    const adminDenied = store1.setInstallBannerEnabled(promoted.user, false);
+    assert.equal(adminDenied.ok, false);
+    if (!adminDenied.ok) assert.equal(adminDenied.status, 403);
+
+    // Super admin turns OFF
+    const offRes = store1.setInstallBannerEnabled(sa.user, false);
+    assert.equal(offRes.ok, true);
+    if (!offRes.ok) return;
+    assert.equal(offRes.installBannerEnabled, false);
+    assert.equal(store1.getBootstrap(null).installBannerEnabled, false);
+    assert.equal(store1.getBootstrap(promoted.user).installBannerEnabled, false);
+
+    // Persists across reload
+    const store2 = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+    assert.equal(store2.isInstallBannerEnabled(), false);
+    assert.equal(store2.getBootstrap(null).installBannerEnabled, false);
+
+    // Super admin turns back ON
+    const onRes = store2.setInstallBannerEnabled(sa.user, true);
+    assert.equal(onRes.ok, true);
+    if (!onRes.ok) return;
+    assert.equal(onRes.installBannerEnabled, true);
+    assert.equal(store2.getBootstrap(null).installBannerEnabled, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 
