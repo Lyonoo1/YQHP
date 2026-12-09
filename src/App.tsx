@@ -1029,14 +1029,14 @@ export default function App() {
           {activeTab === 'ratings' && !ratingSearchQuery.trim() && !loading && !error && data && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-0 bg-[linear-gradient(180deg,#C60100_0%,#C60100_50%,#F5F5F7_50%,#F5F5F7_100%)]"
+              className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,#C60100_0%,#C60100_50%,#F5F5F7_50%,#F5F5F7_100%)]"
             />
           )}
 
-          {/* Main Scrollable Viewport (banner scrolls up naturally; pull-down disabled at top on ratings feed) */}
+          {/* Main Scrollable Viewport (omit z-index so <main> does not create a stacking context that traps BottomSheetModal beneath the z-30 header/bottom nav) */}
           <main
             ref={mainRef}
-            className={`relative z-[1] flex-1 min-h-0 overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
+            className={`relative flex-1 min-h-0 overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
               activeTab === 'ratings' && !loading && !error && data
                 ? 'overscroll-y-none'
                 : 'overscroll-y-contain pb-4'

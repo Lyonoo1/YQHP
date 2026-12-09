@@ -180,7 +180,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
       onClose={onClose}
       dismissDisabled={dismissDisabled}
       zIndexClass="z-[52]"
-      panelClassName="w-full max-w-[480px] max-h-[84dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl pt-2.5 pb-5 shadow-2xl flex flex-col overflow-hidden"
+      panelClassName="w-full max-w-[480px] max-h-[84dvh] bg-[#F4F5F7] rounded-t-3xl sm:rounded-2xl pt-2.5 pb-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.75rem))] shadow-2xl flex flex-col overflow-hidden"
     >
       {/* Header */}
       <div
