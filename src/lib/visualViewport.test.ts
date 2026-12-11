@@ -194,6 +194,29 @@ test('computeComposerViewportPlacement always stays docked and reserves solid cl
   );
 });
 
+test('computeComposerViewportPlacement drops Safari clearance only when safariViewportExcludesAccessory is set', () => {
+  const base = {
+    isKeyboardOpen: true,
+    isIOS: true,
+    isWeChat: false,
+    filePickerOpened: true,
+    accessoryInsetRecovered: false,
+    safariViewportExcludesAccessory: true,
+    restingMinPx: 8,
+    keyboardMinPx: 8,
+  };
+  // iOS Safari tab -> compact padding (no empty band above the keyboard)
+  assert.equal(
+    computeComposerViewportPlacement({ ...base, isStandalone: false }).paddingBottom,
+    '8px',
+  );
+  // Standalone PWA after file picker is unaffected by the flag
+  assert.equal(
+    computeComposerViewportPlacement({ ...base, isStandalone: true }).paddingBottom,
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+  );
+});
+
 test('needsIOSAccessoryClearance covers iOS Safari always and iOS Standalone PWA after file picker unless recovered', () => {
   assert.equal(needsIOSAccessoryClearance(true, false, false, false, false), true);
   assert.equal(needsIOSAccessoryClearance(true, false, true, false, false), false);

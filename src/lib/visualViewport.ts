@@ -37,6 +37,14 @@ export interface ComposerViewportPlacementOptions {
    * baseline (meaning WebKit resumed subtracting the (^ v ✓) bar and no extra lift is needed).
    */
   accessoryInsetRecovered?: boolean;
+  /**
+   * Opt-in for full-screen overlays that extend a solid filler below the visual viewport
+   * (PlayerDetailSheet). Field-verified on iOS 26 Safari (non-standalone): visualViewport already
+   * ends ABOVE the floating URL pill + (^ v ✓) bar, so the extra clearance only renders as an empty
+   * white band. When true, iOS Safari (non-standalone) gets the compact `keyboardMinPx` padding.
+   * Standalone PWA / WeChat behaviour is unchanged.
+   */
+  safariViewportExcludesAccessory?: boolean;
   restingMinPx?: number;
   keyboardMinPx?: number;
   floatingMinPx?: number;
@@ -257,6 +265,7 @@ export function computeComposerViewportPlacement(
     isStandalone = isStandalonePWA(),
     filePickerOpened = hasIOSFilePickerOpenedInSession(),
     accessoryInsetRecovered = isIOSAccessoryInsetRecovered(),
+    safariViewportExcludesAccessory = false,
     restingMinPx = 8,
     keyboardMinPx = restingMinPx,
   } = options;
@@ -269,7 +278,10 @@ export function computeComposerViewportPlacement(
     };
   }
 
+  const isIOSSafariTab = isIOS && !isWeChat && !isStandalone;
+
   if (
+    !(safariViewportExcludesAccessory && isIOSSafariTab) &&
     needsIOSAccessoryClearance(
       isIOS,
       isWeChat,

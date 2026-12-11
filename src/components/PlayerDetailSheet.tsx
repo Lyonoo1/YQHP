@@ -205,6 +205,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         isStandalone,
         filePickerOpened,
         accessoryInsetRecovered,
+        safariViewportExcludesAccessory: true,
         restingMinPx: 8,
         keyboardMinPx: 8,
       }),
@@ -1437,6 +1438,18 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         willChange: isEntered ? 'auto' : 'opacity',
       }}
     >
+      {isKeyboardOpen && (
+        // iOS 26 Safari: the locked backdrop ends at visualViewport bottom, but the floating URL
+        // pill + (^ v ✓) bar above the keyboard are translucent, so the page behind would show
+        // through between the composer and the keyboard. Extend a solid white panel below.
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-full flex justify-center bg-black/45 pointer-events-none"
+          style={{ height: '100vh' }}
+        >
+          <div className="w-full max-w-[480px] h-full bg-white" />
+        </div>
+      )}
       <div
         data-overlay-page="true"
         className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu"
