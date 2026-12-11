@@ -161,6 +161,40 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
     let syncRaf = 0;
+    let lastAppliedLock = false;
+    let lastAppliedTop = -1;
+    let lastAppliedHeight = -1;
+    let lastAppliedKbd = false;
+
+    const applyBackdropBox = (next: ModalViewportLayout) => {
+      const el = backdropRef.current;
+      if (!el) return;
+      if (
+        next.shouldLockViewport === lastAppliedLock &&
+        next.top === lastAppliedTop &&
+        next.height === lastAppliedHeight &&
+        next.isKeyboardOpen === lastAppliedKbd
+      ) {
+        return;
+      }
+      lastAppliedLock = next.shouldLockViewport;
+      lastAppliedTop = next.top;
+      lastAppliedHeight = next.height;
+      lastAppliedKbd = next.isKeyboardOpen;
+      if (next.shouldLockViewport) {
+        el.style.top = `${next.top}px`;
+        el.style.height = `${next.height}px`;
+        el.style.bottom = 'auto';
+        el.style.paddingTop = next.isKeyboardOpen
+          ? 'max(env(safe-area-inset-top, 0px), 8px)'
+          : '';
+      } else {
+        el.style.top = '';
+        el.style.height = '';
+        el.style.bottom = '';
+        el.style.paddingTop = '';
+      }
+    };
 
     const syncViewport = () => {
       syncRaf = 0;
@@ -181,20 +215,11 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         baselineHeight: baselineHeightRef.current,
       });
 
-      setViewportLayout((prev) => {
-        if (
-          prev.isKeyboardOpen === next.isKeyboardOpen &&
-          prev.shouldLockViewport === next.shouldLockViewport &&
-          prev.top === next.top &&
-          prev.height === next.height
-        ) {
-          return prev;
-        }
-        return next;
-      });
+      applyBackdropBox(next);
 
       if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
         prevKeyboardOpenRef.current = next.isKeyboardOpen;
+        setViewportLayout(next);
         onKeyboardChange?.(next.isKeyboardOpen);
         if (!next.isKeyboardOpen && window.scrollY > 0) {
           window.scrollTo(0, 0);
@@ -456,16 +481,6 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'opacity' : 'auto',
-    ...(viewportLayout.shouldLockViewport
-      ? {
-          top: `${viewportLayout.top}px`,
-          height: `${viewportLayout.height}px`,
-          bottom: 'auto',
-          paddingTop: viewportLayout.isKeyboardOpen
-            ? 'max(env(safe-area-inset-top, 0px), 8px)'
-            : undefined,
-        }
-      : {}),
   };
 
   const panelStyle: React.CSSProperties = {

@@ -182,19 +182,18 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   );
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const syncViewportRef = useRef<(() => void) | null>(null);
   const prevKeyboardOpenRef = useRef<boolean>(false);
-  const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
-    if (typeof window === 'undefined') {
-      return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
-    }
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
     const vv = window.visualViewport;
     return computeModalViewportLayout({
       layoutHeight: window.innerHeight,
       visualHeight: vv?.height ?? window.innerHeight,
       visualOffsetTop: vv?.offsetTop ?? 0,
       baselineHeight: window.innerHeight,
-    });
+    }).isKeyboardOpen;
   });
 
   useEffect(() => {
@@ -202,6 +201,34 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const vv = window.visualViewport;
     let rafId = 0;
     const timers: number[] = [];
+    let lastAppliedLock = false;
+    let lastAppliedTop = -1;
+    let lastAppliedHeight = -1;
+
+    const applyBackdropBox = (next: ModalViewportLayout) => {
+      const el = backdropRef.current;
+      if (!el) return;
+      if (
+        next.shouldLockViewport === lastAppliedLock &&
+        next.top === lastAppliedTop &&
+        next.height === lastAppliedHeight
+      ) {
+        return;
+      }
+      lastAppliedLock = next.shouldLockViewport;
+      lastAppliedTop = next.top;
+      lastAppliedHeight = next.height;
+      if (next.shouldLockViewport) {
+        el.style.top = `${next.top}px`;
+        el.style.height = `${next.height}px`;
+        el.style.bottom = 'auto';
+      } else {
+        el.style.top = '';
+        el.style.height = '';
+        el.style.bottom = '';
+      }
+    };
+
     const sync = () => {
       rafId = 0;
       const curW = window.innerWidth;
@@ -218,16 +245,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         visualOffsetTop: vv?.offsetTop ?? 0,
         baselineHeight: baselineHeightRef.current,
       });
-      setViewportLayout((prev) =>
-        prev.isKeyboardOpen === next.isKeyboardOpen &&
-        prev.shouldLockViewport === next.shouldLockViewport &&
-        prev.top === next.top &&
-        prev.height === next.height
-          ? prev
-          : next,
-      );
+      applyBackdropBox(next);
       if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
         prevKeyboardOpenRef.current = next.isKeyboardOpen;
+        setIsKeyboardOpen(next.isKeyboardOpen);
         if (!next.isKeyboardOpen && window.scrollY > 0) {
           window.scrollTo(0, 0);
         }
@@ -362,7 +383,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   }, [player.id]);
 
   const isComposerKeyboardActive =
-    viewportLayout.isKeyboardOpen || (isComposerFocused && isIOS && !isStandalone);
+    isKeyboardOpen || (isComposerFocused && isIOS && !isStandalone);
 
   const isComposerExpanded =
     isComposerFocused ||
@@ -1337,34 +1358,32 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[55] flex justify-center bg-black/45"
+      ref={backdropRef}
+      className="fixed inset-0 z-[55] flex justify-center bg-black/45 overscroll-none"
       role="dialog"
       aria-modal="true"
       aria-label={`${player.nickname} 虎扑评分详情`}
       style={{
         opacity: isEntered ? 1 : 0,
         transition: 'opacity 180ms ease-out',
-        willChange: 'opacity',
-        ...(viewportLayout.shouldLockViewport
-          ? {
-              top: `${viewportLayout.top}px`,
-              height: `${viewportLayout.height}px`,
-              bottom: 'auto',
-            }
-          : {}),
+        willChange: isEntered ? 'auto' : 'opacity',
       }}
     >
       <div
         data-overlay-page="true"
-        className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu will-change-transform"
+        className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu"
         style={{
-          transform: isEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 20px, 0)',
+          transform: isEntered ? 'none' : 'translate3d(0, 20px, 0)',
           transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-          willChange: 'transform',
+          willChange: isEntered ? 'auto' : 'transform',
         }}
       >
         {/* Fixed Detail Header anchored at top:0 */}
-        <header className="absolute top-0 inset-x-0 z-[58] bg-white/95 backdrop-blur-md border-b border-[#F0F2F5] pt-safe">
+        <header
+          className={`absolute top-0 inset-x-0 z-[58] border-b border-[#F0F2F5] pt-safe ${
+            isComposerKeyboardActive ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
+          }`}
+        >
           <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
@@ -1442,7 +1461,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Scrollable Content */}
         <div
           ref={detailScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto app-scroll bg-white scroll-pt-12 sheet-scroll-layer will-change-transform"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll bg-white scroll-pt-12 sheet-scroll-layer"
         >
           {/* Ultra-Compact 园区红 Scorecard (maximizes visible comments above the fold) */}
           <section className="px-3 pt-1.5 pb-2 bg-white">
@@ -1620,7 +1639,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
         {/* Compact Sticky Bottom Comment / Reply Composer Bar */}
         <footer
-          className={`shrink-0 max-h-[calc(100%-52px)] overflow-y-auto bg-white border-t border-[#ECEEF2] px-3 ${
+          className={`shrink-0 max-h-[calc(100%-52px)] overflow-y-auto overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
             isComposerKeyboardActive ? 'pt-1.5' : 'pt-2'
           }`}
           style={{
