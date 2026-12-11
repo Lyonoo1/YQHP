@@ -56,12 +56,15 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('getComposerKeyboardPaddingBottom uses compact padding when keyboard is open without extra iOS gap', () => {
-  assert.equal(IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX, 0);
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6), '6px');
+test('getComposerKeyboardPaddingBottom reserves clearance on non-standalone iOS and stays compact on Standalone PWA & Android', () => {
   assert.equal(
-    getComposerKeyboardPaddingBottom(false, true, 6),
+    getComposerKeyboardPaddingBottom(true, true, 8, false),
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px`,
+  );
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true), '8px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false), '6px');
+  assert.equal(
+    getComposerKeyboardPaddingBottom(false, true, 6, false),
     'max(6px, env(safe-area-inset-bottom, 0px))',
   );
 });

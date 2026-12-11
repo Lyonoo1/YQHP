@@ -14,7 +14,7 @@ export interface ModalViewportLayout {
 
 const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
-export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 0;
+export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 64;
 
 /**
  * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders
@@ -28,18 +28,38 @@ export function isIOSDevice(): boolean {
 }
 
 /**
+ * Detects iOS / mobile Standalone PWA mode (added to Home Screen).
+ * In iOS 26 Standalone PWA, visualViewport.height already excludes the floating
+ * (^ v ✓) accessory capsule, whereas in non-standalone iOS browsers (WeChat WKWebView / Safari)
+ * visualViewport.height ends at the top of the software keyboard and the capsule floats on top.
+ */
+export function isStandalonePWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  if (nav.standalone === true) return true;
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia('(display-mode: standalone)').matches;
+  }
+  return false;
+}
+
+/**
  * Returns safe bottom padding for sticky bottom composers.
- * When the virtual keyboard is open, the container is already locked to
- * window.visualViewport.height (which on iOS excludes the keyboard & accessory bar),
- * so only minimal resting bottom padding is needed without extra blank gap.
+ * - Non-standalone iOS (WeChat WKWebView / Safari): reserves clearance above the
+ *   floating iOS 26 (^ v ✓) accessory capsule so it never overlaps the send/action row.
+ * - iOS Standalone PWA & Android: visualViewport.height already clears the accessory bar,
+ *   so only minimal resting bottom padding is used to avoid a blank white gap.
  */
 export function getComposerKeyboardPaddingBottom(
   isKeyboardOpen: boolean,
-  _isIOS: boolean = isIOSDevice(),
+  isIOS: boolean = isIOSDevice(),
   restingMinPx = 8,
+  isStandalone: boolean = isStandalonePWA(),
 ): string {
   if (isKeyboardOpen) {
-    return `${restingMinPx}px`;
+    return isIOS && !isStandalone
+      ? `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px`
+      : `${restingMinPx}px`;
   }
   return `max(${restingMinPx}px, env(safe-area-inset-bottom, 0px))`;
 }
