@@ -290,12 +290,25 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const handleImagePickStart = useCallback(() => {
     dispatchComposer({ type: 'IMAGE_PICK_START' });
   }, []);
+  // iOS restores the keyboard on its own after the photo picker closes, but in Standalone PWA the
+  // restored keyboard's (^ v ✓) accessory bar is NOT subtracted from visualViewport, so it covers
+  // the composer's bottom row. Dismiss the restored keyboard (composer stays expanded via
+  // keepExpanded); the next user tap opens a fresh keyboard with correct viewport geometry.
+  const dismissRestoredKeyboardAfterPick = useCallback(() => {
+    if (!isIOS) return;
+    const input = inputRef.current;
+    if (input && document.activeElement === input) {
+      input.blur();
+    }
+  }, [isIOS]);
   const handleImagePickChange = useCallback(() => {
     dispatchComposer({ type: 'IMAGE_PICK_CHANGE' });
-  }, []);
+    dismissRestoredKeyboardAfterPick();
+  }, [dismissRestoredKeyboardAfterPick]);
   const handleImagePickCancel = useCallback(() => {
     dispatchComposer({ type: 'IMAGE_PICK_CANCEL' });
-  }, []);
+    dismissRestoredKeyboardAfterPick();
+  }, [dismissRestoredKeyboardAfterPick]);
 
   const { triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
     fileInputRef,
