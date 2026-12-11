@@ -23,10 +23,10 @@ interface SingleLineQuickTagsBarProps {
 
 /**
  * 评论输入框上方单行快捷热词栏：
- * 严格固定单行展示（绝不换行、不向右滑动），根据容器实际宽度自动只渲染完整放得下的前 N 个提示词；
- * 可选在最左侧固定「✨ AI帮写」芯片，右侧接短句热词与「换一换」按钮。
+ * 严格固定单行高度（绝不换行、不向右滑动、不随输入法抖动），根据容器实际宽度自动只渲染
+ * 完整放得下的前 N 个提示词；可选在最左侧固定「✨ AI帮写」芯片，右侧接短句热词与「换一换」按钮。
  */
-export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
+const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
   tags,
   shuffleSpin,
   onShuffle,
@@ -39,7 +39,9 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
-  const [visibleCount, setVisibleCount] = useState<number>(() => Math.min(tags.length, 3));
+  const lastMeasuredWidthRef = useRef<number>(0);
+  // Start conservatively at 1 tag so narrow mobile viewports never over-render 3 chips and shrink back.
+  const [visibleCount, setVisibleCount] = useState<number>(() => (tags.length > 0 ? 1 : 0));
 
   const hasAiAssist = Boolean(aiAssist);
   const aiAssistLabel = aiAssist?.label ?? 'AI帮写';
@@ -50,10 +52,14 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
     const measure = measureRef.current;
     if (!container || !measure) return;
 
-    const recalc = () => {
+    const recalc = (force: boolean) => {
       const containerRect = container.getBoundingClientRect();
       const maxWidth = containerRect.width || container.clientWidth;
       if (maxWidth <= 0) return;
+      if (!force && Math.abs(maxWidth - lastMeasuredWidthRef.current) < 1) {
+        return;
+      }
+      lastMeasuredWidthRef.current = maxWidth;
 
       const measureRect = measure.getBoundingClientRect();
       const children = measure.children;
@@ -75,10 +81,10 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
       setVisibleCount((prev) => (prev === nextCount ? prev : nextCount));
     };
 
-    recalc();
+    recalc(true);
 
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(recalc);
+    const observer = new ResizeObserver(() => recalc(false));
     observer.observe(container);
     return () => observer.disconnect();
   }, [tagsSignature, tags.length, hasAiAssist]);
@@ -89,24 +95,24 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
     <div
       ref={containerRef}
       data-testid="quick-comment-tags"
-      className={`relative w-full min-w-0 overflow-hidden ${className}`}
+      className={`relative w-full min-w-0 h-7 overflow-hidden ${className}`}
     >
       {/* Hidden measurement row matching exact button padding/font to compute single-line capacity */}
       <div
         ref={measureRef}
         aria-hidden="true"
-        className="invisible pointer-events-none select-none absolute left-0 top-0 inline-flex flex-nowrap items-center gap-1.5 whitespace-nowrap"
+        className="invisible pointer-events-none select-none absolute left-0 top-0 h-7 inline-flex flex-nowrap items-center gap-1.5 whitespace-nowrap"
       >
         {hasAiAssist && (
           <span
-            className={`px-2.5 py-1 ${chipRadiusClass} text-[11.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0`}
+            className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0`}
           >
             <Sparkles className="w-3 h-3" />
             {aiAssistLabel}
           </span>
         )}
         <span
-          className={`${hasAiAssist ? 'px-2' : 'px-2.5'} py-1 ${chipRadiusClass} text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0`}
+          className={`h-7 ${hasAiAssist ? 'px-2' : 'px-2.5'} ${chipRadiusClass} text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0`}
         >
           <RefreshCw className="w-3 h-3" />
           换一换
@@ -114,15 +120,15 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
         {tags.map((tag, idx) => (
           <span
             key={`m-${idx}-${tag}`}
-            className={`px-2.5 py-1 ${chipRadiusClass} text-[11.5px] font-medium whitespace-nowrap shrink-0`}
+            className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap shrink-0`}
           >
             {tag}
           </span>
         ))}
       </div>
 
-      {/* Visible strict single-line row (zero wrap, zero horizontal scroll) */}
-      <div className="flex flex-nowrap items-center gap-1.5 min-w-0">
+      {/* Visible strict single-line row (zero wrap, zero horizontal scroll, fixed 28px height) */}
+      <div className="h-7 flex flex-nowrap items-center gap-1.5 min-w-0">
         {aiAssist ? (
           <>
             <button
@@ -132,7 +138,7 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={aiAssist.onClick}
               aria-pressed={Boolean(aiAssist.active)}
-              className={`px-2.5 py-1 ${chipRadiusClass} text-[11.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-all disabled:opacity-55 ${
+              className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors disabled:opacity-55 ${
                 aiAssist.active
                   ? 'bg-[#C60100] text-white shadow-[0_1px_4px_rgba(198,1,0,0.28)]'
                   : 'bg-gradient-to-r from-[#FFF0F0] to-[#FFF6EE] text-[#C60100] ring-1 ring-inset ring-[#C60100]/22 hover:from-[#FDE6E6] hover:to-[#FFEEDC]'
@@ -153,13 +159,13 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onPickTag(tag)}
-                  className={`px-2.5 py-1 ${chipRadiusClass} active:scale-95 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap transition-colors ${
                     isActive
                       ? 'bg-[#FEF2F2] text-[#C60100] ring-1 ring-inset ring-[#C60100]/25'
                       : `${chipBgClass} hover:bg-[#ECEEF2] text-[#374151]`
                   } ${displayedTags.length === 1 ? 'min-w-0 truncate' : 'shrink-0'}`}
                 >
-                  {tag}
+                  <span className={displayedTags.length === 1 ? 'truncate' : undefined}>{tag}</span>
                 </button>
               );
             })}
@@ -169,7 +175,7 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={onShuffle}
               aria-label="换一批快捷热词"
-              className={`ml-auto px-2 py-1 ${chipRadiusClass} bg-[#F5F6F8] hover:bg-[#ECEEF2] text-[#6B7280] hover:text-[#C60100] active:scale-95 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all`}
+              className={`ml-auto h-7 px-2 ${chipRadiusClass} bg-[#F5F6F8] hover:bg-[#ECEEF2] text-[#6B7280] hover:text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
             >
               <RefreshCw
                 className={`w-3 h-3 transition-transform duration-300 ${
@@ -185,7 +191,7 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onShuffle}
-              className={`px-2.5 py-1 ${chipRadiusClass} bg-[#FEF2F2] text-[#C60100] active:scale-95 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all`}
+              className={`h-7 px-2.5 ${chipRadiusClass} bg-[#FEF2F2] text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
             >
               <RefreshCw
                 className={`w-3 h-3 transition-transform duration-300 ${
@@ -202,13 +208,13 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onPickTag(tag)}
-                  className={`px-2.5 py-1 ${chipRadiusClass} active:scale-95 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap transition-colors ${
                     isActive
                       ? 'bg-[#FEF2F2] text-[#C60100] ring-1 ring-inset ring-[#C60100]/25'
                       : `${chipBgClass} hover:bg-[#ECEEF2] text-[#374151]`
                   } ${displayedTags.length === 1 ? 'min-w-0 truncate' : 'shrink-0'}`}
                 >
-                  {tag}
+                  <span className={displayedTags.length === 1 ? 'truncate' : undefined}>{tag}</span>
                 </button>
               );
             })}
@@ -218,3 +224,5 @@ export const SingleLineQuickTagsBar: React.FC<SingleLineQuickTagsBarProps> = ({
     </div>
   );
 };
+
+export const SingleLineQuickTagsBar = React.memo(SingleLineQuickTagsBarInner);

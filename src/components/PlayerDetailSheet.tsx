@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,17 +11,25 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
+import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
+import { useVisualViewportLock } from '../hooks/useVisualViewportLock';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
+import {
+  composerInteractionReducer,
+  createInitialComposerInteractionState,
+  isComposerExpandedState,
+  shouldBlockOverlayDismiss,
+  type ComposerDraftContext,
+} from '../lib/composerState';
 import type { ShowToastFn } from '../lib/toast';
 import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
-  computeModalViewportLayout,
-  getComposerKeyboardPaddingBottom,
+  computeComposerViewportPlacement,
   isIOSDevice,
   isStandalonePWA,
-  type ModalViewportLayout,
 } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
@@ -173,122 +181,25 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const allCommentsSectionRef = useRef<HTMLElement | null>(null);
   const lastHandledFocusSeqRef = useRef<number>(0);
 
-  // VisualViewport keyboard synchronization so iOS/Android browser keyboards never cover the sticky composer
-  const baselineHeightRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerHeight : 0,
-  );
-  const baselineWidthRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerWidth : 0,
-  );
+  // VisualViewport keyboard synchronization via direct DOM updates (zero React re-renders during scroll)
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const backdropRef = useRef<HTMLDivElement | null>(null);
-  const syncViewportRef = useRef<(() => void) | null>(null);
-  const prevKeyboardOpenRef = useRef<boolean>(false);
-  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const vv = window.visualViewport;
-    return computeModalViewportLayout({
-      layoutHeight: window.innerHeight,
-      visualHeight: vv?.height ?? window.innerHeight,
-      visualOffsetTop: vv?.offsetTop ?? 0,
-      baselineHeight: window.innerHeight,
-    }).isKeyboardOpen;
+  const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
+    backdropRef,
   });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const vv = window.visualViewport;
-    let rafId = 0;
-    const timers: number[] = [];
-    let lastAppliedLock = false;
-    let lastAppliedTop = -1;
-    let lastAppliedHeight = -1;
-
-    const applyBackdropBox = (next: ModalViewportLayout) => {
-      const el = backdropRef.current;
-      if (!el) return;
-      if (
-        next.shouldLockViewport === lastAppliedLock &&
-        next.top === lastAppliedTop &&
-        next.height === lastAppliedHeight
-      ) {
-        return;
-      }
-      lastAppliedLock = next.shouldLockViewport;
-      lastAppliedTop = next.top;
-      lastAppliedHeight = next.height;
-      if (next.shouldLockViewport) {
-        el.style.top = `${next.top}px`;
-        el.style.height = `${next.height}px`;
-        el.style.bottom = 'auto';
-      } else {
-        el.style.top = '';
-        el.style.height = '';
-        el.style.bottom = '';
-      }
-    };
-
-    const sync = () => {
-      rafId = 0;
-      const curW = window.innerWidth;
-      const curH = window.innerHeight;
-      if (Math.abs(curW - baselineWidthRef.current) > 40) {
-        baselineWidthRef.current = curW;
-        baselineHeightRef.current = curH;
-      } else if (curH > baselineHeightRef.current) {
-        baselineHeightRef.current = curH;
-      }
-      const next = computeModalViewportLayout({
-        layoutHeight: curH,
-        visualHeight: vv?.height ?? curH,
-        visualOffsetTop: vv?.offsetTop ?? 0,
-        baselineHeight: baselineHeightRef.current,
-      });
-      applyBackdropBox(next);
-      if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
-        prevKeyboardOpenRef.current = next.isKeyboardOpen;
-        setIsKeyboardOpen(next.isKeyboardOpen);
-        if (!next.isKeyboardOpen && window.scrollY > 0) {
-          window.scrollTo(0, 0);
-        }
-      }
-    };
-    const schedule = () => {
-      if (!rafId) rafId = window.requestAnimationFrame(sync);
-    };
-    const scheduleFocusSync = () => {
-      schedule();
-      timers.push(window.setTimeout(schedule, 120));
-      timers.push(window.setTimeout(schedule, 320));
-    };
-    const handleVisibilityOrPageShow = () => {
-      if (document.visibilityState !== 'hidden') {
-        scheduleFocusSync();
-      }
-    };
-    syncViewportRef.current = scheduleFocusSync;
-    sync();
-    vv?.addEventListener('resize', schedule);
-    vv?.addEventListener('scroll', schedule);
-    window.addEventListener('resize', schedule);
-    window.addEventListener('focusin', scheduleFocusSync);
-    window.addEventListener('focusout', scheduleFocusSync);
-    window.addEventListener('pageshow', handleVisibilityOrPageShow);
-    document.addEventListener('visibilitychange', handleVisibilityOrPageShow);
-    return () => {
-      syncViewportRef.current = null;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      for (const t of timers) window.clearTimeout(t);
-      vv?.removeEventListener('resize', schedule);
-      vv?.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('focusin', scheduleFocusSync);
-      window.removeEventListener('focusout', scheduleFocusSync);
-      window.removeEventListener('pageshow', handleVisibilityOrPageShow);
-      document.removeEventListener('visibilitychange', handleVisibilityOrPageShow);
-    };
-  }, []);
+  const composerPlacement = useMemo(
+    () =>
+      computeComposerViewportPlacement({
+        isKeyboardOpen,
+        isIOS,
+        isStandalone,
+        restingMinPx: 8,
+        keyboardMinPx: 8,
+        floatingMinPx: 10,
+      }),
+    [isKeyboardOpen, isIOS, isStandalone],
+  );
 
   useEffect(() => {
     let raf2 = 0;
@@ -303,16 +214,18 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     };
   }, []);
 
-  useOverlayBackGuard(true, onClose);
-
   // Sticky bottom composer state (handles both top-level comments & nested replies)
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<CommentImageRecord[]>([]);
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
+  const [composerInteraction, dispatchComposer] = useReducer(
+    composerInteractionReducer,
+    undefined,
+    createInitialComposerInteractionState,
+  );
   const [replyTarget, setReplyTarget] = useState<{
     commentId: string;
     replyToUserId?: string;
@@ -341,8 +254,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [aiAssistError, setAiAssistError] = useState<string | null>(null);
   const [aiAssistResult, setAiAssistResult] = useState<AiCommentAssistResponse | null>(null);
   const [aiAssistKey, setAiAssistKey] = useState<string | null>(null);
+  const footerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const footerReleaseTimerRef = useRef<number | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const aiAssistReqSeqRef = useRef(0);
   const inFlightLikesRef = useRef<Set<string>>(new Set());
@@ -353,18 +268,96 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const canModerateComments = canDeleteComment(currentUser);
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
 
+  const draftContext: ComposerDraftContext = {
+    hasText: composerText.length > 0,
+    imageCount: composerImages.length,
+    uploadingImageCount,
+    hasReplyTarget: Boolean(replyTarget),
+    aiAssistOpen,
+  };
+  const draftContextRef = useRef<ComposerDraftContext>(draftContext);
+  draftContextRef.current = draftContext;
+
+  const isComposerExpanded = isComposerExpandedState(composerInteraction, draftContext);
+
+  const dismissBlockedRef = useRef(false);
+  dismissBlockedRef.current = shouldBlockOverlayDismiss(composerInteraction, {
+    submitting: submittingComment,
+    uploadingImageCount,
+  });
+  useOverlayBackGuard(true, onClose, () => !dismissBlockedRef.current);
+
+  const handleImagePickStart = useCallback(() => {
+    dispatchComposer({ type: 'IMAGE_PICK_START' });
+  }, []);
+  const handleImagePickChange = useCallback(() => {
+    dispatchComposer({ type: 'IMAGE_PICK_CHANGE' });
+  }, []);
+  const handleImagePickCancel = useCallback(() => {
+    dispatchComposer({ type: 'IMAGE_PICK_CANCEL' });
+  }, []);
+
+  const { triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
+    fileInputRef,
+    onPickStart: handleImagePickStart,
+    onPickChange: handleImagePickChange,
+    onPickCancel: handleImagePickCancel,
+    onViewportResync: triggerViewportSync,
+  });
+
+  const clearFooterReleaseTimer = useCallback(() => {
+    if (footerReleaseTimerRef.current !== null) {
+      window.clearTimeout(footerReleaseTimerRef.current);
+      footerReleaseTimerRef.current = null;
+    }
+  }, []);
+
+  const handleFooterPressStart = useCallback(() => {
+    clearFooterReleaseTimer();
+    dispatchComposer({ type: 'FOOTER_POINTER_DOWN', draft: draftContextRef.current });
+    // Safety auto-release if native OS picker/gesture swallows pointerup/touchend
+    footerReleaseTimerRef.current = window.setTimeout(() => {
+      footerReleaseTimerRef.current = null;
+      dispatchComposer({ type: 'FOOTER_POINTER_RELEASE' });
+    }, 600);
+  }, [clearFooterReleaseTimer]);
+
+  const handleFooterPressEnd = useCallback(() => {
+    clearFooterReleaseTimer();
+    // Hold shield briefly across iOS's blur -> click handoff
+    footerReleaseTimerRef.current = window.setTimeout(() => {
+      footerReleaseTimerRef.current = null;
+      dispatchComposer({ type: 'FOOTER_POINTER_RELEASE' });
+    }, 140);
+  }, [clearFooterReleaseTimer]);
+
+  useEffect(() => {
+    if (!isComposerExpanded) return;
+    const handleDocPointerDown = (e: PointerEvent) => {
+      const footer = footerRef.current;
+      if (footer && footer.contains(e.target as Node)) return;
+      dispatchComposer({ type: 'OUTSIDE_POINTER_DOWN', draft: draftContextRef.current });
+    };
+    document.addEventListener('pointerdown', handleDocPointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleDocPointerDown, true);
+    };
+  }, [isComposerExpanded]);
+
   useEffect(() => {
     return () => {
+      clearFooterReleaseTimer();
       if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
     };
-  }, []);
+  }, [clearFooterReleaseTimer]);
 
   useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
     setComposerImages([]);
     setUploadingImageCount(0);
+    dispatchComposer({ type: 'RESET' });
     setExpandedThreads({});
     setDeleteTarget(null);
     setOptimisticMyStars(null);
@@ -382,28 +375,16 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setQuickTags(fresh);
   }, [player.id]);
 
-  const isComposerKeyboardActive =
-    isKeyboardOpen || (isComposerFocused && isIOS && !isStandalone);
-
-  const isComposerExpanded =
-    isComposerFocused ||
-    Boolean(replyTarget) ||
-    composerText.length > 0 ||
-    composerImages.length > 0 ||
-    uploadingImageCount > 0;
-
   const composerPlaceholder = replyTarget
     ? `回复 @${replyTarget.replyToNickname}...`
     : getCommentInputPlaceholder(player.id, currentDate);
 
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    const minH = isComposerExpanded ? 44 : 36;
-    const maxH = isComposerExpanded ? (isComposerKeyboardActive ? 76 : 104) : 36;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, minH), maxH)}px`;
-  }, [composerText, isComposerExpanded, isComposerKeyboardActive]);
+  useAutoResizeTextarea({
+    textareaRef: inputRef,
+    value: composerText,
+    minHeight: isComposerExpanded ? 44 : 36,
+    maxHeight: isComposerExpanded ? (isKeyboardOpen ? 76 : 104) : 36,
+  });
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
@@ -586,10 +567,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     }
   };
 
-  const handleShuffleQuickTags = () => {
+  const displayMyStarsRef = useRef(displayMyStars);
+  displayMyStarsRef.current = displayMyStars;
+
+  const handleShuffleQuickTags = useCallback(() => {
     const next = sampleHotCommentTags({
       count: 6,
-      stars: displayMyStars,
+      stars: displayMyStarsRef.current,
       exclude: seenTagsRef.current,
     });
     for (const tag of next) {
@@ -601,7 +585,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setQuickTags(next);
     setShuffleSpin(true);
     window.setTimeout(() => setShuffleSpin(false), 320);
-  };
+  }, []);
 
   const triggerLikePop = (targetId: string) => {
     setPoppingLikeId(null);
@@ -724,27 +708,84 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     }
   };
 
-  const handleToggleAiAssist = () => {
-    if (!effectiveShowAiCommentAssist) return;
-    if (!currentUser) {
-      onRequireAuth();
+  const aiAssistContextRef = useRef({
+    effectiveShowAiCommentAssist,
+    currentUser,
+    aiAssistOpen,
+    playerId: player.id,
+    displayMyStars,
+    aiAssistResult,
+    aiAssistKey,
+    currentAssistCacheKey,
+    fetchAiCommentAssist,
+    onRequireAuth,
+  });
+  aiAssistContextRef.current = {
+    effectiveShowAiCommentAssist,
+    currentUser,
+    aiAssistOpen,
+    playerId: player.id,
+    displayMyStars,
+    aiAssistResult,
+    aiAssistKey,
+    currentAssistCacheKey,
+    fetchAiCommentAssist,
+    onRequireAuth,
+  };
+
+  const handleToggleAiAssist = useCallback(() => {
+    const ctx = aiAssistContextRef.current;
+    if (!ctx.effectiveShowAiCommentAssist) return;
+    if (!ctx.currentUser) {
+      ctx.onRequireAuth();
       return;
     }
-    if (aiAssistOpen) {
+    if (ctx.aiAssistOpen) {
       setAiAssistOpen(false);
       return;
     }
     setAiAssistOpen(true);
     track('ai_comment_assist_open', {
-      player_id: player.id,
-      stars: displayMyStars !== null ? starsToHupuScore(displayMyStars) : -1,
+      player_id: ctx.playerId,
+      stars: ctx.displayMyStars !== null ? starsToHupuScore(ctx.displayMyStars) : -1,
       source_page: 'player_detail_assist',
     });
-    if (aiAssistResult && aiAssistKey === currentAssistCacheKey && aiAssistResult.options.length > 0) {
+    if (
+      ctx.aiAssistResult &&
+      ctx.aiAssistKey === ctx.currentAssistCacheKey &&
+      ctx.aiAssistResult.options.length > 0
+    ) {
       return;
     }
-    void fetchAiCommentAssist(false);
-  };
+    void ctx.fetchAiCommentAssist(false);
+  }, []);
+
+  const quickTagsAiAssist = useMemo(
+    () =>
+      effectiveShowAiCommentAssist
+        ? {
+            label: 'AI帮写',
+            active: aiAssistOpen,
+            loading: aiAssistLoading,
+            onClick: handleToggleAiAssist,
+          }
+        : null,
+    [effectiveShowAiCommentAssist, aiAssistOpen, aiAssistLoading, handleToggleAiAssist],
+  );
+
+  const handlePickQuickTag = useCallback((tag: string) => {
+    const ctx = aiAssistContextRef.current;
+    if (!ctx.currentUser) {
+      ctx.onRequireAuth();
+      return;
+    }
+    track('rating_quicktag_use', { surface: 'detail', tag });
+    setComposerText((prev) => appendShortTagToComposer(prev, tag, 240));
+    setAiAssistOpen(false);
+    window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  }, []);
 
   const handlePickAiAssistOption = (option: AiCommentAssistOption) => {
     track('ai_comment_assist_pick', {
@@ -866,16 +907,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       onToast(`每条最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张配图`);
       return;
     }
-    // Dismiss software keyboard cleanly before opening iOS native photo picker
-    // to avoid WKWebView viewport/focus desync when returning from the sheet.
-    inputRef.current?.blur();
-    fileInputRef.current?.click();
+    // Never call inputRef.current?.blur() before opening the OS photo picker:
+    // invoke fileInput.click() directly inside the native user click gesture.
+    triggerFilePick();
   };
 
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
+    const hasFiles = Boolean(files && files.length > 0);
+    markFileChangeHandled(hasFiles);
     if (!files || files.length === 0) {
-      syncViewportRef.current?.();
+      triggerViewportSync();
       return;
     }
     const remaining = Math.max(
@@ -885,7 +927,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const batchCount = Math.min(files.length, remaining);
     if (batchCount <= 0) {
       e.target.value = '';
-      syncViewportRef.current?.();
+      triggerViewportSync();
       return;
     }
     setUploadingImageCount((c) => c + batchCount);
@@ -900,7 +942,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     } finally {
       setUploadingImageCount((c) => Math.max(0, c - batchCount));
       e.target.value = '';
-      syncViewportRef.current?.();
+      triggerViewportSync();
     }
   };
 
@@ -947,6 +989,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setReplyTarget(null);
         setComposerText('');
         setComposerImages([]);
+        dispatchComposer({ type: 'SUBMIT_SUCCESS' });
+        inputRef.current?.blur();
         onToast(
           isAnon
             ? `已匿名回复 ${targetReply.replyToNickname}`
@@ -960,6 +1004,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setComposerText('');
         setComposerImages([]);
         setAiAssistOpen(false);
+        dispatchComposer({ type: 'SUBMIT_SUCCESS' });
+        inputRef.current?.blur();
         onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
     } catch (err) {
@@ -1381,7 +1427,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Fixed Detail Header anchored at top:0 */}
         <header
           className={`absolute top-0 inset-x-0 z-[58] border-b border-[#F0F2F5] pt-safe ${
-            isComposerKeyboardActive ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
+            isKeyboardOpen ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
           }`}
         >
           <div className="h-12 px-2 flex items-center justify-between gap-1">
@@ -1597,7 +1643,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 data-testid="detail-all-comments"
                 className="pb-4 bg-white [overflow-anchor:none]"
               >
-                <div className="sticky top-0 z-20 px-3.5 pt-2.5 pb-2 bg-white/95 backdrop-blur-md border-b border-[#F0F2F5] flex items-center justify-between gap-2">
+                <div
+                  className={`sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 ${
+                    isKeyboardOpen ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
+                  }`}
+                >
                   <div className="flex items-center gap-1 min-w-0">
                     {renderSectionCountHeading('全部回复', effectiveComments.length)}
                   </div>
@@ -1635,20 +1685,39 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </section>
             </>
           )}
+          {composerPlacement.floating && <div className="h-[210px] shrink-0" aria-hidden="true" />}
         </div>
 
-        {/* Compact Sticky Bottom Comment / Reply Composer Bar */}
+        {/* Subtle non-interactive bottom scrim when composer detaches above iOS floating (^ v ✓) capsules */}
+        {composerPlacement.floating ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-[55] h-[72px] bg-gradient-to-t from-black/[0.06] via-white/35 to-transparent"
+          />
+        ) : null}
+
+        {/* Sticky / Floating Comment & Reply Composer Bar (same DOM node across docked/floating so textarea never remounts) */}
         <footer
-          className={`shrink-0 max-h-[calc(100%-52px)] overflow-y-auto overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
-            isComposerKeyboardActive ? 'pt-1.5' : 'pt-2'
-          }`}
+          ref={footerRef}
+          data-composer-floating={String(composerPlacement.floating)}
+          onPointerDownCapture={handleFooterPressStart}
+          onTouchStartCapture={handleFooterPressStart}
+          onPointerUpCapture={handleFooterPressEnd}
+          onPointerCancelCapture={handleFooterPressEnd}
+          onTouchEndCapture={handleFooterPressEnd}
+          onTouchCancelCapture={handleFooterPressEnd}
+          className={
+            composerPlacement.floating
+              ? 'absolute inset-x-2 z-[56] max-h-[calc(100%-116px)] overflow-y-auto no-scrollbar overscroll-y-contain rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 pt-2'
+              : `shrink-0 max-h-[calc(100%-52px)] overflow-y-auto no-scrollbar overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
+                  isKeyboardOpen ? 'pt-1.5' : 'pt-2'
+                }`
+          }
           style={{
-            paddingBottom: getComposerKeyboardPaddingBottom(
-              isComposerKeyboardActive,
-              isIOS,
-              8,
-              isStandalone,
-            ),
+            ...(composerPlacement.floating
+              ? { bottom: `${composerPlacement.floatingBottomOffsetPx}px` }
+              : {}),
+            paddingBottom: composerPlacement.paddingBottom,
           }}
         >
           {replyTarget && (
@@ -1733,7 +1802,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                       data-testid={`ai-assist-option-${idx}`}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => handlePickAiAssistOption(opt)}
-                      className="w-full px-2 py-1.5 rounded-lg bg-white hover:bg-[#FEF5F5] border border-[#F2E6E6] flex items-center gap-2 text-left active:scale-[0.99] transition-all"
+                      className="w-full px-2 py-1.5 rounded-lg bg-white hover:bg-[#FEF5F5] border border-[#F2E6E6] flex items-center gap-2 text-left active:scale-[0.99] transition-colors"
                     >
                       <span
                         className={`px-1.5 py-[2px] rounded text-[10px] font-bold leading-none shrink-0 ${
@@ -1752,34 +1821,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
-          {/* Persistent Single-Line Short Quick Tags + Fixed AI Assist Chip */}
-          {!replyTarget && !composerText.trim() && (
+          {/* Persistent Single-Line Short Quick Tags + Fixed AI Assist Chip (stably mounted while typing) */}
+          {!replyTarget && (
             <SingleLineQuickTagsBar
               tags={quickTags}
               shuffleSpin={shuffleSpin}
               onShuffle={handleShuffleQuickTags}
-              aiAssist={
-                effectiveShowAiCommentAssist
-                  ? {
-                      label: 'AI帮写',
-                      active: aiAssistOpen,
-                      loading: aiAssistLoading,
-                      onClick: handleToggleAiAssist,
-                    }
-                  : null
-              }
-              onPickTag={(tag) => {
-                if (!currentUser) {
-                  onRequireAuth();
-                  return;
-                }
-                track('rating_quicktag_use', { surface: 'detail', tag });
-                setComposerText((prev) => appendShortTagToComposer(prev, tag, 240));
-                setAiAssistOpen(false);
-                window.requestAnimationFrame(() => {
-                  inputRef.current?.focus();
-                });
-              }}
+              aiAssist={quickTagsAiAssist}
+              onPickTag={handlePickQuickTag}
               className="mb-1.5"
               chipRadiusClass="rounded-lg"
               chipBgClass="bg-[#F5F5F7]"
@@ -1791,7 +1840,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             images={composerImages}
             uploadingCount={uploadingImageCount}
             disabled={submittingComment}
-            compact={isComposerKeyboardActive}
+            compact={isKeyboardOpen}
             onRemove={(filename) =>
               setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
             }
@@ -1809,7 +1858,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
           <form
             onSubmit={handleSubmitComposer}
-            className={isComposerExpanded ? (isComposerKeyboardActive ? 'space-y-1.5' : 'space-y-2') : 'flex items-center gap-1.5'}
+            className={isComposerExpanded ? (isKeyboardOpen ? 'space-y-1.5' : 'space-y-2') : 'flex items-center gap-1.5'}
           >
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
@@ -1829,10 +1878,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     onRequireAuth();
                     return;
                   }
-                  setIsComposerFocused(true);
+                  dispatchComposer({ type: 'FOCUS' });
                 }}
                 onBlur={() => {
-                  setIsComposerFocused(false);
+                  dispatchComposer({ type: 'BLUR', draft: draftContextRef.current });
                   setIsComposing(false);
                 }}
                 onCompositionStart={() => setIsComposing(true)}
@@ -1852,7 +1901,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 } border text-[#141518] resize-none overflow-y-auto focus:outline-none transition-colors ${
                   isComposerExpanded
                     ? `min-h-[44px] ${
-                        isComposerKeyboardActive ? 'max-h-[76px]' : 'max-h-[104px]'
+                        isKeyboardOpen ? 'max-h-[76px]' : 'max-h-[104px]'
                       } py-2.5 rounded-[14px] bg-white border-[#C60100]/45 text-[14.5px] leading-[1.45]`
                     : 'h-[36px] min-h-[36px] max-h-[36px] py-[8px] rounded-[18px] bg-[#F5F6F8] border-transparent text-[13px] leading-[1.45] overflow-hidden'
                 }`}
@@ -1879,7 +1928,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     setComposerText('');
                     inputRef.current?.focus();
                   }}
-                  className={`absolute right-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all ${
+                  className={`absolute right-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-colors ${
                     isComposerExpanded ? 'top-2.5' : 'top-1/2 -translate-y-1/2'
                   }`}
                 >
@@ -1944,7 +1993,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     uploadingImageCount > 0 ||
                     (!composerText.trim() && composerImages.length === 0)
                   }
-                  className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-[13px] font-semibold shrink-0 transition-all disabled:opacity-45"
+                  className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-[13px] font-semibold shrink-0 transition-colors disabled:opacity-45"
                 >
                   {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
                 </button>
@@ -1993,7 +2042,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     uploadingImageCount > 0 ||
                     (!composerText.trim() && composerImages.length === 0)
                   }
-                  className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
+                  className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-colors disabled:opacity-45"
                 >
                   {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
                 </button>

@@ -1,13 +1,10 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, ImagePlus, X } from 'lucide-react';
+import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
+import { shouldBlockOverlayDismiss } from '../lib/composerState';
 import { track, usePageView } from '../lib/track';
-import {
-  getComposerKeyboardPaddingBottom,
-  isIOSDevice,
-  isStandalonePWA,
-} from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   applyQuickCommentSentence,
@@ -37,8 +34,8 @@ interface RateCommentSheetProps {
 }
 
 /**
- * 轻量级原生评论输入弹窗：贴合底部弹出评论输入框，与详情页评论体验一致，
- * 点击卡片空白评论栏即直接唤起输入 + 快捷热词 + 匿名开关 + 一键发送。
+ * 轻量级原生评论输入弹窗：以居中悬浮圆角卡片弹出（规避 iOS 26 底部 `^ v ✓` 悬浮条遮挡与白底留白），
+ * 点击卡片空白评论栏即直接唤起输入 + 快捷热词 + 配图 + 匿名开关 + 一键发送。
  */
 export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   player,
@@ -60,12 +57,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [uploadedImages, setUploadedImages] = useState<CommentImageRecord[]>([]);
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
-  const isIOS = useMemo(() => isIOSDevice(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
-  const isComposerKeyboardActive =
-    isKeyboardOpen || (isFocused && isIOS && !isStandalone);
   const placeholderText = isSelfCard
     ? `给 ${player.nickname} 留下一句场边回应或复盘...`
     : getCommentInputPlaceholder(player.id, currentDate);
@@ -79,8 +71,24 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const viewportSyncRef = useRef<(() => void) | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const recentSentencesRef = useRef<Set<string>>(new Set());
+  const commentTextRef = useRef(commentText);
+  commentTextRef.current = commentText;
+  const autoQuickPickRef = useRef(autoQuickPick);
+  autoQuickPickRef.current = autoQuickPick;
+  const playerMyStarsRef = useRef(player.myStars ?? null);
+  playerMyStarsRef.current = player.myStars ?? null;
+
+  const handleViewportResync = useCallback(() => {
+    viewportSyncRef.current?.();
+  }, []);
+
+  const { isPickingImage, triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
+    fileInputRef,
+    onViewportResync: handleViewportResync,
+  });
 
   useLayoutEffect(() => {
     if (!autoFocusComment) return;
@@ -103,7 +111,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     uploadingImageCount === 0 &&
     (trimmedComment.length > 0 || uploadedImages.length > 0);
 
-  const handleTriggerImagePick = () => {
+  const handleTriggerImagePick = useCallback(() => {
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -112,13 +120,18 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
       onToast(`每条评论最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张图片`);
       return;
     }
-    inputRef.current?.blur();
-    fileInputRef.current?.click();
-  };
+    // Never blur textarea before opening native file picker; invoke click directly in user gesture.
+    triggerFilePick();
+  }, [currentUser, onRequireAuth, uploadedImages.length, uploadingImageCount, onToast, triggerFilePick]);
 
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (!files || files.length === 0) return;
+    const hasFiles = Boolean(files && files.length > 0);
+    markFileChangeHandled(hasFiles);
+    if (!files || files.length === 0) {
+      viewportSyncRef.current?.();
+      return;
+    }
     const remaining = Math.max(
       0,
       COMMENT_IMAGE_MAX_COUNT - uploadedImages.length - uploadingImageCount,
@@ -126,6 +139,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     const batchCount = Math.min(files.length, remaining);
     if (batchCount <= 0) {
       e.target.value = '';
+      viewportSyncRef.current?.();
       return;
     }
     setUploadingImageCount((c) => c + batchCount);
@@ -145,13 +159,14 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     } finally {
       setUploadingImageCount((c) => Math.max(0, c - batchCount));
       e.target.value = '';
+      viewportSyncRef.current?.();
     }
   };
 
-  const handleShuffleTags = () => {
+  const handleShuffleTags = useCallback(() => {
     const next = sampleHotCommentTags({
       count: 6,
-      stars: player.myStars ?? null,
+      stars: playerMyStarsRef.current,
       exclude: seenTagsRef.current,
     });
     for (const tag of next) {
@@ -163,13 +178,15 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     setQuickTags(next);
     setShuffleSpin(true);
     window.setTimeout(() => setShuffleSpin(false), 320);
-  };
+  }, []);
 
-  const handlePickTag = (tag: string) => {
+  const handlePickTag = useCallback((tag: string) => {
     track('rating_quicktag_use', { surface: 'composer', tag });
+    const prevAuto = autoQuickPickRef.current;
+    const prevText = commentTextRef.current;
     const sentence = expandHotCommentTagToSentence(tag, {
-      stars: player.myStars ?? null,
-      previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,
+      stars: playerMyStarsRef.current,
+      previousSentence: prevAuto?.tag === tag ? prevAuto.sentence : null,
       excludeSentences: recentSentencesRef.current,
       rng: Math.random,
     });
@@ -178,14 +195,12 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
       recentSentencesRef.current = new Set([sentence]);
     }
     const lastAuto =
-      autoQuickPick && commentText.trim() === autoQuickPick.sentence
-        ? autoQuickPick.sentence
-        : null;
-    const nextText = applyQuickCommentSentence(commentText, sentence, lastAuto, 200);
+      prevAuto && prevText.trim() === prevAuto.sentence ? prevAuto.sentence : null;
+    const nextText = applyQuickCommentSentence(prevText, sentence, lastAuto, 200);
     setCommentText(nextText);
     setAutoQuickPick(nextText.trim() === sentence.trim() ? { tag, sentence } : null);
     inputRef.current?.focus();
-  };
+  }, []);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -213,37 +228,35 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     }
   };
 
+  const dismissBlocked = shouldBlockOverlayDismiss(
+    { isPickingImage },
+    { submitting, uploadingImageCount },
+  );
+
+  const activeQuickTag =
+    autoQuickPick && commentText.trim() === autoQuickPick.sentence ? autoQuickPick.tag : null;
+
   return (
     <BottomSheetModal
       ariaLabel={`评论 ${player.nickname}`}
       onClose={onClose}
       showHandle={false}
       dragDisabled
-      dismissDisabled={submitting}
+      floatingCard
+      viewportSyncRef={viewportSyncRef}
+      dismissDisabled={dismissBlocked}
       onKeyboardChange={setIsKeyboardOpen}
       zIndexClass="z-[55]"
-      panelClassName="relative w-full max-w-[480px] bg-white rounded-t-[16px] sm:rounded-[16px] shadow-[0_-10px_36px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden"
+      panelClassName="relative w-full max-w-[460px] bg-white rounded-[18px] shadow-[0_14px_40px_rgba(15,23,42,0.22)] flex flex-col overflow-hidden"
     >
       <form
         onSubmit={handleSubmit}
-        className="px-3.5 pt-3 pb-2.5 space-y-2.5 overflow-y-auto"
-        style={{
-          paddingBottom: getComposerKeyboardPaddingBottom(
-            isComposerKeyboardActive,
-            isIOS,
-            10,
-            isStandalone,
-          ),
-        }}
+        className="px-3.5 pt-3 pb-3 space-y-2.5 overflow-y-auto no-scrollbar overscroll-y-contain"
       >
-        {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll) */}
+        {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll, memoized) */}
         <SingleLineQuickTagsBar
           tags={quickTags}
-          activeTag={
-            autoQuickPick && commentText.trim() === autoQuickPick.sentence
-              ? autoQuickPick.tag
-              : null
-          }
+          activeTag={activeQuickTag}
           shuffleSpin={shuffleSpin}
           onShuffle={handleShuffleTags}
           onPickTag={handlePickTag}
@@ -261,9 +274,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             value={commentText}
             aria-placeholder={placeholderText}
             placeholder=""
-            onFocus={() => setIsFocused(true)}
             onBlur={() => {
-              setIsFocused(false);
               setIsComposing(false);
             }}
             onCompositionStart={() => setIsComposing(true)}
@@ -305,7 +316,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
                 setAutoQuickPick(null);
                 inputRef.current?.focus();
               }}
-              className="absolute right-2.5 top-2.5 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all"
+              className="absolute right-2.5 top-2.5 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-colors"
             >
               <X className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />
             </button>
@@ -317,7 +328,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
           images={uploadedImages}
           uploadingCount={uploadingImageCount}
           disabled={submitting}
-          compact={isComposerKeyboardActive}
+          compact={isKeyboardOpen}
           onRemove={(filename) =>
             setUploadedImages((prev) => prev.filter((img) => img.filename !== filename))
           }
@@ -374,7 +385,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A60100] active:scale-95 disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF] text-white text-[13px] font-semibold transition-all shrink-0"
+            className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A60100] active:scale-95 disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF] text-white text-[13px] font-semibold transition-colors shrink-0"
           >
             {submitting
               ? '发送中...'

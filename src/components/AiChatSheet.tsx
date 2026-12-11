@@ -16,10 +16,11 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
+import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
-  getComposerKeyboardPaddingBottom,
+  computeComposerViewportPlacement,
   isIOSDevice,
   isStandalonePWA,
 } from '../lib/visualViewport';
@@ -104,9 +105,20 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
-  const [isInputFocused, setIsInputFocused] = useState(false);
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const composerPlacement = useMemo(
+    () =>
+      computeComposerViewportPlacement({
+        isKeyboardOpen,
+        isIOS,
+        isStandalone,
+        restingMinPx: 12,
+        keyboardMinPx: 10,
+        floatingMinPx: 10,
+      }),
+    [isKeyboardOpen, isIOS, isStandalone],
+  );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
   const [openingLlmItems, setOpeningLlmItems] = useState<AiPromptSuggestion[]>([]);
@@ -602,13 +614,13 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     el.focus({ preventScroll: true });
   }, [cancelScheduledScroll, scrollToBottom, streamingId]);
 
-  // Auto-resize composer textarea cleanly up to 112px
-  useEffect(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(ta.scrollHeight, 112)}px`;
-  }, [input]);
+  // Auto-resize composer textarea cleanly up to 112px without per-keystroke layout thrashing
+  useAutoResizeTextarea({
+    textareaRef,
+    value: input,
+    minHeight: 44,
+    maxHeight: 112,
+  });
 
   const clearSyncedTimers = useCallback(() => {
     if (openingSyncedTimerRef.current !== null) {
@@ -1992,12 +2004,17 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               )}
             </div>
           )}
+          {composerPlacement.floating && <div className="h-[156px] shrink-0" aria-hidden="true" />}
         </div>
         </div>
 
         {/* Floating Jump-to-Bottom Pill when user scrolls up to browse history */}
         {showJumpToBottom && messages.length > 0 && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4">
+          <div
+            className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
+              composerPlacement.floating ? 'bottom-[142px]' : 'bottom-3'
+            }`}
+          >
             <button
               ref={jumpButtonRef}
               type="button"
@@ -2018,19 +2035,30 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         )}
       </div>
 
-      {/* Pure White Floating Composer Dock */}
+      {/* Subtle bottom scrim when floating over chat transcript on non-standalone iOS */}
+      {composerPlacement.floating ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[72px] bg-gradient-to-t from-black/[0.05] via-white/35 to-transparent"
+        />
+      ) : null}
+
+      {/* Pure White Floating / Docked Composer Dock (same DOM node so textarea never remounts) */}
       <div
-        className="relative z-10 px-3.5 pt-2 bg-white shrink-0"
+        data-composer-floating={String(composerPlacement.floating)}
+        className={
+          composerPlacement.floating
+            ? 'pointer-events-none absolute inset-x-0 z-20 px-3 pt-1'
+            : 'relative z-10 px-3.5 pt-2 bg-white shrink-0'
+        }
         style={{
-          paddingBottom: getComposerKeyboardPaddingBottom(
-            isKeyboardOpen || (isInputFocused && isIOS && !isStandalone),
-            isIOS,
-            12,
-            isStandalone,
-          ),
+          ...(composerPlacement.floating
+            ? { bottom: `${composerPlacement.floatingBottomOffsetPx}px` }
+            : {}),
+          paddingBottom: composerPlacement.floating ? '0px' : composerPlacement.paddingBottom,
         }}
       >
-        <div className={isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}>
+        <div className={`pointer-events-auto ${isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}`}>
           {aiStatus.userDisabled ? (
             <div className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-3 text-xs text-[#C60100] font-medium text-center">
               您的 AI 球探使用权限已被系统超管暂停
@@ -2040,14 +2068,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               系统超管尚未配置 AI 模型密钥，配置完成后即可开始对话
             </div>
           ) : (
-            <div className="rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_6px_22px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-[#C60100]/45 focus-within:shadow-[0_8px_26px_rgba(198,1,0,0.09)] transition-all p-1.5 pl-3.5 flex items-end gap-2">
+            <div className="rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_8px_28px_rgba(15,23,42,0.12),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-[#C60100]/45 focus-within:shadow-[0_8px_26px_rgba(198,1,0,0.09)] transition-colors p-1.5 pl-3.5 flex items-end gap-2">
               <textarea
                 ref={textareaRef}
                 rows={1}
                 value={input}
                 maxLength={1000}
-                onFocus={() => setIsInputFocused(true)}
-                onBlur={() => setIsInputFocused(false)}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {

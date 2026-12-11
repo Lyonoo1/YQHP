@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeComposerViewportPlacement,
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
-  IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX,
+  IOS_FLOATING_ACCESSORY_OFFSET_PX,
 } from './visualViewport';
 
 test('computeModalViewportLayout keeps default inset-0 when no keyboard is open', () => {
@@ -27,6 +28,19 @@ test('computeModalViewportLayout keeps default inset-0 when no keyboard is open'
   });
   assert.equal(minorBar.isKeyboardOpen, false);
   assert.equal(minorBar.shouldLockViewport, false);
+});
+
+test('computeModalViewportLayout releases lock on iOS 26 stale visualOffsetTop after keyboard dismissal', () => {
+  const staleAfterDismiss = computeModalViewportLayout({
+    layoutHeight: 852,
+    visualHeight: 852,
+    visualOffsetTop: 24,
+    baselineHeight: 852,
+  });
+  assert.equal(staleAfterDismiss.isKeyboardOpen, false);
+  assert.equal(staleAfterDismiss.shouldLockViewport, false);
+  assert.equal(staleAfterDismiss.top, 0);
+  assert.equal(staleAfterDismiss.height, 852);
 });
 
 test('computeModalViewportLayout locks backdrop to visualViewport when iOS keyboard shifts page up', () => {
@@ -56,11 +70,72 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('getComposerKeyboardPaddingBottom reserves clearance on non-standalone iOS and stays compact on Standalone PWA & Android', () => {
-  assert.equal(
-    getComposerKeyboardPaddingBottom(true, true, 8, false),
-    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px`,
+test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) bar on WeChat/Safari and stays docked compact on Standalone PWA & Android', () => {
+  // Non-standalone iOS (WeChat WKWebView / Safari) + keyboard open -> detached floating card lifted 60px, compact 10px internal padding
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isStandalone: false,
+      restingMinPx: 8,
+      keyboardMinPx: 8,
+      floatingMinPx: 10,
+    }),
+    {
+      floating: true,
+      floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
+      paddingBottom: '10px',
+    },
   );
+
+  // iOS Standalone PWA + keyboard open -> docked flush with compact 8px padding (visualViewport already excludes accessory bar)
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isStandalone: true,
+      restingMinPx: 8,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: '8px',
+    },
+  );
+
+  // Android / Desktop + keyboard open -> docked flush with compact padding
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: false,
+      isStandalone: false,
+      restingMinPx: 6,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: '6px',
+    },
+  );
+
+  // Keyboard closed on any device -> docked with safe-area-inset-bottom
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: false,
+      isIOS: true,
+      isStandalone: false,
+      restingMinPx: 8,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))',
+    },
+  );
+});
+
+test('getComposerKeyboardPaddingBottom never returns a hardcoded 68px white bottom slab', () => {
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false), '8px');
   assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true), '8px');
   assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false), '6px');
   assert.equal(

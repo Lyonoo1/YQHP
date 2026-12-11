@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useVisualViewportLock } from '../hooks/useVisualViewportLock';
 import {
   computeBackdropOpacity,
   computeDragOffset,
@@ -7,8 +8,9 @@ import {
   shouldDismissSheet,
 } from '../lib/sheetDrag';
 import {
-  computeModalViewportLayout,
-  type ModalViewportLayout,
+  IOS_FLOATING_ACCESSORY_OFFSET_PX,
+  isIOSDevice,
+  isStandalonePWA,
 } from '../lib/visualViewport';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 
@@ -21,6 +23,14 @@ interface BottomSheetModalProps {
   showHandle?: boolean;
   dismissDisabled?: boolean;
   dragDisabled?: boolean;
+  /**
+   * Renders the panel as a centered floating card inside the dimmed backdrop rather than
+   * pinning it to the bottom edge. On non-standalone iOS with keyboard open, reserves clearance
+   * on the transparent backdrop so iOS 26 floating (^ v ✓) capsules never overlap the card
+   * and no white bottom gap appears inside the card.
+   */
+  floatingCard?: boolean;
+  viewportSyncRef?: React.MutableRefObject<(() => void) | null>;
   onDismissAttempt?: () => void;
   onKeyboardChange?: (isOpen: boolean) => void;
 }
@@ -56,6 +66,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   showHandle = true,
   dismissDisabled = false,
   dragDisabled = false,
+  floatingCard = false,
+  viewportSyncRef,
   onDismissAttempt,
   onKeyboardChange,
 }) => {
@@ -66,7 +78,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
   // 所有底部弹窗统一接管系统返回手势/返回键(边缘右滑跟手关闭)。
   // 始终注册(避免 dismissDisabled 切换时重复 pushState/back 的竞态),不可关闭时由 canClose 拦截。
-  useOverlayBackGuard(true, onClose, () => !dismissDisabled);
+  useOverlayBackGuard(true, onClose, () => !dismissDisabledRef.current);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const sheetHeightRef = useRef<number>(480);
@@ -74,29 +86,28 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const closeTimerRef = useRef<number | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const pendingOffsetRef = useRef<number>(0);
-  const baselineHeightRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerHeight : 0,
-  );
-  const baselineWidthRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerWidth : 0,
-  );
-  const prevKeyboardOpenRef = useRef<boolean>(false);
+  const isIOS = useMemo(() => isIOSDevice(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
-  const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
-    if (typeof window === 'undefined') {
-      return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
-    }
-    const vv = window.visualViewport;
-    return computeModalViewportLayout({
-      layoutHeight: window.innerHeight,
-      visualHeight: vv?.height ?? window.innerHeight,
-      visualOffsetTop: vv?.offsetTop ?? 0,
-      baselineHeight: window.innerHeight,
-    });
+
+  const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
+    backdropRef,
+    applyKeyboardTopPadding: true,
+    onKeyboardChange,
   });
+
+  useEffect(() => {
+    if (!viewportSyncRef) return;
+    viewportSyncRef.current = triggerViewportSync;
+    return () => {
+      if (viewportSyncRef.current === triggerViewportSync) {
+        viewportSyncRef.current = null;
+      }
+    };
+  }, [viewportSyncRef, triggerViewportSync]);
 
   const dragStateRef = useRef<{
     active: boolean;
@@ -154,117 +165,6 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       if (measureRaf) window.cancelAnimationFrame(measureRaf);
     };
   }, []);
-
-  // Sync modal backdrop with window.visualViewport so iOS/Android virtual keyboards
-  // shrink the modal cleanly and never push the header above the status bar.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const vv = window.visualViewport;
-    let syncRaf = 0;
-    let lastAppliedLock = false;
-    let lastAppliedTop = -1;
-    let lastAppliedHeight = -1;
-    let lastAppliedKbd = false;
-
-    const applyBackdropBox = (next: ModalViewportLayout) => {
-      const el = backdropRef.current;
-      if (!el) return;
-      if (
-        next.shouldLockViewport === lastAppliedLock &&
-        next.top === lastAppliedTop &&
-        next.height === lastAppliedHeight &&
-        next.isKeyboardOpen === lastAppliedKbd
-      ) {
-        return;
-      }
-      lastAppliedLock = next.shouldLockViewport;
-      lastAppliedTop = next.top;
-      lastAppliedHeight = next.height;
-      lastAppliedKbd = next.isKeyboardOpen;
-      if (next.shouldLockViewport) {
-        el.style.top = `${next.top}px`;
-        el.style.height = `${next.height}px`;
-        el.style.bottom = 'auto';
-        el.style.paddingTop = next.isKeyboardOpen
-          ? 'max(env(safe-area-inset-top, 0px), 8px)'
-          : '';
-      } else {
-        el.style.top = '';
-        el.style.height = '';
-        el.style.bottom = '';
-        el.style.paddingTop = '';
-      }
-    };
-
-    const syncViewport = () => {
-      syncRaf = 0;
-      const curWidth = window.innerWidth;
-      const curHeight = window.innerHeight;
-      // Reset baseline when device orientation or desktop window width changes
-      if (Math.abs(curWidth - baselineWidthRef.current) > 40) {
-        baselineWidthRef.current = curWidth;
-        baselineHeightRef.current = curHeight;
-      } else if (curHeight > baselineHeightRef.current) {
-        baselineHeightRef.current = curHeight;
-      }
-
-      const next = computeModalViewportLayout({
-        layoutHeight: curHeight,
-        visualHeight: vv?.height ?? curHeight,
-        visualOffsetTop: vv?.offsetTop ?? 0,
-        baselineHeight: baselineHeightRef.current,
-      });
-
-      applyBackdropBox(next);
-
-      if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
-        prevKeyboardOpenRef.current = next.isKeyboardOpen;
-        setViewportLayout(next);
-        onKeyboardChange?.(next.isKeyboardOpen);
-        if (!next.isKeyboardOpen && window.scrollY > 0) {
-          window.scrollTo(0, 0);
-        }
-      }
-    };
-
-    const scheduleSync = () => {
-      if (syncRaf) return;
-      syncRaf = window.requestAnimationFrame(syncViewport);
-    };
-
-    const timers: number[] = [];
-    const scheduleFocusSync = () => {
-      scheduleSync();
-      timers.push(window.setTimeout(scheduleSync, 120));
-      timers.push(window.setTimeout(scheduleSync, 320));
-    };
-
-    const handleVisibilityOrPageShow = () => {
-      if (document.visibilityState !== 'hidden') {
-        scheduleFocusSync();
-      }
-    };
-
-    syncViewport();
-    vv?.addEventListener('resize', scheduleSync);
-    vv?.addEventListener('scroll', scheduleSync);
-    window.addEventListener('resize', scheduleSync);
-    window.addEventListener('focusin', scheduleFocusSync);
-    window.addEventListener('focusout', scheduleFocusSync);
-    window.addEventListener('pageshow', handleVisibilityOrPageShow);
-    document.addEventListener('visibilitychange', handleVisibilityOrPageShow);
-    return () => {
-      if (syncRaf) window.cancelAnimationFrame(syncRaf);
-      for (const t of timers) window.clearTimeout(t);
-      vv?.removeEventListener('resize', scheduleSync);
-      vv?.removeEventListener('scroll', scheduleSync);
-      window.removeEventListener('resize', scheduleSync);
-      window.removeEventListener('focusin', scheduleFocusSync);
-      window.removeEventListener('focusout', scheduleFocusSync);
-      window.removeEventListener('pageshow', handleVisibilityOrPageShow);
-      document.removeEventListener('visibilitychange', handleVisibilityOrPageShow);
-    };
-  }, [onKeyboardChange]);
 
   const cancelPendingDragFrame = useCallback(() => {
     if (dragRafRef.current !== null) {
@@ -475,19 +375,27 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   };
 
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
+  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && isIOS && !isStandalone;
 
   const backdropStyle: React.CSSProperties = {
     margin: 0,
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'opacity' : 'auto',
+    ...(reserveFloatingAccessorySpace
+      ? { paddingBottom: `${IOS_FLOATING_ACCESSORY_OFFSET_PX}px` }
+      : {}),
   };
 
   const panelStyle: React.CSSProperties = {
     transform: isClosing
-      ? 'translate3d(0, 100%, 0)'
+      ? floatingCard
+        ? 'translate3d(0, 24px, 0)'
+        : 'translate3d(0, 100%, 0)'
       : !isEntered
-        ? 'translate3d(0, 64px, 0)'
+        ? floatingCard
+          ? 'translate3d(0, 20px, 0)'
+          : 'translate3d(0, 64px, 0)'
         : isDragging
           ? undefined
           : 'none',
@@ -498,19 +406,23 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ? 'transform 180ms ease-out, opacity 180ms ease-out'
         : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'transform' : 'auto',
-    ...(viewportLayout.isKeyboardOpen
-      ? {
-          maxHeight: '100%',
-          paddingBottom: '0px',
-        }
+    ...(isKeyboardOpen
+      ? floatingCard
+        ? { maxHeight: '100%' }
+        : {
+            maxHeight: '100%',
+            paddingBottom: '0px',
+          }
       : {}),
   };
 
   const modalNode = (
     <div
       ref={backdropRef}
-      data-keyboard-open={String(viewportLayout.isKeyboardOpen)}
-      className={`fixed inset-0 !m-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
+      data-keyboard-open={String(isKeyboardOpen)}
+      className={`fixed inset-0 !m-0 ${zIndexClass} flex ${
+        floatingCard ? 'items-center px-3' : 'items-end sm:items-center'
+      } justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
