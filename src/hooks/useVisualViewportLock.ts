@@ -166,6 +166,71 @@ export function useVisualViewportLock({
     };
   }, [backdropRef, applyKeyboardTopPadding]);
 
+  // While the keyboard is open, iOS pans the whole page / visualViewport on swipes that are not
+  // consumed by an inner scroller. The fixed overlay then slides away from the visual viewport and
+  // the page behind it shows through the dimmed backdrop. Only let swipes scroll an inner element
+  // that can still scroll in that direction; block everything else.
+  useEffect(() => {
+    const el = backdropRef.current;
+    if (!isKeyboardOpen || !el) return;
+    let lastY = 0;
+    let startX = 0;
+    let startY = 0;
+    let axis: 'x' | 'y' | null = null;
+
+    const findScrollable = (start: EventTarget | null, dy: number): HTMLElement | null => {
+      let node = start instanceof Element ? (start as HTMLElement) : null;
+      while (node && node !== el.parentElement) {
+        if (node.scrollHeight > node.clientHeight + 1) {
+          const overflowY = window.getComputedStyle(node).overflowY;
+          if (overflowY === 'auto' || overflowY === 'scroll') {
+            // dy > 0: finger moving down -> content scrolls up (needs scrollTop > 0)
+            const canScroll =
+              dy > 0
+                ? node.scrollTop > 0
+                : node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+            if (canScroll) return node;
+          }
+        }
+        if (node === el) break;
+        node = node.parentElement;
+      }
+      return null;
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = lastY = e.touches[0].clientY;
+      axis = null;
+    };
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const x = e.touches[0].clientX;
+      const y = e.touches[0].clientY;
+      if (axis === null) {
+        const adx = Math.abs(x - startX);
+        const ady = Math.abs(y - startY);
+        if (adx < 4 && ady < 4) return;
+        axis = adx > ady ? 'x' : 'y';
+      }
+      if (axis === 'x') return;
+      const dy = y - lastY;
+      lastY = y;
+      if (dy === 0) return;
+      if (!findScrollable(e.target, dy) && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
+    el.addEventListener('touchstart', handleTouchStart, { passive: true });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', handleTouchStart);
+      el.removeEventListener('touchmove', handleTouchMove);
+    };
+  }, [backdropRef, isKeyboardOpen]);
+
   const triggerViewportSync = useCallback(() => {
     scheduleFocusSyncRef.current?.();
   }, []);
