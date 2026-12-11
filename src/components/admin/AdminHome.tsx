@@ -8,6 +8,7 @@ import {
   MousePointerClick,
   Repeat,
   ScrollText,
+  ShieldAlert,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -33,6 +34,7 @@ import {
 import { AiDailyTagsPage } from './ai/AiDailyTagsPage';
 import { AiLogsPage } from './ai/AiLogsPage';
 import { AiModelPage } from './ai/AiModelPage';
+import { AiQualityPage } from './ai/AiQualityPage';
 import { AiQuotaPage } from './ai/AiQuotaPage';
 import { AiUsagePage } from './ai/AiUsagePage';
 import { AiAdminProvider, useAiAdminContext } from './ai/useAiAdmin';
@@ -207,6 +209,21 @@ const AdminHomeContent: React.FC<AdminHomeContentProps> = ({
               title: '每日热词',
               backLabel: '管理',
               render: () => <AiDailyTagsPage />,
+            })
+          }
+        />
+
+        <ListRow
+          icon={<ListIconBadge color="#FF3B30" icon={<ShieldAlert />} />}
+          title="内容质量与风控"
+          subtitle="周榜锐评下架 · 禁用词表 · 帮写监控"
+          chevron
+          onClick={() =>
+            push({
+              key: 'ai-quality',
+              title: '内容质量与风控',
+              backLabel: '管理',
+              render: () => <AiQualityPage />,
             })
           }
         />

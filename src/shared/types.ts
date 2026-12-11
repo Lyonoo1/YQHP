@@ -542,6 +542,37 @@ export interface AiLeaderboardDigestResponse {
   source: 'ai' | 'fallback';
   model?: string;
   stale?: boolean;
+  hidden?: boolean;
+  takenDown?: boolean;
+  takenDownAt?: string | null;
+}
+
+export interface AiLeaderboardDigestAdminStatus {
+  weekKey: string;
+  configured: boolean;
+  hasDigest: boolean;
+  takenDown: boolean;
+  takenDownAt: string | null;
+  lastError: string | null;
+  updatedAt: string | null;
+  digest: AiLeaderboardDigestResponse | null;
+}
+
+export interface AiBannedPhrasesResponse {
+  phrases: string[];
+  updatedAt: string | null;
+  defaults: string[];
+}
+
+export interface AiCommentAssistMetrics {
+  totalRequests: number;
+  cacheHits: number;
+  llmCalls: number;
+  retryCalls: number;
+  failedCalls: number;
+  underThreeCount: number;
+  bannedDroppedCount: number;
+  similarityDroppedCount: number;
 }
 
 export interface AiCommentAssistOption {
@@ -552,7 +583,8 @@ export interface AiCommentAssistOption {
 export interface AiCommentAssistResponse {
   playerId: string;
   options: AiCommentAssistOption[];
-  source: 'ai' | 'cache' | 'fallback';
+  source: 'ai' | 'cache';
+  hintUsed?: string;
 }
 
 export type AiUsagePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
@@ -611,6 +643,24 @@ export interface DailyStyleTitleBuckets {
   hype: string[];
 }
 
+export type DailyCommentTagBucket = 'praise' | 'roast' | 'neutral';
+export type DailyCommentTagSource = 'real' | 'ai';
+
+export interface DailyCommentPromptTagMeta {
+  tag: string;
+  bucket: DailyCommentTagBucket;
+  source: DailyCommentTagSource;
+  hits: number;
+  createdAt?: string;
+}
+
+export interface DailyCommentPromptsRunStats {
+  realMinedCount: number;
+  aiAddedCount: number;
+  droppedCount: number;
+  realRatio: number;
+}
+
 export interface DailyCommentPromptPack {
   dateKey: string;
   praise: string[];
@@ -619,6 +669,7 @@ export interface DailyCommentPromptPack {
   unratedPrompts: string[];
   styleTitles: DailyStyleTitleBuckets;
   tagSentences?: Record<string, string>;
+  tagMeta?: DailyCommentPromptTagMeta[];
   webSearchUsed?: boolean;
   generatedAt: string | null;
   source: 'ai' | 'fallback';
@@ -642,6 +693,7 @@ export interface DailyCommentPromptsAdminStatus {
     totalTokens: number;
     usageSource: AiUsageSource;
   } | null;
+  stats?: DailyCommentPromptsRunStats | null;
   pack: DailyCommentPromptPack;
 }
 

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ChevronDown, RefreshCw, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import type { DailyCommentPromptTagMeta, DailyCommentTagBucket } from '../../../shared/types';
 import { BottomSheetModal } from '../../BottomSheetModal';
 import { Toggle } from '../ui';
 import { formatTimeShort, formatTokens, useAiAdminContext } from './useAiAdmin';
@@ -13,6 +14,7 @@ export interface AiDailyTagsSheetProps {
 
 interface TagPreviewGroup {
   label: string;
+  bucket?: DailyCommentTagBucket;
   items: string[];
   chipClass: string;
   emptyLabel?: string;
@@ -30,12 +32,22 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
     dailyPromptsLoading,
     togglingDailyPrompts,
     refreshingDailyPrompts,
+    removingDailyTag,
     refreshElapsedSec,
     toggleDailyPrompts,
     refreshDailyPrompts,
+    removeDailyTag,
   } = useAiAdminContext();
 
   const [previewOpen, setPreviewOpen] = useState(false);
+
+  const tagMetaMap = useMemo(() => {
+    const map = new Map<string, DailyCommentPromptTagMeta>();
+    for (const meta of dailyPromptsStatus?.pack.tagMeta ?? []) {
+      map.set(`${meta.bucket}:${meta.tag}`, meta);
+    }
+    return map;
+  }, [dailyPromptsStatus?.pack.tagMeta]);
 
   if (!open) return null;
 
@@ -62,14 +74,14 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
       return '请稍后重试或刷新状态';
     }
     if (isAiPack) {
-      const sourceLabel = dailyPromptsStatus.webSearchUsed ? '联网实时' : '园区实战词库';
+      const sourceLabel = dailyPromptsStatus.webSearchUsed ? '联网实时' : '真实语料 + AI 增量';
       const updatedAtLabel = dailyPromptsStatus.pack.generatedAt
         ? `更新于 ${formatTimeShort(dailyPromptsStatus.pack.generatedAt)}`
         : null;
       return [sourceLabel, updatedAtLabel].filter(Boolean).join(' · ');
     }
     if (!dailyPromptsStatus.enabled) {
-      return '已关闭定时更新 · 当前使用本地 1,000+ 静态词库';
+      return '已关闭定时更新 · 当前使用本地静态词库';
     }
     if (!dailyPromptsStatus.configured) {
       return '未配置 API Key · 当前使用本地静态词库';
@@ -88,9 +100,30 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
       (dailyPromptsStatus.pack.styleTitles?.roast?.length ?? 0) +
       (dailyPromptsStatus.pack.styleTitles?.hype?.length ?? 0)
     : 0;
+  const stats = dailyPromptsStatus?.stats;
+  const realRatioPct =
+    stats && Number.isFinite(stats.realRatio) ? Math.round(stats.realRatio * 100) : null;
 
   const previewGroups: TagPreviewGroup[] = dailyPromptsStatus
     ? [
+        {
+          label: '夸赞热词',
+          bucket: 'praise',
+          items: dailyPromptsStatus.pack.praise,
+          chipClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200/60',
+        },
+        {
+          label: '吐槽玩梗',
+          bucket: 'roast',
+          items: dailyPromptsStatus.pack.roast,
+          chipClass: 'bg-orange-50 text-orange-700 border border-orange-200/60',
+        },
+        {
+          label: '中立球风',
+          bucket: 'neutral',
+          items: dailyPromptsStatus.pack.neutral,
+          chipClass: 'bg-[#F1F3F6] text-[#141518]',
+        },
         {
           label: '高分封神称号',
           items: dailyPromptsStatus.pack.styleTitles?.elite ?? [],
@@ -108,21 +141,6 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
           items: dailyPromptsStatus.pack.styleTitles?.hype ?? [],
           chipClass: 'bg-amber-50 text-amber-700 border border-amber-200/70',
           emptyLabel: '暂无（使用本地静态库）',
-        },
-        {
-          label: '夸赞热词',
-          items: dailyPromptsStatus.pack.praise,
-          chipClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200/60',
-        },
-        {
-          label: '吐槽玩梗',
-          items: dailyPromptsStatus.pack.roast,
-          chipClass: 'bg-orange-50 text-orange-700 border border-orange-200/60',
-        },
-        {
-          label: '中立球风',
-          items: dailyPromptsStatus.pack.neutral,
-          chipClass: 'bg-[#F1F3F6] text-[#141518]',
         },
         {
           label: '卡片与输入框引导语',
@@ -147,7 +165,7 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
         <div className="min-w-0">
           <h2 className="text-[17px] font-bold text-[#141518] tracking-tight">每日热词</h2>
           <p className="text-[12px] text-[#6B7280] mt-0.5 truncate">
-            0 点定时刷新热词、引导语与球风称号
+            真实高赞语料优先 · 强校验增量补充 · 单条可下架
           </p>
         </div>
         <button
@@ -179,7 +197,7 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
             />
           </div>
           <p className="text-[11.5px] leading-relaxed text-[#6B7280] pt-2 border-t border-[#E6E8EC]/70">
-            北京时间每日 00:00 仅调用 1 次轻量 AI（关闭联网与思考，极省 Token），刷新园区实战热词与球风称号；关闭后切回本地 1,000+ 静态词库。
+            先从近 30 天园区真实高赞评论提取热词，再由 AI 增量补齐少量新词并做分桶一致性与禁用词校验，不做模板拼接凑数。
           </p>
         </div>
 
@@ -213,9 +231,20 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
                 <span className="text-[12.5px] font-semibold text-[#141518] text-right">
                   {isAiPack
                     ? `热词 ${tagsCount} · 引导语 ${promptsCount} · 称号 ${titlesCount}`
-                    : '本地 1,000+ 静态词库'}
+                    : '本地静态词库'}
                 </span>
               </div>
+
+              {stats ? (
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-[12.5px] text-[#6B7280]">语料占比</span>
+                  <span className="text-[12px] font-semibold text-[#141518] text-right">
+                    {`真实 ${stats.realMinedCount} · AI ${stats.aiAddedCount}${
+                      realRatioPct !== null ? ` (${realRatioPct}%)` : ''
+                    } · 丢弃 ${stats.droppedCount}`}
+                  </span>
+                </div>
+              ) : null}
 
               {(dailyPromptsStatus.tokenUsage || dailyPromptsStatus.model) && (
                 <div className="py-2.5 flex items-center justify-between gap-3">
@@ -239,7 +268,7 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
 
           {dailyPromptsStatus?.lastStatus === 'error' && dailyPromptsStatus.lastError ? (
             <div className="p-3 rounded-2xl bg-[#FEF2F2] border border-[#C60100]/20 space-y-1">
-              <p className="text-[12px] font-bold text-[#C60100]">上次更新异常</p>
+              <p className="text-[12px] font-bold text-[#C60100]">上次更新异常（已保留旧词库）</p>
               <p className="text-[12px] text-[#C60100]/90 break-all leading-relaxed">
                 {dailyPromptsStatus.lastError}
               </p>
@@ -284,9 +313,9 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
               className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] transition-colors"
             >
               <div>
-                <p className="text-[13.5px] font-bold text-[#141518]">今日 AI 词库预览</p>
+                <p className="text-[13.5px] font-bold text-[#141518]">今日热词预览与单条下架</p>
                 <p className="text-[11.5px] text-[#6B7280] mt-0.5">
-                  {previewOpen ? '收起 7 组词库详情' : '点击展开查看 7 组生成结果'}
+                  {previewOpen ? '点击词条右侧 × 可立即下架' : '点击展开查看 7 组词库与来源'}
                 </p>
               </div>
               <ChevronDown
@@ -315,14 +344,51 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
                         </p>
                         {group.items.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
-                            {group.items.map((item, idx) => (
-                              <span
-                                key={`${group.label}-${idx}-${item}`}
-                                className={`px-2.5 py-1 rounded-lg text-[12px] font-medium leading-snug ${group.chipClass}`}
-                              >
-                                {item}
-                              </span>
-                            ))}
+                            {group.items.map((item, idx) => {
+                              const meta = group.bucket
+                                ? tagMetaMap.get(`${group.bucket}:${item}`)
+                                : undefined;
+                              const sourceBadge =
+                                meta?.source === 'real'
+                                  ? '真实'
+                                  : meta?.source === 'ai'
+                                    ? 'AI'
+                                    : null;
+                              const isRemoving =
+                                Boolean(group.bucket) &&
+                                removingDailyTag === `${group.bucket}:${item}`;
+
+                              return (
+                                <span
+                                  key={`${group.label}-${idx}-${item}`}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-medium leading-snug ${group.chipClass}`}
+                                >
+                                  <span>{item}</span>
+                                  {sourceBadge ? (
+                                    <span className="text-[10px] opacity-65 font-normal">
+                                      {sourceBadge}
+                                      {meta && meta.hits > 0 ? `·${meta.hits}` : ''}
+                                    </span>
+                                  ) : null}
+                                  {group.bucket ? (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(removingDailyTag)}
+                                      onClick={() => void removeDailyTag(group.bucket!, item)}
+                                      aria-label={`下架热词 ${item}`}
+                                      title="一键下架此热词"
+                                      className="ml-0.5 p-0.5 rounded hover:bg-black/10 active:opacity-50 disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <X
+                                        className={`w-3 h-3 ${isRemoving ? 'animate-pulse' : ''}`}
+                                        strokeWidth={2.4}
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                  ) : null}
+                                </span>
+                              );
+                            })}
                           </div>
                         ) : (
                           <p className="text-[12px] text-[#9CA3AF]">
@@ -341,3 +407,4 @@ export const AiDailyTagsSheet: React.FC<AiDailyTagsSheetProps> = ({
     </BottomSheetModal>
   );
 };
+

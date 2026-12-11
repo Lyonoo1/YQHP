@@ -15,6 +15,7 @@ import {
   isSameOriginOrCustomHeader,
   parseCookieValue,
 } from './server/session';
+import { aiBannedPhrasesStore } from './server/aiBannedPhrases';
 import { AiCommentAssistService } from './server/aiCommentAssist';
 import { buildParkScoutSystemPrompt } from './server/aiContext';
 import { AiLeaderboardDigestService } from './server/aiLeaderboardDigest';
@@ -1945,6 +1946,12 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
         ? {
             focusPlayerId,
             focusPlayerComments: bootstrapSnapshot.commentsByPlayer?.[focusPlayerId] ?? [],
+            focusPlayerHistoricalComments: store.getRecentComments({
+              days: 30,
+              playerId: focusPlayerId,
+              limit: 30,
+            }),
+            previousArchive: store.getPreviousWeeklyArchive(),
           }
         : undefined,
     );
@@ -2296,9 +2303,19 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   });
 
   const aiSuggestionService = new AiSuggestionService({ aiStore });
-  const dailyCommentPromptService = new DailyCommentPromptService({ aiStore });
-  const aiLeaderboardDigestService = new AiLeaderboardDigestService({ aiStore });
-  const aiCommentAssistService = new AiCommentAssistService({ aiStore });
+  const dailyCommentPromptService = new DailyCommentPromptService({
+    aiStore,
+    bannedPhrasesStore: aiBannedPhrasesStore,
+    getRecentComments: () => store.getRecentComments({ days: 14, limit: 300 }),
+  });
+  const aiLeaderboardDigestService = new AiLeaderboardDigestService({
+    aiStore,
+    bannedPhrasesStore: aiBannedPhrasesStore,
+  });
+  const aiCommentAssistService = new AiCommentAssistService({
+    aiStore,
+    bannedPhrasesStore: aiBannedPhrasesStore,
+  });
   if (enableBackgroundServices) {
     dailyCommentPromptService.startScheduler(() => store.getBootstrap(null));
     analyticsStore.startScheduler();
@@ -2308,6 +2325,17 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   router.get('/api/comment-prompts', (_req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.json(dailyCommentPromptService.getPublicPack());
+  });
+
+  // Record quick-tag usage hit count (lightweight, fire-and-forget)
+  router.post('/api/comment-prompts/hit', (req: AuthedRequest, res: Response) => {
+    const tag = typeof req.body?.tag === 'string' ? req.body.tag.trim().slice(0, 32) : '';
+    if (!tag) {
+      res.status(400).json({ error: '缺少词条内容' });
+      return;
+    }
+    const recorded = dailyCommentPromptService.recordTagHit(tag);
+    res.json({ ok: true, recorded });
   });
 
   // Public 0ms cached AI leaderboard weekly digest (zero auth required; hard-gated by feature flag + global AI switch)
@@ -2321,7 +2349,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     res.json(aiLeaderboardDigestService.getDigest(store.getBootstrap(null)));
   });
 
-  // Logged-in player detail "AI 帮写" short comment assistant (rate & quota guarded, 10m LRU cache)
+  // Logged-in player detail "AI 帮写" short comment assistant (rate & quota guarded, role-gated hints)
   router.post('/api/ai/comment-assist', requireAuth, async (req: AuthedRequest, res: Response) => {
     const flags = store.getFeatureFlags();
     if (!flags.aiCommentAssist || !aiStore.getPublicStatus().bubbleEnabled) {
@@ -2340,13 +2368,17 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
         ? Math.max(0, Math.min(5, rawStars))
         : null;
     const refresh = body.refresh === true;
+    const hint = typeof body.hint === 'string' ? body.hint : undefined;
 
     const result = await aiCommentAssistService.generateForPlayer({
       user: req.user!,
       bootstrap: store.getBootstrap(req.user!),
       playerId,
       stars,
+      hint,
       refresh,
+      historicalComments: store.getRecentComments({ days: 30, playerId, limit: 40 }),
+      previousArchive: store.getPreviousWeeklyArchive(),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -2496,6 +2528,49 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     },
   );
 
+  router.delete(
+    '/api/admin/ai/comment-prompts/tag',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const body = req.body ?? {};
+      const rawBucket = typeof body.bucket === 'string' ? body.bucket.trim() : '';
+      const bucket =
+        rawBucket === 'praise' || rawBucket === 'roast' || rawBucket === 'neutral'
+          ? rawBucket
+          : null;
+      const tag = typeof body.tag === 'string' ? body.tag.trim() : '';
+      if (!bucket || !tag) {
+        res.status(400).json({ error: '请提供有效的词库分类与词条内容' });
+        return;
+      }
+      const result = dailyCommentPromptService.removeTag(bucket, tag);
+      if (!result.ok) {
+        res.status(404).json({ error: result.error });
+        return;
+      }
+      res.json(result.status);
+    },
+  );
+
+  router.get(
+    '/api/admin/ai/leaderboard-digest',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(aiLeaderboardDigestService.getAdminStatus(store.getBootstrap(null)));
+    },
+  );
+
+  router.delete(
+    '/api/admin/ai/leaderboard-digest',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(aiLeaderboardDigestService.takedownDigest(store.getBootstrap(null)));
+    },
+  );
+
   router.post(
     '/api/admin/ai/leaderboard-digest/refresh',
     requireAuth,
@@ -2506,7 +2581,66 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
         res.status(result.statusCode).json({ error: result.error });
         return;
       }
-      res.json(result.digest);
+      res.json({ ...result.digest, status: result.status });
+    },
+  );
+
+  router.get(
+    '/api/admin/ai/banned-phrases',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(aiBannedPhrasesStore.getState());
+    },
+  );
+
+  router.put(
+    '/api/admin/ai/banned-phrases',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const body = req.body ?? {};
+      const action = typeof body.action === 'string' ? body.action : '';
+      if (action === 'add') {
+        const resAdd = aiBannedPhrasesStore.addPhrase(String(body.phrase ?? ''));
+        if (!resAdd.ok) {
+          res.status(400).json({ error: resAdd.error });
+          return;
+        }
+        aiCommentAssistService.invalidateCache();
+        res.json(aiBannedPhrasesStore.getState());
+        return;
+      }
+      if (action === 'remove') {
+        aiBannedPhrasesStore.removePhrase(String(body.phrase ?? ''));
+        aiCommentAssistService.invalidateCache();
+        res.json(aiBannedPhrasesStore.getState());
+        return;
+      }
+      if (action === 'reset') {
+        aiBannedPhrasesStore.resetDefaults();
+        aiCommentAssistService.invalidateCache();
+        res.json(aiBannedPhrasesStore.getState());
+        return;
+      }
+      if (Array.isArray(body.phrases)) {
+        aiBannedPhrasesStore.setPhrases(
+          body.phrases.filter((x: unknown): x is string => typeof x === 'string'),
+        );
+        aiCommentAssistService.invalidateCache();
+        res.json(aiBannedPhrasesStore.getState());
+        return;
+      }
+      res.status(400).json({ error: '无效的禁用词更新请求' });
+    },
+  );
+
+  router.get(
+    '/api/admin/ai/comment-assist/metrics',
+    requireAuth,
+    requireSuperAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      res.json(aiCommentAssistService.getMetrics());
     },
   );
 

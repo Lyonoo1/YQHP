@@ -82,6 +82,7 @@ export const PAGE_DICT: Record<string, TrackPageDef> = {
   admin_ai: { key: 'admin_ai', label: 'AI 中心', pageType: 'admin' },
   admin_ai_model: { key: 'admin_ai_model', label: '模型与密钥', pageType: 'admin' },
   admin_ai_daily_tags: { key: 'admin_ai_daily_tags', label: '每日热词', pageType: 'admin' },
+  admin_ai_quality: { key: 'admin_ai_quality', label: '内容质量与风控', pageType: 'admin' },
   admin_ai_usage: { key: 'admin_ai_usage', label: 'AI 用量统计', pageType: 'admin' },
   admin_ai_logs: { key: 'admin_ai_logs', label: 'AI 调用日志', pageType: 'admin' },
   admin_ai_quota: { key: 'admin_ai_quota', label: '配额与计价', pageType: 'admin' },
@@ -168,6 +169,18 @@ export const EVENT_DICT: Record<string, TrackEventDef> = {
   ai_comment_assist_pick: {
     name: 'ai_comment_assist_pick',
     label: '采纳AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  },
+  ai_comment_assist_refresh: {
+    name: 'ai_comment_assist_refresh',
+    label: '换一批AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  },
+  ai_comment_assist_submit: {
+    name: 'ai_comment_assist_submit',
+    label: '提交AI帮写短评',
     category: 'feature',
     module: 'ai',
   },

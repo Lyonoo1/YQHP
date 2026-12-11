@@ -75,7 +75,7 @@ const DEFAULT_AI_STATUS: AiPublicStatus = {
   configured: false,
   bubbleEnabled: false,
   userDisabled: false,
-  model: 'qwen3.7-flash',
+  model: 'qwen3.8-flash',
 };
 
 const EMBLEM_URL = ybaLeagueEmblem;
@@ -1413,7 +1413,6 @@ export default function App() {
                     setSelectedPlayerId(id);
                   }}
                   onQuickRate={handleDirectCardRate}
-                  onLikeTopComment={handleLikeFeedTopComment}
                   onOpenCommentComposer={handleOpenCommentComposer}
                   onRequireAuth={handleRequireLogin}
                   onViewActivity={(id) => setActivityPlayerId(id)}

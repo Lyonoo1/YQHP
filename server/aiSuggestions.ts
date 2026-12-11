@@ -26,9 +26,11 @@ export const OPENING_ERROR_COOLDOWN_MS = 2 * 60 * 1000;
 export const SUGGESTION_LLM_TIMEOUT_MS = 25_000;
 export const OPENING_MAX_TOKENS = 2400;
 export const FOLLOWUP_MAX_TOKENS = 1400;
-const MIN_VALID_OPENING_ITEMS = 4;
+const MIN_VALID_OPENING_ITEMS = 3;
 
 const PRIVACY_DENY_PATTERN = /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者)/;
+const GENERIC_NON_PARK_SUGGESTION_PATTERN =
+  /(?:拉伸清单|动态热身|赛前热身|球鞋选购|实战篮球鞋|选.*球鞋|护膝|护踝|补充电解质|赛后营养|单人特训|防拉伤|防崴脚|训练计划表)/;
 
 export interface SuggestionLlmCallInput {
   creds: { apiKey: string; baseUrl: string; model: string };
@@ -288,6 +290,12 @@ export function parseLlmSuggestionsJson(
     const prompt = cleanSingleLineText(rawPrompt || label).slice(0, 180);
     if (label.length < 6 || prompt.length < 6) continue;
     if (PRIVACY_DENY_PATTERN.test(label) || PRIVACY_DENY_PATTERN.test(prompt)) continue;
+    if (
+      GENERIC_NON_PARK_SUGGESTION_PATTERN.test(label) ||
+      GENERIC_NON_PARK_SUGGESTION_PATTERN.test(prompt)
+    ) {
+      continue;
+    }
 
     const lKey = normalizePromptKey(label);
     const pKey = normalizePromptKey(prompt);
@@ -319,12 +327,12 @@ export function parseLlmSuggestionsJson(
  */
 function buildCompactParkSummary(bootstrap: BootstrapResponse): string {
   const heatRanked = sortLeaderboard(bootstrap.players, 'heat');
-  const topHeat = heatRanked.slice(0, 8).map((p, idx) => {
-    const score = p.averageScore !== null ? `${p.averageScore.toFixed(1)}分(${p.ratingCount}评)` : '暂无评分';
+  const topHeat = heatRanked.slice(0, 15).map((p, idx) => {
+    const score = p.averageScore !== null ? `${p.averageScore.toFixed(1)}分(${p.ratingCount}评)` : '未评';
     const comment = p.topComment?.content
-      ? `，热评「${p.topComment.content.replace(/\s+/g, ' ').slice(0, 24)}」`
+      ? ` 「${p.topComment.content.replace(/\s+/g, ' ').slice(0, 20)}」`
       : '';
-    return `${idx + 1}.${p.nickname}(#${p.jerseyNumber}) ${score} 热度${p.heatScore}${comment}`;
+    return `${idx + 1}.${p.nickname}(#${p.jerseyNumber}) ${score} 热${p.heatScore}${comment}`;
   });
 
   const activeRooms = bootstrap.rooms.slice(0, 6).map((r) => {
@@ -733,12 +741,13 @@ export class AiSuggestionService {
     const compactPark = buildCompactParkSummary(bootstrap);
 
     const systemPrompt = [
-      '你是「园区虎扑」篮球社区的灵感推荐官，负责给「猜你想问」批量生成多样、接地气、略带虎扑幽默感的提问建议。',
+      '你是「园区虎扑」篮球社区的灵感推荐官，负责给「猜你想问」生成贴合本园区实时数据的提问建议。',
       '严格要求：',
       `1. 仅输出合法紧凑 JSON，格式为 {"items":[{"t":"2-4字标签","l":"12-24字展示问句","p":"完整清晰可直接发给AI球探的提问"}]}，不要输出任何额外解释文字。`,
-      `2. 生成 ${OPENING_LLM_TARGET_COUNT} 条互不重复的问题，覆盖园区榜单球手点评、球手对决、约球/约饭局分析、虎扑神评创作、半场/全场实战战术、热身防伤与恢复等多元视角。`,
-      '3. 优先结合下方真实球手昵称、热评和约球/约饭房间名，绝不编造不存在的球手或房间，绝不涉及账号、密码或匿名评论真实作者。',
-      '4. 不要生成“我的个人球探报告”这类单人视角问题（全站球友共享此题库）。',
+      `2. 生成 ${OPENING_LLM_TARGET_COUNT} 条互不重复、强绑定本园区数据的提问，聚焦：园区榜单球手点评、真实球手对比、约球/约饭局阵容分析、热评解读、分队搭配等。`,
+      '3. 严禁生成与园区数据无关的通用话题（禁止拉伸、热身、球鞋选购、饮食营养、个人训练表等），也不要在问题里强制要求「用表格」回答。',
+      '4. 必须引用下方真实球手昵称、热评或约球/约饭房间名，绝不编造不存在的球手或房间，绝不涉及账号、密码或匿名评论真实作者。',
+      '5. 不要生成“我的个人球探报告”这类单人视角问题（全站球友共享此题库）。',
     ].join('\n');
 
     const userPrompt = `【今日园区实时摘要】\n${compactPark}\n\n请直接输出 ${OPENING_LLM_TARGET_COUNT} 条新鲜不重复的 JSON 问题列表。`;
@@ -934,10 +943,10 @@ export class AiSuggestionService {
     const compactPark = buildCompactParkSummary(bootstrap);
 
     const systemPrompt = [
-      '你是「园区虎扑」AI 球探的追问推荐助手，根据刚刚结束的这轮对话，为用户生成自然、精准、想立刻点下去的追问问题。',
+      '你是「园区虎扑」AI 球探的追问推荐助手，根据刚刚结束的这轮对话，生成自然、贴合园区真实数据的追问问题。',
       '严格要求：',
       `1. 仅输出合法紧凑 JSON，格式为 {"items":[{"t":"2-4字标签","l":"12-24字简短追问","p":"完整清晰可直接发给AI球探的追问"}]}，不要输出任何额外文字。`,
-      `2. 生成 ${FOLLOWUP_LLM_TARGET_COUNT} 条互不重复的深度追问，从不同角度延续刚才的话题（如细化表格、实战反制、点名园区真实球手对比、约球/约饭延展、虎扑神评延伸等）。`,
+      `2. 生成 ${FOLLOWUP_LLM_TARGET_COUNT} 条互不重复的园区向追问（如对位限制、点名园区真实球手对比、约球/约饭延展、热评深挖等），不要强制要求用表格，不要扯到拉伸/热身/球鞋/饮食等无关通用话题。`,
       '3. 绝不重复用户已经问过的问题，绝不编造不存在的球手或房间，绝不涉及账号、密码或匿名评论真实作者。',
     ].join('\n');
 

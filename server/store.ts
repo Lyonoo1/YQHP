@@ -2752,6 +2752,78 @@ export class ParkHupuStore {
     }
   }
 
+  public getPreviousWeeklyArchive(): WeeklyArchive | null {
+    const index = this.listWeeklyArchives();
+    if (index.length === 0) return null;
+    return this.getWeeklyArchive(index[0].weekKey);
+  }
+
+  public getRecentComments(options?: {
+    days?: number;
+    playerId?: string;
+    limit?: number;
+  }): CommentRecord[] {
+    const days = Math.max(1, Math.min(90, Math.trunc(options?.days ?? 14)));
+    const limit = Math.max(1, Math.min(500, Math.trunc(options?.limit ?? 200)));
+    const cutoffIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    const playerId = typeof options?.playerId === 'string' ? options.playerId.trim() : '';
+
+    interface RecentCommentRow {
+      id: string;
+      player_id: string;
+      author_id: string;
+      author_nickname: string;
+      anonymous: number;
+      author_stars: number | null;
+      content: string;
+      created_at: string;
+    }
+
+    const rows = playerId
+      ? toPlainRows<RecentCommentRow>(
+          this.sqlite
+            .prepare(
+              `SELECT id, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
+               FROM comments
+               WHERE player_id = ? AND created_at >= ?
+               ORDER BY created_at DESC
+               LIMIT ?`,
+            )
+            .all(playerId, cutoffIso, limit),
+        )
+      : toPlainRows<RecentCommentRow>(
+          this.sqlite
+            .prepare(
+              `SELECT id, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
+               FROM comments
+               WHERE created_at >= ?
+               ORDER BY created_at DESC
+               LIMIT ?`,
+            )
+            .all(cutoffIso, limit),
+        );
+
+    if (rows.length === 0) return [];
+
+    const likeStmt = this.sqlite.prepare('SELECT user_id FROM comment_likes WHERE comment_id = ?');
+    return rows.map((row) => {
+      const anonymous = Boolean(row.anonymous);
+      const likes = toPlainRows<{ user_id: string }>(likeStmt.all(row.id)).map((r) => r.user_id);
+      return {
+        id: row.id,
+        playerId: row.player_id,
+        authorId: anonymous ? 'anonymous' : row.author_id,
+        authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : row.author_nickname,
+        anonymous,
+        authorStars: typeof row.author_stars === 'number' ? row.author_stars : null,
+        content: row.content,
+        createdAt: row.created_at,
+        likedBy: likes,
+        replies: [],
+      };
+    });
+  }
+
   public ensureDailyFreshness(now: Date = new Date()): boolean {
     const todayKey = getShanghaiDateKey(now);
     const storedDateBefore = this.getCurrentDateKey();

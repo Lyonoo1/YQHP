@@ -19,9 +19,11 @@ import type {
   AiUserDetailResponse,
   BootstrapResponse,
   DailyCommentPromptsAdminStatus,
+  DailyCommentTagBucket,
 } from '../../../shared/types';
 
 export const PRESET_AI_MODELS = [
+  'qwen3.8-flash',
   'qwen3.7-flash',
   'qwen-plus',
   'qwen-max',
@@ -82,6 +84,7 @@ export interface UseAiAdminResult {
   togglingDailyPrompts: boolean;
   refreshingDailyPrompts: boolean;
   refreshElapsedSec: number;
+  removingDailyTag: string | null;
 
   todayCalls: number | null;
   analytics: AiAnalyticsResponse | null;
@@ -131,6 +134,8 @@ export interface UseAiAdminResult {
   fetchDailyPromptsStatus: () => Promise<DailyCommentPromptsAdminStatus | null>;
   toggleDailyPrompts: () => Promise<boolean>;
   refreshDailyPrompts: () => Promise<void>;
+  removeDailyTag: (bucket: DailyCommentTagBucket, tag: string) => Promise<boolean>;
+  notify: (msg: string) => void;
   fetchAnalytics: () => Promise<AiAnalyticsResponse | null>;
   fetchLogs: (reset?: boolean) => Promise<void>;
   loadMoreLogs: () => Promise<void>;
@@ -191,6 +196,7 @@ export function useAiAdmin({
   const [togglingDailyPrompts, setTogglingDailyPrompts] = useState(false);
   const [refreshingDailyPrompts, setRefreshingDailyPrompts] = useState(false);
   const [refreshElapsedSec, setRefreshElapsedSec] = useState(0);
+  const [removingDailyTag, setRemovingDailyTag] = useState<string | null>(null);
 
   const dailyPollTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -751,6 +757,37 @@ export function useAiAdmin({
     }
   }, [finishDailyPromptsRefresh, pollDailyPromptsUntilDone, stopDailyPromptsPolling]);
 
+  const removeDailyTag = useCallback(
+    async (bucket: DailyCommentTagBucket, tag: string): Promise<boolean> => {
+      const key = `${bucket}:${tag}`;
+      setRemovingDailyTag(key);
+      try {
+        const nextStatus = await api.adminRemoveDailyCommentTag(bucket, tag);
+        if (!mountedRef.current) return true;
+        setDailyPromptsStatus(nextStatus);
+        window.dispatchEvent(
+          new CustomEvent('yqhp:comment-prompts-updated', { detail: nextStatus.pack }),
+        );
+        onToastRef.current(`已下架热词「${tag}」`);
+        return true;
+      } catch (err) {
+        if (mountedRef.current) {
+          onToastRef.current(err instanceof Error ? err.message : '下架热词失败');
+        }
+        return false;
+      } finally {
+        if (mountedRef.current) {
+          setRemovingDailyTag((curr) => (curr === key ? null : curr));
+        }
+      }
+    },
+    [],
+  );
+
+  const notify = useCallback((msg: string) => {
+    onToastRef.current(msg);
+  }, []);
+
   const clearMockLogs = useCallback(async (): Promise<boolean> => {
     try {
       const res = await api.adminClearAiMockLogs();
@@ -1023,6 +1060,7 @@ export function useAiAdmin({
       togglingDailyPrompts,
       refreshingDailyPrompts,
       refreshElapsedSec,
+      removingDailyTag,
 
       todayCalls,
       analytics,
@@ -1072,6 +1110,8 @@ export function useAiAdmin({
       fetchDailyPromptsStatus,
       toggleDailyPrompts,
       refreshDailyPrompts,
+      removeDailyTag,
+      notify,
       fetchAnalytics,
       fetchLogs,
       loadMoreLogs,
@@ -1094,6 +1134,7 @@ export function useAiAdmin({
       togglingDailyPrompts,
       refreshingDailyPrompts,
       refreshElapsedSec,
+      removingDailyTag,
       todayCalls,
       analytics,
       analyticsLoading,
@@ -1127,6 +1168,8 @@ export function useAiAdmin({
       fetchDailyPromptsStatus,
       toggleDailyPrompts,
       refreshDailyPrompts,
+      removeDailyTag,
+      notify,
       fetchAnalytics,
       fetchLogs,
       loadMoreLogs,

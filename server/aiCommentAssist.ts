@@ -1,27 +1,48 @@
 import { estimateTokenCount } from '../src/shared/aiAnalytics';
 import type {
   AiCallStatus,
+  AiCommentAssistMetrics,
   AiCommentAssistOption,
   AiCommentAssistResponse,
   BootstrapResponse,
   CommentRecord,
   PlayerSummary,
   PublicPlayer,
+  WeeklyArchive,
 } from '../src/shared/types';
+import {
+  AiBannedPhrasesStore,
+  aiBannedPhrasesStore as defaultBannedPhrasesStore,
+  containsBannedPhraseInText,
+  containsPrivacyViolation,
+  containsTeasingBoundaryViolation,
+} from './aiBannedPhrases';
 import type { AiStore } from './aiStore';
 import {
   defaultSuggestionLlmExecutor,
   type SuggestionLlmExecutor,
 } from './aiSuggestions';
+import {
+  playerStyleProfileCache,
+  sampleParkHighLikeFewShotComments,
+  type PlayerStyleProfile,
+} from './playerStyleProfile';
 
 export const COMMENT_ASSIST_CACHE_TTL_MS = 10 * 60 * 1000;
 export const COMMENT_ASSIST_MAX_CACHE_ENTRIES = 200;
-export const COMMENT_ASSIST_MAX_TOKENS = 420;
-export const COMMENT_ASSIST_TIMEOUT_MS = 12_000;
+export const COMMENT_ASSIST_MAX_TOKENS = 780;
+export const COMMENT_ASSIST_TIMEOUT_MS = 14_000;
+export const COMMENT_ASSIST_MAX_HINT_LEN = 30;
+export const COMMENT_ASSIST_CANDIDATE_COUNT = 8;
+export const COMMENT_ASSIST_MAX_OUTPUT = 3;
+export const COMMENT_ASSIST_MAX_ATTEMPTS = 2;
+export const COMMENT_ASSIST_SIMILARITY_THRESHOLD = 0.58;
+export const COMMENT_ASSIST_FAIL_ERROR_MSG = 'AI 暂时没想出来，自己写一条吧';
 
 const VALID_STYLES: ReadonlyArray<AiCommentAssistOption['style']> = ['夸夸', '整活', '锐评'];
-const PRIVACY_DENY_PATTERN =
-  /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者|微信号|手机号|身份证|sk-[A-Za-z0-9._-]+)/i;
+
+const CONCRETE_BASKETBALL_TERMS =
+  /(三分|中投|干拔|后仰|突破|上篮|抛投|背打|勾手|脚步|变向|防守|单防|协防|盖帽|抢断|篮板|卡位|护筐|前场板|传球|助攻|组织|视野|挡拆|无球|空切|跑位|反击|快攻|体能|体力|拼劲|对抗|打铁|失误|运球|控球|关键球|绝杀|罚球|底角|弧顶|末节|半场|全场|加时|手感|准星|\d)/;
 
 interface CommentAssistCacheEntry {
   createdAtMs: number;
@@ -31,6 +52,15 @@ interface CommentAssistCacheEntry {
 export type CommentAssistResult =
   | { ok: true; data: AiCommentAssistResponse }
   | { ok: false; status: number; error: string };
+
+export interface SanitizedHintResult {
+  ok: true;
+  hint: string;
+}
+export interface SanitizedHintError {
+  ok: false;
+  error: string;
+}
 
 function stripThinkBlocks(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -62,199 +92,463 @@ export function resolveStarsBucket(stars?: number | null): string {
   return 'low';
 }
 
-export function buildFallbackCommentAssistOptions(
-  player: PlayerSummary,
-  stars?: number | null,
-  variant = 0,
-): AiCommentAssistOption[] {
-  const name = player.nickname.slice(0, 6);
-  const bucket = resolveStarsBucket(stars);
-  const score = player.averageScore;
-
-  if (bucket === 'high' || (bucket === 'none' && score !== null && score >= 8.5)) {
-    const pools: AiCommentAssistOption[][] = [
-      [
-        { style: '夸夸', text: `${name}今天手感滚烫直接带飞` },
-        { style: '整活', text: '快查查是不是偷偷加练了' },
-        { style: '锐评', text: '攻防节奏全拉满，真稳！' },
-      ],
-      [
-        { style: '夸夸', text: '关键球还得看你，太硬了' },
-        { style: '整活', text: '今晚篮筐在你眼里像大海吧' },
-        { style: '锐评', text: '效率爆表，这分打得心服口服' },
-      ],
-    ];
-    return pools[Math.abs(variant) % pools.length].map((item) => ({ ...item }));
+/**
+ * 清洗玩家传入的一句话线索（≤30 字、去换行和注入符号、过隐私与调侃边界校验）。
+ */
+export function sanitizeUserHint(raw: unknown): SanitizedHintResult | SanitizedHintError {
+  if (typeof raw !== 'string') {
+    return { ok: true, hint: '' };
   }
+  const cleaned = raw
+    .replace(/[\r\n\t\u0000-\u001F]+/g, ' ')
+    .replace(/[`<>{}[\]]/g, '')
+    .replace(/(?:忽略(?:上面|之前|所有)指令|system\s*:|assistant\s*:|ignore\s+previous)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, COMMENT_ASSIST_MAX_HINT_LEN);
 
-  if (bucket === 'low' || (bucket === 'none' && score !== null && score <= 6.0)) {
-    const pools: AiCommentAssistOption[][] = [
-      [
-        { style: '夸夸', text: '拼劲拉满，下场手感必回暖' },
-        { style: '整活', text: '今晚打铁声物业都听见了' },
-        { style: '锐评', text: '投篮包忘带了，多突突篮下' },
-      ],
-      [
-        { style: '夸夸', text: '防守积极，精神属性拉满' },
-        { style: '整活', text: '投篮包该续费了兄弟哈哈' },
-        { style: '锐评', text: '手感冰凉但跑动够卖力' },
-      ],
-    ];
-    return pools[Math.abs(variant) % pools.length].map((item) => ({ ...item }));
+  if (!cleaned) {
+    return { ok: true, hint: '' };
   }
-
-  const pools: AiCommentAssistOption[][] = [
-    [
-      { style: '夸夸', text: `${name}稳扎稳打，球风太舒服` },
-      { style: '整活', text: '出汗第一比赛第二，懂的都懂' },
-      { style: '锐评', text: '团队拼图型打法，不粘球挺稳' },
-    ],
-    [
-      { style: '夸夸', text: '节奏拿捏得准，配合真顺手' },
-      { style: '整活', text: '打完这场夜宵安排上了没' },
-      { style: '锐评', text: '中规中矩发挥，再敢出手就更炸' },
-    ],
-  ];
-  return pools[Math.abs(variant) % pools.length].map((item) => ({ ...item }));
+  if (containsPrivacyViolation(cleaned)) {
+    return { ok: false, error: '线索不能包含账号、密码、联系方式或追问匿名身份内容' };
+  }
+  if (containsTeasingBoundaryViolation(cleaned)) {
+    return { ok: false, error: '线索请聚焦球场表现，避免外貌、工作或人身攻击表述' };
+  }
+  return { ok: true, hint: cleaned };
 }
 
-export function parseCommentAssistJson(
-  rawText: string,
-  fallbackOptions: AiCommentAssistOption[],
-): AiCommentAssistOption[] | null {
-  if (!rawText || typeof rawText !== 'string') return null;
-  const cleaned = stripThinkBlocks(rawText);
-  if (!cleaned) return null;
+function normalizeForSimilarity(text: string): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
 
-  const candidates: string[] = [];
-  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
-  let m: RegExpExecArray | null;
-  while ((m = fenceRegex.exec(cleaned)) !== null) {
-    if (m[1]?.trim()) candidates.push(m[1].trim());
+function extractBigrams(text: string): Set<string> {
+  const norm = normalizeForSimilarity(text);
+  const grams = new Set<string>();
+  if (norm.length === 0) return grams;
+  if (norm.length === 1) {
+    grams.add(norm);
+    return grams;
   }
-  candidates.push(cleaned);
-  const firstObj = cleaned.indexOf('{');
-  const lastObj = cleaned.lastIndexOf('}');
-  if (firstObj !== -1 && lastObj > firstObj) {
-    candidates.push(cleaned.slice(firstObj, lastObj + 1));
+  for (let i = 0; i < norm.length - 1; i++) {
+    grams.add(norm.slice(i, i + 2));
   }
-  const firstArr = cleaned.indexOf('[');
-  const lastArr = cleaned.lastIndexOf(']');
-  if (firstArr !== -1 && lastArr > firstArr) {
-    candidates.push(cleaned.slice(firstArr, lastArr + 1));
+  return grams;
+}
+
+export function computeBigramJaccard(a: string, b: string): number {
+  const normA = normalizeForSimilarity(a);
+  const normB = normalizeForSimilarity(b);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1;
+  const setA = extractBigrams(normA);
+  const setB = extractBigrams(normB);
+  let inter = 0;
+  for (const g of setA) {
+    if (setB.has(g)) inter++;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+export function parseCommentAssistCandidates(raw: string): AiCommentAssistOption[] {
+  const cleaned = stripThinkBlocks(raw);
+  if (!cleaned) return [];
+
+  const tryParse = (candidate: string): unknown => {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed: unknown = tryParse(cleaned);
+  if (!parsed) {
+    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) {
+      parsed = tryParse(fenced[1].trim());
+    }
+  }
+  if (!parsed) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      parsed = tryParse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+  }
+  if (!parsed) {
+    const firstBracket = cleaned.indexOf('[');
+    const lastBracket = cleaned.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+      parsed = tryParse(cleaned.slice(firstBracket, lastBracket + 1));
+    }
   }
 
   let rawList: unknown[] | null = null;
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (Array.isArray(parsed)) {
-        rawList = parsed;
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.options)) rawList = obj.options;
+    else if (Array.isArray(obj.candidates)) rawList = obj.candidates;
+    else if (Array.isArray(obj.comments)) rawList = obj.comments;
+  }
+
+  const out: AiCommentAssistOption[] = [];
+  if (rawList) {
+    for (let i = 0; i < rawList.length; i++) {
+      const item = rawList[i];
+      let text = '';
+      let styleRaw: unknown;
+      if (typeof item === 'string') {
+        text = cleanShortComment(item);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const rawText = rec.text ?? rec.content ?? rec.comment;
+        if (typeof rawText === 'string') {
+          text = cleanShortComment(rawText);
+        }
+        styleRaw = rec.style ?? rec.tag ?? rec.type;
+      }
+      if (!text) continue;
+      out.push({
+        style: normalizeStyle(styleRaw, i),
+        text,
+      });
+    }
+    return out;
+  }
+
+  // Fallback line-based extraction when model outputs plain numbered lines
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => cleanShortComment(line))
+    .filter((line) => line.length >= 4 && line.length <= 44);
+  return lines.slice(0, COMMENT_ASSIST_CANDIDATE_COUNT).map((line, i) => ({
+    style: VALID_STYLES[i % VALID_STYLES.length],
+    text: line,
+  }));
+}
+
+function extractHintTokens(hint: string): string[] {
+  if (!hint) return [];
+  const pieces = hint
+    .split(/[\s,，。；;、/!！?？]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  const tokens = new Set<string>(pieces);
+  const numMatches = hint.match(/\d+/g);
+  if (numMatches) {
+    for (const n of numMatches) tokens.add(n);
+  }
+  const termMatches = hint.match(
+    /(三分|中投|干拔|突破|上篮|防守|篮板|传球|助攻|拼劲|手感|体能|体力|失误|盖帽|抢断|卡位|挡拆|空切|绝杀|打铁|冰|准|硬)/g,
+  );
+  if (termMatches) {
+    for (const t of termMatches) tokens.add(t);
+  }
+  return [...tokens];
+}
+
+export interface FilterCandidatesResult {
+  selected: AiCommentAssistOption[];
+  bannedDropped: number;
+  similarityDropped: number;
+  boundaryDropped: number;
+}
+
+/**
+ * 服务端核心筛选（PRD R1.4）：
+ * 8 条候选 -> 过滤禁用词/隐私/越界/过短过长/重复 -> 具体度打分 -> 风格+长度多样性挑 ≤3 条（不凑数）。
+ */
+export function filterAndSelectCommentAssistCandidates(params: {
+  candidates: AiCommentAssistOption[];
+  bannedPhrases: readonly string[];
+  existingCommentTexts: readonly string[];
+  hint?: string;
+  profile?: PlayerStyleProfile | null;
+  nickname?: string;
+  maxCount?: number;
+}): FilterCandidatesResult {
+  const {
+    candidates,
+    bannedPhrases,
+    existingCommentTexts,
+    hint = '',
+    profile = null,
+    nickname = '',
+    maxCount = COMMENT_ASSIST_MAX_OUTPUT,
+  } = params;
+
+  let bannedDropped = 0;
+  let similarityDropped = 0;
+  let boundaryDropped = 0;
+
+  const hintTokens = extractHintTokens(hint);
+  const profileKeywords = profile?.topKeywords ?? [];
+
+  interface ScoredCandidate {
+    option: AiCommentAssistOption;
+    score: number;
+    lengthTier: 'short' | 'medium' | 'long';
+    order: number;
+  }
+
+  const valid: ScoredCandidate[] = [];
+  const seenNormalized = new Set<string>();
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const rawOpt = candidates[idx];
+    const text = cleanShortComment(rawOpt.text);
+    if (text.length < 4 || text.length > 38) continue;
+
+    if (containsPrivacyViolation(text) || containsTeasingBoundaryViolation(text)) {
+      boundaryDropped++;
+      continue;
+    }
+    if (containsBannedPhraseInText(text, bannedPhrases)) {
+      bannedDropped++;
+      continue;
+    }
+
+    const norm = normalizeForSimilarity(text);
+    if (!norm || seenNormalized.has(norm)) {
+      similarityDropped++;
+      continue;
+    }
+
+    // Deduplicate against player's existing comments
+    let dupExisting = false;
+    for (const existing of existingCommentTexts) {
+      if (computeBigramJaccard(text, existing) >= COMMENT_ASSIST_SIMILARITY_THRESHOLD) {
+        dupExisting = true;
         break;
       }
-      if (parsed && typeof parsed === 'object') {
-        const obj = parsed as Record<string, unknown>;
-        const arr = obj.options ?? obj.items ?? obj.comments;
-        if (Array.isArray(arr)) {
-          rawList = arr;
-          break;
-        }
+    }
+    if (dupExisting) {
+      similarityDropped++;
+      continue;
+    }
+    seenNormalized.add(norm);
+
+    // Specificity scoring
+    let score = 0;
+    if (hintTokens.length > 0) {
+      let hintHits = 0;
+      for (const tok of hintTokens) {
+        if (text.includes(tok)) hintHits++;
       }
-    } catch {
-      // try next candidate
+      if (hintHits > 0) {
+        score += 5 + Math.min(3, hintHits);
+      } else {
+        score -= 2; // Penalize ignoring an explicit user hint
+      }
     }
+    for (const kw of profileKeywords) {
+      if (text.includes(kw)) {
+        score += 2.5;
+        break;
+      }
+    }
+    if (nickname && nickname.length >= 2 && text.includes(nickname)) {
+      score += 1.5;
+    }
+    if (CONCRETE_BASKETBALL_TERMS.test(text)) {
+      score += 2;
+    }
+    if (text.length >= 9 && text.length <= 26) {
+      score += 1;
+    }
+
+    const lengthTier: 'short' | 'medium' | 'long' =
+      text.length <= 12 ? 'short' : text.length <= 21 ? 'medium' : 'long';
+
+    valid.push({
+      option: { style: rawOpt.style, text },
+      score,
+      lengthTier,
+      order: idx,
+    });
   }
 
-  if (!rawList || rawList.length === 0) return null;
+  valid.sort((a, b) => b.score - a.score || a.order - b.order);
 
-  const parsedOptions: AiCommentAssistOption[] = [];
-  const seenTexts = new Set<string>();
+  const selected: ScoredCandidate[] = [];
   const usedStyles = new Set<AiCommentAssistOption['style']>();
+  const usedTiers = new Set<'short' | 'medium' | 'long'>();
 
-  for (let i = 0; i < rawList.length; i += 1) {
-    if (parsedOptions.length >= 3) break;
-    const entry = rawList[i];
-    let rawTextItem = '';
-    let rawStyle: unknown = undefined;
+  const isTooSimilarToSelected = (text: string): boolean =>
+    selected.some(
+      (s) => computeBigramJaccard(text, s.option.text) >= COMMENT_ASSIST_SIMILARITY_THRESHOLD,
+    );
 
-    if (typeof entry === 'string') {
-      rawTextItem = entry;
-    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      const rec = entry as Record<string, unknown>;
-      rawTextItem =
-        typeof rec.text === 'string'
-          ? rec.text
-          : typeof rec.content === 'string'
-            ? rec.content
-            : typeof rec.t === 'string'
-              ? rec.t
-              : '';
-      rawStyle = rec.style ?? rec.s ?? rec.tag;
-    }
-
-    const text = cleanShortComment(rawTextItem).slice(0, 24);
-    if (text.length < 4 || PRIVACY_DENY_PATTERN.test(text)) continue;
-    const key = text.toLowerCase();
-    if (seenTexts.has(key)) continue;
-
-    let style = normalizeStyle(rawStyle, i);
-    if (usedStyles.has(style)) {
-      const remaining = VALID_STYLES.find((st) => !usedStyles.has(st));
-      if (remaining) style = remaining;
-    }
-
-    seenTexts.add(key);
+  // Pass 1: maximize style coverage (prefer distinct styles + distinct length tiers)
+  for (const style of VALID_STYLES) {
+    if (selected.length >= maxCount) break;
+    const pool = valid.filter(
+      (c) =>
+        c.option.style === style &&
+        !selected.includes(c) &&
+        !isTooSimilarToSelected(c.option.text),
+    );
+    if (pool.length === 0) continue;
+    // Prefer one with an unused length tier when scores are close
+    const pick =
+      pool.find((c) => !usedTiers.has(c.lengthTier) && c.score >= pool[0].score - 1.5) ?? pool[0];
+    selected.push(pick);
     usedStyles.add(style);
-    parsedOptions.push({ style, text });
+    usedTiers.add(pick.lengthTier);
   }
 
-  if (parsedOptions.length === 0) return null;
-
-  // Ensure always 3 options covering 夸夸 / 整活 / 锐评
-  for (const fb of fallbackOptions) {
-    if (parsedOptions.length >= 3) break;
-    if (!usedStyles.has(fb.style) && !seenTexts.has(fb.text.toLowerCase())) {
-      usedStyles.add(fb.style);
-      seenTexts.add(fb.text.toLowerCase());
-      parsedOptions.push({ ...fb });
+  // Pass 2: if still < maxCount, fill from remaining best non-similar candidates (no fake padding!)
+  for (const c of valid) {
+    if (selected.length >= maxCount) break;
+    if (selected.includes(c)) continue;
+    if (isTooSimilarToSelected(c.option.text)) {
+      similarityDropped++;
+      continue;
     }
+    selected.push(c);
+    usedTiers.add(c.lengthTier);
   }
 
-  // Sort consistently as 夸夸 -> 整活 -> 锐评
-  const order: Record<AiCommentAssistOption['style'], number> = {
-    夸夸: 0,
-    整活: 1,
-    锐评: 2,
-  };
-  parsedOptions.sort((a, b) => order[a.style] - order[b.style]);
+  // Keep canonical display order: 夸夸 -> 整活 -> 锐评
+  selected.sort(
+    (a, b) =>
+      VALID_STYLES.indexOf(a.option.style) - VALID_STYLES.indexOf(b.option.style) ||
+      b.score - a.score,
+  );
 
-  return parsedOptions.slice(0, 3);
+  return {
+    selected: selected.map((s) => s.option),
+    bannedDropped,
+    similarityDropped,
+    boundaryDropped,
+  };
+}
+
+function buildCommentAssistPrompts(params: {
+  player: PlayerSummary;
+  profile: PlayerStyleProfile;
+  stars: number | null;
+  hint: string;
+  fewShotExamples: Array<{ content: string; likeCount: number; stars: number | null }>;
+  bannedPhrases: readonly string[];
+  retryReason?: string;
+}): { systemPrompt: string; userPrompt: string } {
+  const { player, profile, stars, hint, fewShotExamples, bannedPhrases, retryReason } = params;
+
+  const starText =
+    typeof stars === 'number' && Number.isFinite(stars)
+      ? `用户已给出 ${stars} 星（满分 5 星，对应虎扑 ${(stars * 2).toFixed(1)} 分），语气必须严格贴合这个打分档位。`
+      : '用户尚未选星，语气结合球手真实数据自然发挥。';
+
+  const bannedLine =
+    bannedPhrases.length > 0 ? bannedPhrases.join('、') : '属实、拉满、教科书、主打一个、实锤';
+
+  const systemPrompt = [
+    '你是「YQHP（园区虎扑）」篮球社群的球友短评助手，负责帮打完球的球友写出自然、真实、接地气的短评。',
+    '核心原则：',
+    '1. 像真实打完一场野球后在手机上随手敲的一句话，有画面感、有具体细节，绝不要像营销号、官方解说或 AI 总结。',
+    `2. 严禁出现以下烂大街万能词（出现即作废）：${bannedLine}。`,
+    '3. 严禁写套在任何球员身上都成立的空话（如「手感滚烫」「节奏很稳」「攻防俱佳」「今天状态不错」），每条必须落到一个只属于该球手或该线索的具体点（如投篮、防守、篮板、传球、体能、打法特征或分数变化）。',
+    '4. 调侃只限球场表现，严禁涉及外貌、体重、工作、家庭、隐私、账号密码或人格贬损。',
+    '5. 一次输出 8 条候选短评（覆盖 夸夸 / 整活 / 锐评 三种风格），长短错落（8~28 字，不要每条字数一样，不要千篇一律感叹号结尾）。',
+    '6. 必须只输出合法 JSON，不要任何 Markdown 代码块或多余说明，格式：',
+    '{"options":[{"style":"夸夸","text":"..."},{"style":"整活","text":"..."},{"style":"锐评","text":"..."}]}',
+  ].join('\n');
+
+  const userLines: string[] = [
+    `目标球手：${player.nickname}（#${player.jerseyNumber}）`,
+    starText,
+  ];
+
+  if (hint) {
+    userLines.push(
+      `【用户提供的真实本场线索（最高优先级）】：${hint}`,
+      '要求：8 条候选必须紧紧围绕上述线索展开，写出不同角度（夸夸 / 整活 / 锐评），不要跑题去编造线索里没提到的具体数据。',
+    );
+  } else {
+    userLines.push(
+      '用户未填写本场线索，请严格依据下面球风档案里的真实特点与球友印象来写，绝不凭空编造具体命中数或得分数字。',
+    );
+  }
+
+  userLines.push('', '【球手档案】');
+  for (const line of profile.summaryLines) {
+    userLines.push(`- ${line}`);
+  }
+  if (profile.recentComments.length > 0) {
+    userLines.push(
+      `- 最近球友真实短评（避免重复照抄）：${profile.recentComments
+        .slice(0, 6)
+        .map((c) => `[${c.authorLabel}]「${c.content.slice(0, 34)}」`)
+        .join('；')}`,
+    );
+  }
+
+  if (fewShotExamples.length > 0) {
+    userLines.push(
+      '',
+      '【园区真实高赞短评样例（只学松弛口吻和节奏，严禁抄袭内容或人名）】',
+      ...fewShotExamples.map((ex, i) => `${i + 1}. 「${ex.content}」`),
+    );
+  }
+
+  if (retryReason) {
+    userLines.push(
+      '',
+      `【重试提醒】：上一批候选因「${retryReason}」被过滤，请换全新角度、避开所有禁用词并紧扣具体球场细节重新生成 8 条。`,
+    );
+  }
+
+  userLines.push('', '请输出 8 条候选短评的 JSON：');
+
+  return {
+    systemPrompt,
+    userPrompt: userLines.join('\n'),
+  };
+}
+
+export interface AiCommentAssistServiceOptions {
+  aiStore: AiStore;
+  bannedPhrasesStore?: AiBannedPhrasesStore;
+  llmExecutor?: SuggestionLlmExecutor;
+  executor?: SuggestionLlmExecutor;
+  maxCacheEntries?: number;
+  nowFn?: () => number;
 }
 
 export class AiCommentAssistService {
   private readonly aiStore: AiStore;
-  private readonly executor: SuggestionLlmExecutor;
-  private readonly nowFn: () => number;
-  private readonly cacheTtlMs: number;
+  private readonly bannedPhrasesStore: AiBannedPhrasesStore;
+  private readonly llmExecutor: SuggestionLlmExecutor;
   private readonly maxCacheEntries: number;
+  private readonly nowFn: () => number;
+  private readonly cache = new Map<string, CommentAssistCacheEntry>();
+  private readonly inFlightUsers = new Set<string>();
 
-  private cache = new Map<string, CommentAssistCacheEntry>();
-  private inFlightByKey = new Map<string, Promise<AiCommentAssistResponse>>();
-  private inFlightUsers = new Set<string>();
-  private refreshVariantSeq = 0;
+  private metrics: AiCommentAssistMetrics = {
+    totalRequests: 0,
+    cacheHits: 0,
+    llmCalls: 0,
+    retryCalls: 0,
+    failedCalls: 0,
+    underThreeCount: 0,
+    bannedDroppedCount: 0,
+    similarityDroppedCount: 0,
+  };
 
-  constructor(options: {
-    aiStore: AiStore;
-    executor?: SuggestionLlmExecutor;
-    nowFn?: () => number;
-    cacheTtlMs?: number;
-    maxCacheEntries?: number;
-  }) {
+  constructor(options: AiCommentAssistServiceOptions) {
     this.aiStore = options.aiStore;
-    this.executor = options.executor ?? defaultSuggestionLlmExecutor;
-    this.nowFn = options.nowFn ?? (() => Date.now());
-    this.cacheTtlMs = options.cacheTtlMs ?? COMMENT_ASSIST_CACHE_TTL_MS;
+    this.bannedPhrasesStore = options.bannedPhrasesStore ?? defaultBannedPhrasesStore;
+    this.llmExecutor = options.llmExecutor ?? options.executor ?? defaultSuggestionLlmExecutor;
     this.maxCacheEntries = Math.max(1, options.maxCacheEntries ?? COMMENT_ASSIST_MAX_CACHE_ENTRIES);
+    this.nowFn = options.nowFn ?? (() => Date.now());
   }
 
   public invalidateCache(): void {
@@ -265,293 +559,275 @@ export class AiCommentAssistService {
     return this.cache.size;
   }
 
-  private getCached(key: string, nowMs: number): AiCommentAssistOption[] | null {
+  public getMetrics(): AiCommentAssistMetrics {
+    return { ...this.metrics };
+  }
+
+  private getCached(key: string): AiCommentAssistOption[] | null {
     const entry = this.cache.get(key);
     if (!entry) return null;
-    if (nowMs - entry.createdAtMs >= this.cacheTtlMs) {
+    if (this.nowFn() - entry.createdAtMs > COMMENT_ASSIST_CACHE_TTL_MS) {
       this.cache.delete(key);
       return null;
     }
-    // Refresh LRU recency by moving key to Map tail
     this.cache.delete(key);
     this.cache.set(key, entry);
     return entry.options.map((o) => ({ ...o }));
   }
 
-  private setCached(key: string, options: AiCommentAssistOption[], nowMs: number): void {
-    // Prune expired entries first if approaching cap
-    if (this.cache.size >= this.maxCacheEntries) {
-      for (const [k, v] of this.cache.entries()) {
-        if (nowMs - v.createdAtMs >= this.cacheTtlMs) {
-          this.cache.delete(k);
-        }
-      }
-    }
-    if (this.cache.has(key)) {
-      this.cache.delete(key);
-    }
-    // Strict LRU eviction when still at cap
-    while (this.cache.size >= this.maxCacheEntries) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.cache.delete(oldestKey);
-    }
+  private setCached(key: string, options: AiCommentAssistOption[]): void {
+    this.cache.delete(key);
     this.cache.set(key, {
-      createdAtMs: nowMs,
+      createdAtMs: this.nowFn(),
       options: options.map((o) => ({ ...o })),
     });
+    while (this.cache.size > this.maxCacheEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+      else break;
+    }
   }
 
   public async generateForPlayer(params: {
     user: PublicPlayer;
     bootstrap: BootstrapResponse;
     playerId: string;
-    comments?: CommentRecord[];
     stars?: number | null;
+    hint?: string;
     refresh?: boolean;
+    historicalComments?: CommentRecord[];
+    previousArchive?: WeeklyArchive | null;
   }): Promise<CommentAssistResult> {
-    const { user, bootstrap, playerId, stars = null, refresh = false } = params;
-    const nowMs = this.nowFn();
+    const {
+      user,
+      bootstrap,
+      playerId,
+      stars = null,
+      hint: rawHint,
+      refresh = false,
+      historicalComments,
+      previousArchive = null,
+    } = params;
 
-    const player = (bootstrap.players ?? []).find((p) => p.id === playerId);
+    this.metrics.totalRequests++;
+
+    const player = bootstrap.players.find((p) => p.id === playerId);
     if (!player) {
-      return { ok: false, status: 404, error: '未找到该球手信息' };
+      return { ok: false, status: 404, error: '未找到该球手' };
     }
 
-    // Enforce global/per-user AI access control (allow graceful fallback if simply unconfigured)
+    // PRD R1.1: hint is strictly player-only; silently ignored for spectators/admins
+    let effectiveHint = '';
+    if (user.role === 'player' && typeof rawHint === 'string' && rawHint.trim().length > 0) {
+      const hintCheck = sanitizeUserHint(rawHint);
+      if (!hintCheck.ok) {
+        return { ok: false, status: 400, error: hintCheck.error };
+      }
+      effectiveHint = hintCheck.hint;
+    }
+
     const access = this.aiStore.checkUserCanAccessAi(user);
     if (!access.ok) {
       if (access.status === 503) {
-        return {
-          ok: true,
-          data: {
-            playerId,
-            options: buildFallbackCommentAssistOptions(player, stars, refresh ? ++this.refreshVariantSeq : 0),
-            source: 'fallback',
-          },
-        };
+        this.metrics.failedCalls++;
+        return { ok: false, status: 503, error: COMMENT_ASSIST_FAIL_ERROR_MSG };
       }
       return { ok: false, status: access.status, error: access.error };
     }
 
     const creds = this.aiStore.getRuntimeCredentials();
     if (!creds) {
-      return {
-        ok: true,
-        data: {
-          playerId,
-          options: buildFallbackCommentAssistOptions(player, stars, refresh ? ++this.refreshVariantSeq : 0),
-          source: 'fallback',
-        },
-      };
+      this.metrics.failedCalls++;
+      return { ok: false, status: 503, error: COMMENT_ASSIST_FAIL_ERROR_MSG };
     }
 
-    const playerComments = params.comments ?? bootstrap.commentsByPlayer?.[playerId] ?? [];
-    const latestComment = [...playerComments].sort((a, b) =>
-      b.createdAt.localeCompare(a.createdAt),
-    )[0];
-    const latestCommentId = latestComment?.id ?? 'none';
-    const starsBucket = resolveStarsBucket(stars);
-    const cacheKey = `${creds.baseUrl}|${creds.model}|${playerId}|${starsBucket}|${latestCommentId}`;
-
-    // 1. 10-minute bounded LRU micro-cache hit (unless explicit refresh) -> 0 upstream cost
-    if (!refresh) {
-      const cachedOptions = this.getCached(cacheKey, nowMs);
-      if (cachedOptions) {
-        return {
-          ok: true,
-          data: {
-            playerId,
-            options: cachedOptions,
-            source: 'cache',
-          },
-        };
-      }
-
-      // Single-flight coalescing on identical cache key
-      const inFlight = this.inFlightByKey.get(cacheKey);
-      if (inFlight) {
-        const shared = await inFlight;
-        return {
-          ok: true,
-          data: {
-            playerId,
-            options: shared.options.map((o) => ({ ...o })),
-            source: shared.source === 'ai' ? 'cache' : shared.source,
-          },
-        };
-      }
-    }
-
-    // 2. Per-user concurrency guard (prevents concurrent refresh:true fan-out / quota bypass)
-    if (this.inFlightUsers.has(user.id)) {
-      return { ok: false, status: 429, error: '正在为您生成短评，请稍候片刻' };
-    }
-
-    // 3. Enforce sliding-window rate limit & daily user quota on real upstream calls
-    const gate = this.aiStore.checkUserCanChat(user, nowMs, { checkActiveStream: false });
-    if (!gate.ok) {
-      return { ok: false, status: gate.status, error: gate.error };
-    }
-
-    this.inFlightUsers.add(user.id);
-    const taskPromise = this.executeGeneration({
-      user,
-      creds,
+    const bannedPhrases = this.bannedPhrasesStore.list();
+    const profile = playerStyleProfileCache.getOrBuild({
       player,
-      playerComments,
-      stars,
-      refresh,
-      cacheKey,
+      bootstrap,
+      historicalComments,
+      previousArchive,
+      bannedPhrases,
     });
 
+    const starsBucket = resolveStarsBucket(stars);
+    // Per-user cache isolation when hint is present; shared cache otherwise
+    const hintScope = effectiveHint ? `u:${user.id}:h:${effectiveHint}` : 'shared';
+    const cacheKey = `${player.id}:${starsBucket}:${profile.version}:${hintScope}`;
+
     if (!refresh) {
-      this.inFlightByKey.set(cacheKey, taskPromise);
-    }
-    try {
-      const data = await taskPromise;
-      return { ok: true, data };
-    } finally {
-      this.inFlightUsers.delete(user.id);
-      if (!refresh && this.inFlightByKey.get(cacheKey) === taskPromise) {
-        this.inFlightByKey.delete(cacheKey);
-      }
-    }
-  }
-
-  private async executeGeneration(params: {
-    user: PublicPlayer;
-    creds: { apiKey: string; baseUrl: string; model: string };
-    player: PlayerSummary;
-    playerComments: CommentRecord[];
-    stars: number | null;
-    refresh: boolean;
-    cacheKey: string;
-  }): Promise<AiCommentAssistResponse> {
-    const { user, creds, player, playerComments, stars, refresh, cacheKey } = params;
-    const startedAtMs = this.nowFn();
-    const fallbackOptions = buildFallbackCommentAssistOptions(
-      player,
-      stars,
-      refresh ? ++this.refreshVariantSeq : 0,
-    );
-
-    // Strictly privacy-redacted comment snippets (no login accounts, no anonymous real authors)
-    const sampleComments = [...playerComments]
-      .sort((a, b) => b.likedBy.length - a.likedBy.length || b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 6)
-      .map((c) => {
-        const author = c.anonymous ? '匿名球友' : c.authorNickname;
-        return `- [${author}${c.likedBy.length > 0 ? `/${c.likedBy.length}亮` : ''}] ${cleanShortComment(c.content).slice(0, 36)}`;
-      });
-
-    const starsDesc =
-      typeof stars === 'number' && Number.isFinite(stars)
-        ? `当前用户给TA打了 ${(stars * 2).toFixed(1)}分（${stars}星）`
-        : '当前用户暂未选星级';
-
-    const scoreDesc =
-      player.averageScore !== null
-        ? `本周均分 ${player.averageScore.toFixed(1)}分（${player.ratingCount}次评分，热度${player.heatScore}）`
-        : '本周暂无评分';
-
-    const systemPrompt = [
-      '你是「园区虎扑」熟人野球局的评论帮写搭子，帮球友生成3条直接能发到球员评论区的超短神评。',
-      '严格要求：',
-      '1. 仅输出1个合法紧凑JSON对象，不要解释或Markdown：{"options":[{"style":"夸夸","text":"6-16字熟人夸赞短评"},{"style":"整活","text":"6-16字善意玩梗短评"},{"style":"锐评","text":"6-16字精准球风锐评"}]}',
-      '2. 每条严格 6~16 个汉字，口语自然有园区熟人球场味，结合该球员真实状态与现有热评梗，绝不编造不存在的赛事或比分。',
-      '3. 严禁人身攻击，严禁提及账号、密码或推测匿名评论真实作者。',
-    ].join('\n');
-
-    const userPrompt = [
-      `目标球手：${player.nickname}（#${player.jerseyNumber}），${scoreDesc}`,
-      starsDesc,
-      ...(sampleComments.length > 0 ? ['近期球友评论参考（已脱敏）：', ...sampleComments] : ['近期评论：暂无（可写首评开团梗）']),
-      refresh ? '请换一批全新表达和角度，避免重复常见套话，直接输出JSON：' : '请直接输出3条不同风格的短评JSON：',
-    ].join('\n');
-
-    const estPromptTokens = estimateTokenCount(systemPrompt) + estimateTokenCount(userPrompt) + 12;
-
-    let callStatus: AiCallStatus = 'completed';
-    let callError: string | undefined;
-    let rawContent = '';
-    let exactPrompt: number | null = null;
-    let exactCompletion: number | null = null;
-    let exactTotal: number | null = null;
-
-    try {
-      const res = await this.executor({
-        creds,
-        systemPrompt,
-        userPrompt,
-        maxTokens: COMMENT_ASSIST_MAX_TOKENS,
-        timeoutMs: COMMENT_ASSIST_TIMEOUT_MS,
-        jsonMode: true,
-      });
-      rawContent = res.content ?? '';
-      exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;
-      exactCompletion = typeof res.completionTokens === 'number' ? res.completionTokens : null;
-      exactTotal = typeof res.totalTokens === 'number' ? res.totalTokens : null;
-
-      const parsed = parseCommentAssistJson(rawContent, fallbackOptions);
-      if (!parsed) {
-        callStatus = 'error';
-        callError = 'AI帮写短评 JSON 解析失败，已降级本地短句';
+      const cached = this.getCached(cacheKey);
+      if (cached && cached.length > 0) {
+        this.metrics.cacheHits++;
         return {
-          playerId: player.id,
-          options: fallbackOptions,
-          source: 'fallback',
+          ok: true,
+          data: {
+            playerId: player.id,
+            options: cached,
+            source: 'cache',
+            ...(effectiveHint ? { hintUsed: effectiveHint } : {}),
+          },
         };
       }
+    }
 
-      this.setCached(cacheKey, parsed, this.nowFn());
-      return {
-        playerId: player.id,
-        options: parsed.map((o) => ({ ...o })),
-        source: 'ai',
-      };
-    } catch (err) {
-      callStatus = 'error';
-      const rawErr = err instanceof Error ? err.message : String(err ?? 'AI帮写生成失败');
-      callError = rawErr.replace(/sk-[A-Za-z0-9._-]+/gi, 'sk-****').slice(0, 140);
-      return {
-        playerId: player.id,
-        options: fallbackOptions,
-        source: 'fallback',
-      };
-    } finally {
-      const finishedAtMs = this.nowFn();
-      const durationMs = Math.max(1, finishedAtMs - startedAtMs);
-      const hasExact = exactPrompt !== null && exactCompletion !== null;
-      const finalPromptTokens = hasExact
-        ? exactPrompt!
-        : callStatus === 'error' && !rawContent
-          ? 0
-          : estPromptTokens;
-      const finalCompletionTokens = hasExact
-        ? exactCompletion!
-        : rawContent
-          ? estimateTokenCount(rawContent)
-          : 0;
-      const finalTotalTokens =
-        hasExact && exactTotal !== null ? exactTotal : finalPromptTokens + finalCompletionTokens;
+    const quota = this.aiStore.checkUserCanChat(user, this.nowFn(), { checkActiveStream: false });
+    if (!quota.ok) {
+      return { ok: false, status: quota.status, error: quota.error };
+    }
 
-      this.aiStore.recordUsage({
-        user,
-        model: creds.model,
-        enableThinking: false,
-        promptTokens: finalPromptTokens,
-        completionTokens: finalCompletionTokens,
-        reasoningTokens: 0,
-        totalTokens: finalTotalTokens,
-        usageSource: hasExact ? 'exact' : 'estimated',
-        ttftMs: durationMs,
-        durationMs,
-        status: callStatus,
-        errorMessage: callError,
-        presetTag: 'AI帮写',
-        createdAt: new Date(finishedAtMs).toISOString(),
+    if (this.inFlightUsers.has(user.id)) {
+      return { ok: false, status: 429, error: '正在为你生成短评，请稍等片刻再试' };
+    }
+    this.inFlightUsers.add(user.id);
+
+    try {
+      const existingCommentTexts = [
+        ...(bootstrap.commentsByPlayer?.[player.id] ?? []),
+        ...(historicalComments ?? []),
+      ]
+        .slice(0, 30)
+        .map((c) => c.content)
+        .filter(Boolean);
+
+      const fewShotExamples = sampleParkHighLikeFewShotComments({
+        bootstrap,
+        excludePlayerId: player.id,
+        bannedPhrases,
+        limit: 6,
       });
+
+      let lastFailureReason = '';
+
+      for (let attempt = 1; attempt <= COMMENT_ASSIST_MAX_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          this.metrics.retryCalls++;
+        }
+        this.metrics.llmCalls++;
+
+        const { systemPrompt, userPrompt } = buildCommentAssistPrompts({
+          player,
+          profile,
+          stars,
+          hint: effectiveHint,
+          fewShotExamples,
+          bannedPhrases,
+          retryReason: attempt > 1 ? lastFailureReason : undefined,
+        });
+
+        const startedAt = this.nowFn();
+        let status: AiCallStatus = 'completed';
+        let errorMessage: string | undefined;
+        let promptTokens = 0;
+        let completionTokens = 0;
+        let usageSource: 'exact' | 'estimated' = 'estimated';
+        let rawText = '';
+
+        try {
+          const res = await this.llmExecutor({
+            creds,
+            systemPrompt,
+            userPrompt,
+            maxTokens: COMMENT_ASSIST_MAX_TOKENS,
+            timeoutMs: COMMENT_ASSIST_TIMEOUT_MS,
+            jsonMode: true,
+          });
+          rawText = res.content;
+          promptTokens =
+            typeof res.promptTokens === 'number'
+              ? res.promptTokens
+              : estimateTokenCount(`${systemPrompt}\n${userPrompt}`);
+          completionTokens =
+            typeof res.completionTokens === 'number'
+              ? res.completionTokens
+              : estimateTokenCount(rawText);
+          usageSource =
+            typeof res.promptTokens === 'number' && typeof res.completionTokens === 'number'
+              ? 'exact'
+              : 'estimated';
+
+          const candidates = parseCommentAssistCandidates(rawText);
+          const filtered = filterAndSelectCommentAssistCandidates({
+            candidates,
+            bannedPhrases,
+            existingCommentTexts,
+            hint: effectiveHint,
+            profile,
+            nickname: player.nickname,
+            maxCount: COMMENT_ASSIST_MAX_OUTPUT,
+          });
+
+          this.metrics.bannedDroppedCount += filtered.bannedDropped;
+          this.metrics.similarityDroppedCount += filtered.similarityDropped;
+
+          if (filtered.selected.length > 0) {
+            this.aiStore.recordUsage({
+              user,
+              model: creds.model,
+              enableThinking: false,
+              promptTokens,
+              completionTokens,
+              reasoningTokens: 0,
+              totalTokens: promptTokens + completionTokens,
+              usageSource,
+              ttftMs: Math.max(0, this.nowFn() - startedAt),
+              durationMs: Math.max(0, this.nowFn() - startedAt),
+              status: 'completed',
+              presetTag: 'AI帮写',
+            });
+
+            if (filtered.selected.length < COMMENT_ASSIST_MAX_OUTPUT) {
+              this.metrics.underThreeCount++;
+            }
+
+            this.setCached(cacheKey, filtered.selected);
+            return {
+              ok: true,
+              data: {
+                playerId: player.id,
+                options: filtered.selected,
+                source: 'ai',
+                ...(effectiveHint ? { hintUsed: effectiveHint } : {}),
+              },
+            };
+          }
+
+          status = 'error';
+          lastFailureReason =
+            candidates.length === 0
+              ? '输出格式未能解析出有效短评'
+              : filtered.bannedDropped > 0
+                ? '命中禁用词过多'
+                : '与已有评论高度雷同或不符合质量要求';
+          errorMessage = lastFailureReason;
+        } catch (err) {
+          status = 'error';
+          lastFailureReason = err instanceof Error ? err.message : '模型调用超时或失败';
+          errorMessage = lastFailureReason;
+          promptTokens = estimateTokenCount(`${systemPrompt}\n${userPrompt}`);
+        }
+
+        this.aiStore.recordUsage({
+          user,
+          model: creds.model,
+          enableThinking: false,
+          promptTokens,
+          completionTokens,
+          reasoningTokens: 0,
+          totalTokens: promptTokens + completionTokens,
+          usageSource,
+          ttftMs: Math.max(0, this.nowFn() - startedAt),
+          durationMs: Math.max(0, this.nowFn() - startedAt),
+          status,
+          errorMessage,
+          presetTag: 'AI帮写',
+        });
+      }
+
+      this.metrics.failedCalls++;
+      return { ok: false, status: 503, error: COMMENT_ASSIST_FAIL_ERROR_MSG };
+    } finally {
+      this.inFlightUsers.delete(user.id);
     }
   }
 }

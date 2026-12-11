@@ -4,9 +4,12 @@ import type {
   AdminUsersResponse,
   AiAdminConfigResponse,
   AiAnalyticsResponse,
+  AiBannedPhrasesResponse,
   AiCallStatus,
   AiChatMessagePayload,
+  AiCommentAssistMetrics,
   AiCommentAssistResponse,
+  AiLeaderboardDigestAdminStatus,
   AiLeaderboardDigestResponse,
   AiLogsResponse,
   AiSuggestionsRequest,
@@ -24,6 +27,7 @@ import type {
   CommentImageRecord,
   DailyCommentPromptPack,
   DailyCommentPromptsAdminStatus,
+  DailyCommentTagBucket,
   DiningCostMode,
   DiningInviteResolveResponse,
   NotificationsReadPatchResponse,
@@ -925,6 +929,13 @@ export const api = {
     return request<DailyCommentPromptPack>('/api/comment-prompts');
   },
 
+  recordDailyCommentTagHit(tag: string): Promise<{ ok: boolean; recorded: boolean }> {
+    return request('/api/comment-prompts/hit', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    });
+  },
+
   adminGetDailyCommentPrompts(): Promise<DailyCommentPromptsAdminStatus> {
     return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts');
   },
@@ -936,6 +947,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ async: Boolean(options?.async) }),
     });
+  },
+
+  adminRemoveDailyCommentTag(
+    bucket: DailyCommentTagBucket,
+    tag: string,
+  ): Promise<DailyCommentPromptsAdminStatus> {
+    return request<DailyCommentPromptsAdminStatus>('/api/admin/ai/comment-prompts/tag', {
+      method: 'DELETE',
+      body: JSON.stringify({ bucket, tag }),
+    });
+  },
+
+  adminGetBannedPhrases(): Promise<AiBannedPhrasesResponse> {
+    return request<AiBannedPhrasesResponse>('/api/admin/ai/banned-phrases');
+  },
+
+  adminUpdateBannedPhrases(payload: {
+    action?: 'add' | 'remove' | 'reset';
+    phrase?: string;
+    phrases?: string[];
+  }): Promise<AiBannedPhrasesResponse> {
+    return request<AiBannedPhrasesResponse>('/api/admin/ai/banned-phrases', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  adminGetCommentAssistMetrics(): Promise<AiCommentAssistMetrics> {
+    return request<AiCommentAssistMetrics>('/api/admin/ai/comment-assist/metrics');
   },
 
   adminTestAiConfig(): Promise<{
@@ -1037,21 +1077,34 @@ export const api = {
     return request<AiLeaderboardDigestResponse>('/api/ai/leaderboard-digest');
   },
 
-  refreshLeaderboardDigest(): Promise<AiLeaderboardDigestResponse> {
-    return request<AiLeaderboardDigestResponse>('/api/admin/ai/leaderboard-digest/refresh', {
+  adminGetLeaderboardDigest(): Promise<AiLeaderboardDigestAdminStatus> {
+    return request<AiLeaderboardDigestAdminStatus>('/api/admin/ai/leaderboard-digest');
+  },
+
+  adminTakedownLeaderboardDigest(): Promise<AiLeaderboardDigestAdminStatus> {
+    return request<AiLeaderboardDigestAdminStatus>('/api/admin/ai/leaderboard-digest', {
+      method: 'DELETE',
+    });
+  },
+
+  refreshLeaderboardDigest(): Promise<
+    AiLeaderboardDigestResponse & { status?: AiLeaderboardDigestAdminStatus }
+  > {
+    return request('/api/admin/ai/leaderboard-digest/refresh', {
       method: 'POST',
     });
   },
 
   getAiCommentAssist(
     playerId: string,
-    params?: { stars?: number | null; refresh?: boolean },
+    params?: { stars?: number | null; hint?: string; refresh?: boolean },
   ): Promise<AiCommentAssistResponse> {
     return request<AiCommentAssistResponse>('/api/ai/comment-assist', {
       method: 'POST',
       body: JSON.stringify({
         playerId,
         stars: params?.stars ?? null,
+        ...(params?.hint ? { hint: params.hint } : {}),
         refresh: Boolean(params?.refresh),
       }),
     });

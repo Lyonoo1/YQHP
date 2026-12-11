@@ -326,8 +326,12 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       .getLeaderboardDigest()
       .then((res) => {
         if (!active) return;
+        if (!res || res.hidden) {
+          cachedLeaderboardDigest = null;
+          setDigest(null);
+          return;
+        }
         if (
-          res &&
           (!currentWeekKey || res.weekKey === currentWeekKey) &&
           (res.headline?.trim() || (Array.isArray(res.highlights) && res.highlights.length > 0))
         ) {

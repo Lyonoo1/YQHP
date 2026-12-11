@@ -12,7 +12,7 @@ import type {
 
 export const DEFAULT_AI_BASE_URL = 'https://maas.qianwenaiapi.com/compatible-mode/v1';
 export const BEIJING_AI_BASE_URL = 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1';
-export const DEFAULT_AI_MODEL = 'qwen3.7-flash';
+export const DEFAULT_AI_MODEL = 'qwen3.8-flash';
 
 export const DEFAULT_INPUT_PRICE_PER_MILLION_CNY = 0.5;
 export const DEFAULT_OUTPUT_PRICE_PER_MILLION_CNY = 2.0;

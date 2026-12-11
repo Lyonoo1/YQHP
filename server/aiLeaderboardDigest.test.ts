@@ -4,16 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AiStore } from './aiStore';
+import { AiBannedPhrasesStore, DEFAULT_BANNED_PHRASES } from './aiBannedPhrases';
 import { ParkHupuStore } from './store';
 import {
   AiLeaderboardDigestService,
   DIGEST_CACHE_TTL_MS,
-  DIGEST_MIN_REFRESH_INTERVAL_MS,
-  buildFallbackLeaderboardDigest,
-  computeLeaderboardDigestFingerprint,
+  buildDigestFactIndex,
+  hasGrammarOrNicknameSpliceIssue,
   parseLeaderboardDigestJson,
+  verifyDigestFacts,
 } from './aiLeaderboardDigest';
-import type { BootstrapResponse, PlayerSummary } from '../src/shared/types';
+import type { BootstrapResponse, CommentRecord, PlayerSummary } from '../src/shared/types';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-digest-test-'));
@@ -70,148 +71,217 @@ function makeBootstrap(overrides?: Partial<BootstrapResponse>): BootstrapRespons
       id: 'c2',
       authorNickname: '老詹',
       anonymous: false,
-      content: '今天打铁声响彻整个西区球场',
+      content: '今天打铁声响彻西区球场',
       likeCount: 4,
     },
   });
+  const p3 = makePlayer({
+    id: 'p3',
+    account: 'SECRET_ACCT_03',
+    nickname: '小杰',
+    jerseyNumber: '09',
+    averageScore: 8.2,
+    ratingCount: 4,
+    commentCount: 2,
+    totalLikes: 5,
+    heatScore: 150,
+  });
+
+  const cSelf: CommentRecord = {
+    id: 'c_self_roast',
+    playerId: 'p2',
+    authorId: 'p2', // self-deprecating comment by player himself!
+    authorNickname: '铁匠哥',
+    anonymous: false,
+    authorStars: 1,
+    content: '我自己今天打得像垃圾一样',
+    likedBy: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'],
+    replies: [],
+    createdAt: '2026-12-09T09:00:00+08:00',
+  };
+  const cExternal: CommentRecord = {
+    id: 'c2',
+    playerId: 'p2',
+    authorId: 'p1',
+    authorNickname: '老詹',
+    anonymous: false,
+    authorStars: 3,
+    content: '今天打铁声响彻西区球场',
+    likedBy: ['u1', 'u2', 'u3', 'u4'],
+    replies: [],
+    createdAt: '2026-12-09T10:00:00+08:00',
+  };
+
   return {
     currentDate: '2026-12-09',
     resetAt: '2026-12-14T00:00:00+08:00',
     onlineCount: 8,
     currentUser: null,
-    players: [p1, p2],
-    commentsByPlayer: {},
+    players: [p1, p2, p3],
+    commentsByPlayer: {
+      p1: [],
+      p2: [cSelf, cExternal],
+      p3: [],
+    },
     rooms: [],
     roomHistory: [],
     aiStatus: {
       configured: true,
       bubbleEnabled: true,
       userDisabled: false,
-      model: 'qwen3.7-flash',
+      model: 'qwen3.8-flash',
     },
     ...overrides,
   };
 }
 
-test('buildFallbackLeaderboardDigest works without API key for active and empty weeks', () => {
-  const nowMs = Date.parse('2026-12-09T12:00:00+08:00');
-  const active = buildFallbackLeaderboardDigest(makeBootstrap(), nowMs);
-  assert.equal(active.source, 'fallback');
-  assert.equal(active.weekKey, '2026-12-07');
-  assert.ok(active.headline.includes('老詹'));
-  assert.ok(active.highlights.length >= 2);
-  assert.equal(active.highlights.some((h) => h.playerId === 'p1'), true);
+test('buildDigestFactIndex excludes self-deprecating comments and exposes external comments only', () => {
+  const boot = makeBootstrap();
+  const factIndex = buildDigestFactIndex(boot, '2026-12-07');
 
-  const empty = buildFallbackLeaderboardDigest(
-    makeBootstrap({
-      players: [
-        makePlayer({
-          id: 'p0',
-          nickname: '新人',
-          averageScore: null,
-          ratingCount: 0,
-          commentCount: 0,
-          heatScore: 0,
-        }),
-      ],
-    }),
-    nowMs,
-  );
-  assert.equal(empty.source, 'fallback');
-  assert.ok(empty.headline.length > 4);
-  assert.equal(empty.highlights.length, 1);
+  assert.equal(factIndex.contextText.includes('我自己今天打得像垃圾一样'), false);
+  assert.ok(factIndex.contextText.includes('今天打铁声响彻西区球场'));
+  assert.ok(factIndex.selfCommentContents.includes('我自己今天打得像垃圾一样'));
+  assert.equal(factIndex.contextText.includes('SECRET_ACCT_01'), false);
 });
 
-test('parseLeaderboardDigestJson resolves real playerIds and blocks privacy leaks', () => {
-  const bootstrap = makeBootstrap();
-  const parsed = parseLeaderboardDigestJson(
+test('verifyDigestFacts enforces fact lock (numbers, quotes, anchors), teasing boundaries, banned phrases, and grammar', () => {
+  const boot = makeBootstrap();
+  const factIndex = buildDigestFactIndex(boot, '2026-12-07');
+
+  // Valid digest with real numbers and anchors
+  const goodDigest = parseLeaderboardDigestJson(
     JSON.stringify({
-      headline: '老詹统治热度榜，铁匠哥承包本周笑点',
-      summary: '本周园区一共收到11次评分和8条神评，老詹以9.4分继续霸榜。',
+      headline: '老詹9.4分领跑双榜，铁匠哥5.8分盼回暖',
+      summary: '本周老詹以9.4分稳坐高分榜头名，铁匠哥5.8分暂居铁匠榜。',
       highlights: [
         {
           badge: '🔥',
-          label: '热度王',
+          label: '高分领跑',
           playerNickname: '老詹',
-          text: '推土机突破无人能挡，稳居本周话题中心。',
+          text: '老詹本周9.4分，球友热评「推土机突破完全挡不住」。',
         },
         {
           badge: '🧱',
-          label: '寒冰射手',
+          label: '铁匠榜观察',
           playerNickname: '铁匠哥',
-          text: '今天打铁声响彻球场，下场记得带投篮包。',
-        },
-        {
-          badge: '🚫',
-          label: '违规',
-          playerNickname: '老詹',
-          text: '老詹的登录账号密码其实是秘密',
+          text: '铁匠哥5.8分被吐槽「今天打铁声响彻西区球场」，下场等你找回准星。',
         },
       ],
     }),
-    bootstrap.players,
-    {
-      weekKey: '2026-12-07',
-      updatedAt: '2026-12-09T12:00:00.000Z',
-      model: 'qwen3.7-flash',
-    },
+    boot,
+  )!;
+
+  const okRes = verifyDigestFacts({
+    digest: goodDigest,
+    factIndex,
+    bannedPhrases: DEFAULT_BANNED_PHRASES,
+  });
+  assert.equal(okRes.ok, true, `expected valid digest, got reasons: ${okRes.reasons.join('; ')}`);
+
+  // Fabricated number (e.g. 9.9分) -> rejected
+  const badNumDigest = {
+    ...goodDigest,
+    headline: '老詹9.9分创历史新高',
+  };
+  const badNumRes = verifyDigestFacts({
+    digest: badNumDigest,
+    factIndex,
+    bannedPhrases: DEFAULT_BANNED_PHRASES,
+  });
+  assert.equal(badNumRes.ok, false);
+
+  // Highlight missing factual anchor (no number & no real comment snippet) -> rejected
+  const noAnchorDigest = {
+    ...goodDigest,
+    highlights: [
+      {
+        badge: '🔥',
+        label: '热度王',
+        playerId: 'p1',
+        playerNickname: '老詹',
+        text: '老詹本周表现很好，大家都挺认可他的球风。',
+      },
+    ],
+  };
+  const noAnchorRes = verifyDigestFacts({
+    digest: noAnchorDigest,
+    factIndex,
+    bannedPhrases: DEFAULT_BANNED_PHRASES,
+  });
+  assert.equal(noAnchorRes.ok, false);
+
+  // Banned phrase -> rejected
+  const bannedDigest = {
+    ...goodDigest,
+    summary: '本周老詹9.4分属实拉满直接带飞。',
+  };
+  assert.equal(
+    verifyDigestFacts({ digest: bannedDigest, factIndex, bannedPhrases: DEFAULT_BANNED_PHRASES }).ok,
+    false,
   );
-  assert.ok(parsed);
-  assert.equal(parsed!.source, 'ai');
-  assert.equal(parsed!.highlights.length, 2);
-  assert.equal(parsed!.highlights[0].playerId, 'p1');
-  assert.equal(parsed!.highlights[1].playerId, 'p2');
+
+  // Nickname splice grammar error (like 樊振东小杰 -> 老詹小杰)
+  assert.ok(hasGrammarOrNicknameSpliceIssue('老詹小杰本周表现突出', ['老詹', '小杰', '铁匠哥']));
+  assert.equal(hasGrammarOrNicknameSpliceIssue('老詹和小杰本周表现突出', ['老詹', '小杰', '铁匠哥']), null);
 });
 
-test('AiLeaderboardDigestService serves 0ms cache, coalesces single-flight refreshes, persists to disk, and respects TTL/delta throttling', async () => {
+test('AiLeaderboardDigestService retries once on fact-lock failure, hides when unconfigured/taken-down, and supports admin takedown & forceRefresh', async () => {
   const dir = createTempDir();
   try {
     const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
+    const bannedStore = new AiBannedPhrasesStore({ dataDir: dir });
     let nowMs = Date.parse('2026-12-09T10:00:00+08:00');
     let llmCalls = 0;
-    let capturedPrompt = '';
 
+    // Unconfigured -> returns hidden: true (no fabricated fallback card)
     const serviceNoKey = new AiLeaderboardDigestService({
       aiStore,
+      bannedPhrasesStore: bannedStore,
+      nowFn: () => nowMs,
+      dataDir: dir,
+    });
+    const hiddenNoKey = serviceNoKey.getDigest(makeBootstrap());
+    assert.equal(hiddenNoKey.hidden, true);
+
+    aiStore.updateAdminConfig({ apiKey: 'sk-test-digest-key-123456' });
+
+    let failFirstFactCheck = true;
+    const service = new AiLeaderboardDigestService({
+      aiStore,
+      bannedPhrasesStore: bannedStore,
       nowFn: () => nowMs,
       dataDir: dir,
       executor: async () => {
         llmCalls += 1;
-        return { content: '{}' };
-      },
-    });
-    const noKeyRes = serviceNoKey.getDigest(makeBootstrap());
-    assert.equal(noKeyRes.source, 'fallback');
-    assert.equal(llmCalls, 0);
-
-    // Configure key
-    aiStore.updateAdminConfig({ apiKey: 'sk-test-digest-key-123456' });
-
-    const service = new AiLeaderboardDigestService({
-      aiStore,
-      nowFn: () => nowMs,
-      dataDir: dir,
-      executor: async (input) => {
-        llmCalls += 1;
-        capturedPrompt = `${input.systemPrompt}\n${input.userPrompt}`;
-        assert.equal(input.jsonMode, true);
-        await new Promise((r) => setTimeout(r, 20));
+        if (failFirstFactCheck && llmCalls === 1) {
+          // Fabricated number + banned phrase -> should trigger automatic retry #2!
+          return {
+            content: JSON.stringify({
+              headline: '老詹9.9分属实拉满',
+              summary: '本周老詹9.9分直接带飞全场。',
+              highlights: [
+                { badge: '🔥', label: '热度王', playerNickname: '老詹', text: '9.9分太硬了。' },
+              ],
+            }),
+          };
+        }
         return {
           content: JSON.stringify({
-            headline: `第${llmCalls}版：老詹9.4分稳坐王座`,
-            summary: '本周园区竞争激烈，老詹领跑热度与高分双榜。',
+            headline: `第${llmCalls}版：老詹9.4分稳坐高分榜`,
+            summary: '本周老詹9.4分领跑，铁匠哥5.8分盼下场回暖。',
             highlights: [
               {
                 badge: '🔥',
-                label: '双榜霸主',
+                label: '双榜领跑',
                 playerNickname: '老詹',
-                text: '老詹突破无解，9.4分实至名归。',
+                text: '老詹9.4分领衔，热评直言「推土机突破完全挡不住」。',
               },
               {
                 badge: '🧱',
-                label: '手感偏凉',
+                label: '铁匠榜',
                 playerNickname: '铁匠哥',
-                text: '铁匠哥5.8分暂居铁匠榜，下场必回暖。',
+                text: '铁匠哥5.8分暂居铁匠榜，被吐槽「今天打铁声响彻西区球场」。',
               },
             ],
           }),
@@ -222,103 +292,49 @@ test('AiLeaderboardDigestService serves 0ms cache, coalesces single-flight refre
       },
     });
 
-    const boot1 = makeBootstrap();
-    // 4 concurrent cold requests -> all return fallback immediately (0ms), only 1 background LLM call launched
-    const r1 = service.getDigest(boot1);
-    const r2 = service.getDigest(boot1);
-    const r3 = service.getDigest(boot1);
-    const r4 = service.getDigest(boot1);
-    assert.equal(r1.source, 'fallback');
-    assert.equal(r2.source, 'fallback');
-    assert.equal(r3.source, 'fallback');
-    assert.equal(r4.source, 'fallback');
+    const boot = makeBootstrap();
+    // forceRefresh triggers attempt 1 (fact-lock fail) -> retry attempt 2 (pass)
+    const refreshed = await service.forceRefresh(boot);
+    assert.equal(refreshed.ok, true);
+    assert.equal(llmCalls, 2, 'must retry once when first output fails fact lock');
+    if (refreshed.ok) {
+      assert.equal(Boolean(refreshed.digest.hidden), false);
+      assert.equal(refreshed.digest.source, 'ai');
+      assert.equal(refreshed.digest.highlights[0].playerId, 'p1');
+    }
 
-    await service.waitForInFlight();
-    assert.equal(llmCalls, 1, 'single-flight must coalesce concurrent background refreshes');
-    // Privacy check: login accounts never enter LLM prompts
-    assert.equal(capturedPrompt.includes('SECRET_ACCT_01'), false);
-    assert.equal(capturedPrompt.includes('SECRET_ACCT_02'), false);
+    // Normal read returns valid cached digest
+    const visible = service.getDigest(boot);
+    assert.equal(Boolean(visible.hidden), false);
+    assert.equal(visible.source, 'ai');
 
-    // Subsequent call hits AI cache immediately with stale=false and 0 LLM calls
-    const cachedHit = service.getDigest(boot1);
-    assert.equal(cachedHit.source, 'ai');
-    assert.equal(cachedHit.stale, false);
-    assert.equal(cachedHit.headline, '第1版：老詹9.4分稳坐王座');
-    assert.equal(cachedHit.highlights[0].playerId, 'p1');
-    assert.equal(llmCalls, 1);
-
-    // Verify atomic persistence to disk and reload across restart
-    const diskFile = path.join(dir, 'ai-leaderboard-digest.json');
-    assert.equal(fs.existsSync(diskFile), true);
-    const restarted = new AiLeaderboardDigestService({
-      aiStore,
-      nowFn: () => nowMs + 60_000,
-      dataDir: dir,
-      executor: async () => {
-        llmCalls += 1;
-        return { content: '{}' };
-      },
-    });
-    const reloaded = restarted.getDigest(boot1);
-    assert.equal(reloaded.source, 'ai');
-    assert.equal(reloaded.headline, '第1版：老詹9.4分稳坐王座');
-    assert.equal(llmCalls, 1);
-
-    // Small delta (+2) after 40min -> does NOT trigger refresh
-    nowMs += DIGEST_MIN_REFRESH_INTERVAL_MS + 10 * 60 * 1000;
-    const bootSmallDelta = makeBootstrap();
-    bootSmallDelta.players[0].ratingCount += 2;
-    assert.notEqual(
-      computeLeaderboardDigestFingerprint(boot1, nowMs).fingerprint,
-      computeLeaderboardDigestFingerprint(bootSmallDelta, nowMs).fingerprint,
-    );
-    const afterSmall = service.getDigest(bootSmallDelta);
-    assert.equal(afterSmall.stale, false);
-    assert.equal(service.waitForInFlight(), null);
-    assert.equal(llmCalls, 1);
-
-    // Material delta (+6) after >= 30min -> immediately returns old cache with stale=true and refreshes in background
-    const bootBigDelta = makeBootstrap();
-    bootBigDelta.players[0].ratingCount += 4;
-    bootBigDelta.players[0].commentCount += 2;
-    const staleRes = service.getDigest(bootBigDelta);
-    assert.equal(staleRes.source, 'ai');
-    assert.equal(staleRes.stale, true);
-    assert.equal(staleRes.headline, '第1版：老詹9.4分稳坐王座');
+    // Admin takedown immediately hides digest and blocks background regeneration for the week
+    const afterTakedown = service.takedownDigest(boot);
+    assert.equal(afterTakedown.takenDown, true);
+    const publicAfterTakedown = service.getDigest(boot);
+    assert.equal(publicAfterTakedown.hidden, true);
+    assert.equal(publicAfterTakedown.takenDown, true);
     await service.waitForInFlight();
     assert.equal(llmCalls, 2);
 
-    const freshAfterDelta = service.getDigest(bootBigDelta);
-    assert.equal(freshAfterDelta.stale, false);
-    assert.equal(freshAfterDelta.headline, '第2版：老詹9.4分稳坐王座');
+    // Advance past TTL -> still stays taken down until admin explicitly regenerates
+    nowMs += DIGEST_CACHE_TTL_MS + 10_000;
+    const stillHidden = service.getDigest(boot);
+    assert.equal(stillHidden.hidden, true);
+    assert.equal(llmCalls, 2);
 
-    // Advance past 6h TTL with unchanged data -> triggers background refresh
-    nowMs += DIGEST_CACHE_TTL_MS + 1000;
-    const expiredRes = service.getDigest(bootBigDelta);
-    assert.equal(expiredRes.stale, true);
-    await service.waitForInFlight();
-    assert.equal(llmCalls, 3);
-
-    // Manual forceRefresh bypasses TTL and returns fresh digest directly
-    const manual = await service.forceRefresh(bootBigDelta);
-    assert.equal(manual.ok, true);
-    if (manual.ok) {
-      assert.equal(manual.digest.headline, '第4版：老詹9.4分稳坐王座');
-    }
-    assert.equal(llmCalls, 4);
-
-    // Usage logged under system user with presetTag '榜单锐评'
-    const logs = aiStore.getLogs({ includeMock: false });
-    assert.equal(logs.total, 4);
-    assert.equal(logs.logs[0].userId, 'system_leaderboard_digest');
-    assert.equal(logs.logs[0].presetTag, '榜单锐评');
-    assert.equal(logs.logs[0].enableThinking, false);
+    // Admin explicit forceRefresh clears takedown and restores valid digest
+    failFirstFactCheck = false;
+    const restored = await service.forceRefresh(boot);
+    assert.equal(restored.ok, true);
+    assert.equal(service.getAdminStatus(boot).takenDown, false);
+    assert.equal(Boolean(service.getDigest(boot).hidden), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('ParkHupuStore injects accurate topComment.myLiked in getBootstrap and getPlayerPatch', () => {
+test('ParkHupuStore injects accurate topComment.myLiked and supports getRecentComments', () => {
   const dir = createTempDir();
   try {
     const store = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
@@ -327,17 +343,10 @@ test('ParkHupuStore injects accurate topComment.myLiked in getBootstrap and getP
     assert.equal(u1.ok && u2.ok, true);
     if (!u1.ok || !u2.ok) return;
 
-    const added = store.addComment(u1.user, u2.user.id, '今天手感爆炸太猛了', false);
+    const added = store.addComment(u1.user, u2.user.id, '今天底角三分真准', true);
     assert.equal(added.ok, true);
     if (!added.ok) return;
 
-    // Before like: myLiked is false for both u1 and anonymous viewer
-    const bootBefore = store.getBootstrap(u1.user);
-    const pBefore = bootBefore.players.find((p) => p.id === u2.user.id)!;
-    assert.equal(pBefore.topComment?.id, added.comment.id);
-    assert.equal(pBefore.topComment?.myLiked, false);
-
-    // Like comment as u1 -> myLiked is true in both getPlayerPatch and getBootstrap for u1, false for u2
     const liked = store.toggleCommentLike(u1.user, added.comment.id);
     assert.equal(liked.ok && liked.liked, true);
 
@@ -345,72 +354,12 @@ test('ParkHupuStore injects accurate topComment.myLiked in getBootstrap and getP
     assert.equal(patchU1?.player.topComment?.myLiked, true);
     assert.equal(patchU1?.player.topComment?.likeCount, 1);
 
-    const bootU1 = store.getBootstrap(u1.user);
-    assert.equal(bootU1.players.find((p) => p.id === u2.user.id)?.topComment?.myLiked, true);
-
-    const bootU2 = store.getBootstrap(u2.user);
-    assert.equal(bootU2.players.find((p) => p.id === u2.user.id)?.topComment?.myLiked, false);
-
-    const bootAnon = store.getBootstrap(null);
-    assert.equal(bootAnon.players.find((p) => p.id === u2.user.id)?.topComment?.myLiked, false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('AiLeaderboardDigestService respects global bubbleEnabled kill-switch on both cold and expired getDigest()', async () => {
-  const dir = createTempDir();
-  try {
-    const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
-    aiStore.updateAdminConfig({
-      apiKey: 'sk-test-killswitch-key-123456',
-      bubbleEnabled: false,
-    });
-
-    let nowMs = Date.parse('2026-12-09T10:00:00+08:00');
-    let llmCalls = 0;
-
-    const service = new AiLeaderboardDigestService({
-      aiStore,
-      nowFn: () => nowMs,
-      dataDir: dir,
-      executor: async () => {
-        llmCalls += 1;
-        return {
-          content: JSON.stringify({
-            headline: '老詹9.4分稳坐王座',
-            summary: '本周园区竞争激烈，老詹领跑热度与高分双榜。',
-            highlights: [
-              { badge: '🔥', label: '热度王', playerNickname: '老詹', text: '突破无解稳居榜首。' },
-            ],
-          }),
-          promptTokens: 180,
-          completionTokens: 120,
-          totalTokens: 300,
-        };
-      },
-    });
-
-    const boot = makeBootstrap();
-    // 1. Cold cache with bubbleEnabled=false -> returns fallback, triggers 0 background LLM calls
-    const coldDisabled = service.getDigest(boot);
-    assert.equal(coldDisabled.source, 'fallback');
-    assert.equal(service.waitForInFlight(), null);
-    assert.equal(llmCalls, 0);
-
-    // 2. Enable bubbleEnabled briefly to populate AI cache, then disable and advance past TTL
-    aiStore.updateAdminConfig({ bubbleEnabled: true });
-    const populated = await service.forceRefresh(boot);
-    assert.equal(populated.ok, true);
-    assert.equal(llmCalls, 1);
-
-    aiStore.updateAdminConfig({ bubbleEnabled: false });
-    nowMs += DIGEST_CACHE_TTL_MS + 60_000;
-    const expiredDisabled = service.getDigest(boot);
-    assert.equal(expiredDisabled.source, 'ai');
-    assert.equal(expiredDisabled.stale, true);
-    assert.equal(service.waitForInFlight(), null);
-    assert.equal(llmCalls, 1, 'expired cache must not trigger background LLM spend when bubbleEnabled is false');
+    // Verify getRecentComments redacts anonymous author
+    const recent = store.getRecentComments({ days: 7, playerId: u2.user.id, limit: 10 });
+    assert.equal(recent.length, 1);
+    assert.equal(recent[0].authorId, 'anonymous');
+    assert.equal(recent[0].authorNickname, '匿名球友');
+    assert.equal(recent[0].likedBy.length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

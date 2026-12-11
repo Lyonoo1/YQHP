@@ -9,6 +9,7 @@ import {
   RefreshCw,
   ScrollText,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import { ConfirmSheet, PillTabs, StatTile, Toggle } from '../ui';
 import { AiDailyTagsSheet } from './AiDailyTagsSheet';
 import { AiLogsSheet } from './AiLogsSheet';
 import { AiModelSheet } from './AiModelSheet';
+import { AiQualitySheet } from './AiQualitySheet';
 import { AiQuotaSheet } from './AiQuotaSheet';
 import { AiUserSheet } from './AiUserSheet';
 import { formatTokens, useAiAdminContext } from './useAiAdmin';
@@ -94,6 +96,7 @@ export const AiDashboard: React.FC = () => {
 
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [dailyTagsSheetOpen, setDailyTagsSheetOpen] = useState(false);
+  const [qualitySheetOpen, setQualitySheetOpen] = useState(false);
   const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
   const [logsSheetState, setLogsSheetState] = useState<{
     open: boolean;
@@ -921,6 +924,28 @@ export const AiDashboard: React.FC = () => {
             <p className="text-[11.5px] text-[#6B7280] mt-0.5 truncate">{logsSummaryText}</p>
           </div>
         </motion.button>
+
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.98 }}
+          transition={SPRING_TRANSITION}
+          onClick={() => setQualitySheetOpen(true)}
+          data-testid="admin-ai-quality-entry"
+          className="col-span-2 bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-3.5 text-left flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#C60100] inline-flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-4.5 h-4.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-bold text-[#141518]">内容质量与风控</p>
+              <p className="text-[11.5px] text-[#6B7280] mt-0.5 truncate">
+                周榜锐评下架/重生成 · 全局禁用词表 · 帮写筛选监控
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+        </motion.button>
       </section>
 
       {/* Overflow Menu Sheet ("...") */}
@@ -1037,7 +1062,7 @@ export const AiDashboard: React.FC = () => {
         onConfirm={handleConfirmClearMock}
       />
 
-      {/* 5 Bottom Sheets */}
+      {/* 6 Bottom Sheets */}
       <AiModelSheet
         open={modelSheetOpen}
         onClose={() => setModelSheetOpen(false)}
@@ -1046,6 +1071,11 @@ export const AiDashboard: React.FC = () => {
       <AiDailyTagsSheet
         open={dailyTagsSheetOpen}
         onClose={() => setDailyTagsSheetOpen(false)}
+      />
+
+      <AiQualitySheet
+        open={qualitySheetOpen}
+        onClose={() => setQualitySheetOpen(false)}
       />
 
       <AiQuotaSheet
