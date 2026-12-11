@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Download,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type { AiUsagePeriod } from '../../../shared/types';
+import type { AiCallStatus, AiUsagePeriod } from '../../../shared/types';
 import { PlayerAvatar } from '../../PlayerAvatar';
 import {
   ActionSheet,
@@ -39,11 +40,44 @@ const SORT_LABELS: Record<'tokens' | 'calls' | 'recent', string> = {
   recent: '按最近',
 };
 
+function formatAlertErrorRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return '0%';
+  const pct = rate > 1 ? rate : rate * 100;
+  const rounded = Math.round(pct * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
+}
+
+interface ErrorFilteredAiLogsPageProps {
+  routeKey: string;
+  initialSearch: string;
+  previousStatusFilter: AiCallStatus | 'all';
+}
+
+const ErrorFilteredAiLogsPage: React.FC<ErrorFilteredAiLogsPageProps> = ({
+  routeKey,
+  initialSearch,
+  previousStatusFilter,
+}) => {
+  const { setLogStatusFilter } = useAiAdminContext();
+
+  useEffect(() => {
+    setLogStatusFilter('error');
+    return () => {
+      setLogStatusFilter(previousStatusFilter);
+    };
+  }, [previousStatusFilter, setLogStatusFilter]);
+
+  return <AiLogsPage routeKey={routeKey} initialSearch={initialSearch} />;
+};
+
 export const AiUsagePage: React.FC<AiUsagePageProps> = ({
   routeKey = 'ai-usage',
 }) => {
   const {
     config,
+    dailyPromptsStatus,
+    refreshingDailyPrompts,
+    refreshElapsedSec,
     analytics,
     analyticsLoading,
     period,
@@ -61,6 +95,9 @@ export const AiUsagePage: React.FC<AiUsagePageProps> = ({
     setSelectedTrendKey,
     selectedTrendPoint,
     maxTrendVal,
+    logStatusFilter,
+    setLogStatusFilter,
+    refreshDailyPrompts,
     fetchAnalytics,
     clearMockLogs,
     exportCsv,
@@ -172,6 +209,37 @@ export const AiUsagePage: React.FC<AiUsagePageProps> = ({
       ? Math.round((summary.thinkingCalls / summary.totalCalls) * 100)
       : 0;
 
+  const healthAlerts = analytics?.healthAlerts ?? [];
+  const isDailyPromptsError = dailyPromptsStatus?.lastStatus === 'error';
+  const isDailyPromptsStale = Boolean(
+    dailyPromptsStatus?.enabled &&
+      dailyPromptsStatus?.configured &&
+      dailyPromptsStatus.generatedDateKey !== dailyPromptsStatus.todayDateKey,
+  );
+  const showDailyPromptsAlert = isDailyPromptsError || isDailyPromptsStale;
+  const showHealthAlertBanner = healthAlerts.length > 0 || showDailyPromptsAlert;
+  const alertTotalCount = healthAlerts.length + (showDailyPromptsAlert ? 1 : 0);
+
+  const openErrorLogs = (tag?: string) => {
+    const previousStatusFilter = logStatusFilter;
+    setLogStatusFilter('error');
+    const searchableTag = tag && tag !== '整体调用' ? tag : undefined;
+    const targetKey = searchableTag
+      ? `ai-logs-error-${searchableTag}`
+      : 'ai-logs-error-all';
+    push({
+      key: targetKey,
+      title: searchableTag ? `${searchableTag} · 失败日志` : '失败调用日志',
+      render: () => (
+        <ErrorFilteredAiLogsPage
+          routeKey={targetKey}
+          initialSearch={searchableTag ?? ''}
+          previousStatusFilter={previousStatusFilter}
+        />
+      ),
+    });
+  };
+
   const trendPoints = analytics?.trend ?? [];
   const trendCount = trendPoints.length;
   const svgWidth = 360;
@@ -223,6 +291,121 @@ export const AiUsagePage: React.FC<AiUsagePageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Health Alert Banner */}
+      {showHealthAlertBanner && (
+        <section
+          role="alert"
+          aria-label="AI 健康告警"
+          className="mx-4 mb-3.5 rounded-[12px] bg-[#FF3B30]/[0.08] border border-[#FF3B30]/25 px-3.5 py-3 space-y-2.5 tabular-nums"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle
+                className="w-4 h-4 text-[var(--ios-red)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-[13.5px] font-semibold text-[var(--ios-red)] truncate">
+                AI 运行异常告警
+              </span>
+            </div>
+            <span className="px-1.5 py-0.5 rounded-md bg-[#FF3B30]/15 text-[11px] font-semibold text-[var(--ios-red)] shrink-0">
+              {alertTotalCount} 项
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {showDailyPromptsAlert && (
+              <div className="rounded-[9px] bg-[var(--ios-card)]/90 border border-[#FF3B30]/15 px-3 py-2 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                  <span className="font-semibold text-[var(--ios-label)] truncate">
+                    每日词库
+                  </span>
+                  <span className="font-semibold text-[var(--ios-red)] shrink-0">
+                    {isDailyPromptsError ? '更新失败' : '今日未更新'}
+                  </span>
+                </div>
+                <p className="text-[11.5px] leading-snug text-[var(--ios-red)]/85 line-clamp-2 break-all">
+                  {isDailyPromptsError
+                    ? dailyPromptsStatus?.lastError || '上次自动更新失败，当前使用旧词库/静态词库兜底'
+                    : dailyPromptsStatus?.generatedDateKey
+                      ? `今日（${dailyPromptsStatus.todayDateKey}）尚未生成，当前沿用 ${dailyPromptsStatus.generatedDateKey}`
+                      : `今日（${dailyPromptsStatus?.todayDateKey ?? ''}）尚未生成，当前使用本地静态词库兜底`}
+                </p>
+              </div>
+            )}
+
+            {healthAlerts.map((alert) => (
+              <button
+                key={alert.tag}
+                type="button"
+                onClick={() => openErrorLogs(alert.tag)}
+                className="w-full text-left rounded-[9px] bg-[var(--ios-card)]/90 border border-[#FF3B30]/15 px-3 py-2 space-y-1 active:opacity-75 transition-opacity cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                  <span className="font-semibold text-[var(--ios-label)] truncate">
+                    {alert.tag}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--ios-red)] shrink-0 whitespace-nowrap">
+                    <span>
+                      {alert.errorCalls}/{alert.calls} 失败（
+                      {formatAlertErrorRate(alert.errorRate)}）
+                    </span>
+                    <ChevronRight
+                      className="w-3.5 h-3.5 text-[var(--ios-red)]/70"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </div>
+                {alert.latestError && (
+                  <p className="text-[11.5px] leading-snug text-[var(--ios-label2)] line-clamp-2 break-all">
+                    {alert.latestError}
+                  </p>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {showDailyPromptsAlert && dailyPromptsStatus?.configured && (
+              <button
+                type="button"
+                disabled={refreshingDailyPrompts}
+                onClick={() => {
+                  void refreshDailyPrompts();
+                }}
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full bg-[var(--ios-red)] text-white text-[12px] font-semibold active:opacity-75 disabled:opacity-60 disabled:cursor-not-allowed transition-opacity cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    refreshingDailyPrompts ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {refreshingDailyPrompts
+                    ? `重刷中 ${refreshElapsedSec}s…`
+                    : '立即重刷每日词库'}
+                </span>
+              </button>
+            )}
+
+            {(healthAlerts.length > 0 || (summary?.errorCalls ?? 0) > 0) && (
+              <button
+                type="button"
+                onClick={() =>
+                  openErrorLogs(
+                    healthAlerts.length === 1 ? healthAlerts[0].tag : undefined,
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1 h-8 px-3 rounded-full bg-[var(--ios-card)] border border-[#FF3B30]/30 text-[var(--ios-red)] text-[12px] font-semibold active:opacity-75 transition-opacity cursor-pointer"
+              >
+                <span>查看失败日志</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {analyticsLoading && !analytics ? (
         <div className="space-y-4">

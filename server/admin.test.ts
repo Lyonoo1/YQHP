@@ -717,5 +717,93 @@ test('installBannerEnabled defaults to true, enforces super_admin RBAC, syncs vi
   }
 });
 
+test('featureFlags default to all enabled, enforce super_admin RBAC, support batch updates, and persist across restarts', () => {
+  const dir = createTempDir();
+  try {
+    const store1 = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+
+    const sa = store1.login('yadmin', 'yqhp');
+    const yy01 = store1.login('YY01', '123456');
+    assert.equal(sa.ok && yy01.ok, true);
+    if (!sa.ok || !yy01.ok) return;
+
+    // All 9 feature flags default to true on fresh/legacy DB
+    const initialFlags = store1.getFeatureFlags();
+    assert.deepEqual(initialFlags, {
+      aiHeaderRatings: true,
+      aiHeaderLeaderboard: true,
+      aiHeaderRooms: true,
+      aiHeaderProfile: true,
+      aiPlayerDetailScout: true,
+      aiCommentAssist: true,
+      aiLeaderboardDigest: true,
+      leaderboardAwards: true,
+      installBannerEnabled: true,
+    });
+    assert.deepEqual(store1.getBootstrap(null).featureFlags, initialFlags);
+
+    // Non-super_admin (player and admin) rejected with 403
+    const pDenied = store1.updateFeatureFlags(yy01.user, { aiHeaderRatings: false });
+    assert.equal(pDenied.ok, false);
+    if (!pDenied.ok) assert.equal(pDenied.status, 403);
+
+    const promoted = store1.adminUpdateUser(sa.user, yy01.user.id, { role: 'admin' });
+    assert.equal(promoted.ok, true);
+    if (!promoted.ok) return;
+    const aDenied = store1.updateFeatureFlags(promoted.user, { aiLeaderboardDigest: false });
+    assert.equal(aDenied.ok, false);
+    if (!aDenied.ok) assert.equal(aDenied.status, 403);
+
+    // Invalid empty or non-boolean patch rejected with 400
+    const emptyRes = store1.updateFeatureFlags(sa.user, {});
+    assert.equal(emptyRes.ok, false);
+    if (!emptyRes.ok) assert.equal(emptyRes.status, 400);
+
+    const badTypeRes = store1.updateFeatureFlags(sa.user, {
+      aiHeaderRooms: 'false' as unknown as boolean,
+    });
+    assert.equal(badTypeRes.ok, false);
+    if (!badTypeRes.ok) assert.equal(badTypeRes.status, 400);
+
+    // Batch update multiple flags atomically
+    const updated = store1.updateFeatureFlags(sa.user, {
+      aiHeaderLeaderboard: false,
+      aiHeaderRooms: false,
+      aiPlayerDetailScout: false,
+      aiCommentAssist: false,
+      aiLeaderboardDigest: false,
+      leaderboardAwards: false,
+      installBannerEnabled: false,
+    });
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+    assert.equal(updated.installBannerEnabled, false);
+    assert.equal(updated.featureFlags.aiHeaderRatings, true);
+    assert.equal(updated.featureFlags.aiHeaderLeaderboard, false);
+    assert.equal(updated.featureFlags.aiHeaderRooms, false);
+    assert.equal(updated.featureFlags.aiHeaderProfile, true);
+    assert.equal(updated.featureFlags.aiPlayerDetailScout, false);
+    assert.equal(updated.featureFlags.aiCommentAssist, false);
+    assert.equal(updated.featureFlags.aiLeaderboardDigest, false);
+    assert.equal(updated.featureFlags.leaderboardAwards, false);
+    assert.equal(updated.featureFlags.installBannerEnabled, false);
+
+    // Persists cleanly across store reload
+    const store2 = new ParkHupuStore({
+      dataDir: dir,
+      enableBackgroundTimer: false,
+    });
+    assert.deepEqual(store2.getFeatureFlags(), updated.featureFlags);
+    assert.deepEqual(store2.getBootstrap(null).featureFlags, updated.featureFlags);
+    assert.equal(store2.isInstallBannerEnabled(), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
 
 

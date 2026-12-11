@@ -7,9 +7,15 @@ import { AiStore } from './aiStore';
 import {
   AiSuggestionService,
   FOLLOWUP_LLM_TARGET_COUNT,
+  FOLLOWUP_MAX_TOKENS,
   OPENING_CACHE_TTL_MS,
   OPENING_ERROR_COOLDOWN_MS,
+  OPENING_LLM_TARGET_COUNT,
+  OPENING_MAX_TOKENS,
+  SUGGESTION_LLM_TIMEOUT_MS,
   parseLlmSuggestionsJson,
+  salvageTruncatedSuggestionObjects,
+  type SuggestionLlmCallInput,
   type SuggestionLlmExecutor,
 } from './aiSuggestions';
 import type { BootstrapResponse, PublicPlayer } from '../src/shared/types';
@@ -146,6 +152,31 @@ describe('parseLlmSuggestionsJson', () => {
       maxCount: 10,
     });
     assert.deepEqual(parsed, []);
+  });
+
+  it('parses compact short keys (t/l/p/c) and salvages completed objects from truncated JSON', () => {
+    const truncated =
+      '{"items":[' +
+      '{"t":"球手对决","l":"老詹和科比1v1斗牛谁更有胜算？","p":"结合本周评分和热评对比老詹与科比1v1优势。"},' +
+      '{"t":"约球","l":"下班半场3v3怎么分队最均衡？","p":"帮下班半场3v3热血局做一套攻守均衡分队方案。","c":"约球"},' +
+      '{"t":"含括号","l":"如果球友说\\"今天手感{拉满}\\"怎么接梗？","p":"给我三条虎扑味回复接住这句热评。"},' +
+      '{"t":"热评","l":"帮老詹写一条10字以内的园区神评？","p":"结合推土机突破热评帮老詹写神评。"},' +
+      '{"t":"截断","l":"这条在末尾被max_tokens拦腰截断了没有闭合';
+
+    const rawObjects = salvageTruncatedSuggestionObjects(truncated);
+    assert.equal(rawObjects.length, 4);
+
+    const parsed = parseLlmSuggestionsJson(truncated, {
+      idPrefix: 'salvage',
+      defaultCategory: 'AI灵感',
+      defaultTag: '园区推荐',
+      maxCount: 12,
+    });
+    assert.equal(parsed.length, 4);
+    assert.equal(parsed[0].tag, '球手对决');
+    assert.equal(parsed[0].label, '老詹和科比1v1斗牛谁更有胜算？');
+    assert.equal(parsed[1].category, '约球');
+    assert.ok(parsed[2].label.includes('{拉满}'));
   });
 });
 
@@ -356,6 +387,83 @@ describe('AiSuggestionService anti-loop, single-flight caching and quota integra
       assert.equal(quotaBlocked.degraded, true);
       assert.equal(quotaBlocked.reason, 'quota_limited');
       assert.equal(llmCalls, 1, 'quota-exceeded user must never trigger upstream LLM call');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes jsonMode: true, raised token/timeout budgets, and succeeds on truncated opening/follow-up responses', async () => {
+    const dir = createTempDir();
+    try {
+      const store = new AiStore({ dataDir: dir, seedMockLogs: false });
+      store.updateAdminConfig({ apiKey: 'sk-test-json-mode-key-123456' });
+
+      const capturedInputs: SuggestionLlmCallInput[] = [];
+      let modeToggle = 0;
+
+      const executor: SuggestionLlmExecutor = async (input) => {
+        capturedInputs.push(input);
+        modeToggle += 1;
+        if (modeToggle === 1) {
+          // Truncated opening payload with 5 complete compact items + 1 cut off
+          return {
+            content:
+              '{"items":[' +
+              '{"t":"榜单","l":"老詹本周9.4分凭什么霸榜第一？","p":"拆解老詹本周评分和热评亮点"},' +
+              '{"t":"对决","l":"科比想反超老詹最该补哪一环？","p":"对比科比和老詹给出追分建议"},' +
+              '{"t":"约球","l":"今晚西区1号场3v3谁适合持球？","p":"分析今晚半场3v3持球核心选择"},' +
+              '{"t":"战术","l":"半场3v3面对推土机突破怎么协防？","p":"给出半场3v3限制突破手的防守策略"},' +
+              '{"t":"热身","l":"下班赶场打夜球前5分钟怎么热身？","p":"给一套5分钟高效篮球热身流程"},' +
+              '{"t":"截断","l":"第六条没说完就被截断',
+            promptTokens: 200,
+            completionTokens: 260,
+            totalTokens: 460,
+          };
+        }
+        // Truncated follow-up payload with 2 complete compact items + 1 cut off
+        return {
+          content:
+            '{"items":[' +
+            '{"t":"反制","l":"防推土机突破站位要收多紧？","p":"讲讲防突破型前锋的站位和协防时机"},' +
+            '{"t":"神评","l":"帮我想句夸老詹突破的虎扑神评？","p":"写三条夸老詹突破的短神评"},' +
+            '{"t":"截断","l":"第三条截断了',
+          promptTokens: 190,
+          completionTokens: 150,
+          totalTokens: 340,
+        };
+      };
+
+      const service = new AiSuggestionService({
+        aiStore: store,
+        executor,
+        nowFn: () => Date.parse('2026-12-02T07:00:00.000Z'),
+      });
+
+      const opening = await service.getOpeningSuggestions({
+        user: playerA,
+        bootstrap: sampleBootstrap,
+      });
+      assert.equal(opening.source, 'llm');
+      assert.equal(opening.items.length, 5);
+
+      const followUp = await service.getFollowUpSuggestions({
+        user: playerA,
+        bootstrap: sampleBootstrap,
+        lastUserText: '老詹突破怎么防？',
+        lastAssistantText: '老詹突破很猛，需要联防收缩。',
+      });
+      assert.equal(followUp.source, 'llm');
+      assert.equal(followUp.items.length, 2);
+
+      assert.equal(capturedInputs.length, 2);
+      assert.equal(capturedInputs[0].jsonMode, true);
+      assert.equal(capturedInputs[0].maxTokens, OPENING_MAX_TOKENS);
+      assert.equal(capturedInputs[0].timeoutMs, SUGGESTION_LLM_TIMEOUT_MS);
+      assert.equal(OPENING_LLM_TARGET_COUNT, 12);
+      assert.equal(FOLLOWUP_LLM_TARGET_COUNT, 5);
+      assert.equal(capturedInputs[1].jsonMode, true);
+      assert.equal(capturedInputs[1].maxTokens, FOLLOWUP_MAX_TOKENS);
+      assert.equal(capturedInputs[1].timeoutMs, SUGGESTION_LLM_TIMEOUT_MS);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

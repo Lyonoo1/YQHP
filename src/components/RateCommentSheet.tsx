@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
@@ -169,7 +169,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
         />
 
         {/* Native-Style Comment Input Box */}
-        <div className="rounded-[12px] bg-[#F5F6F8] border border-transparent focus-within:border-[#C60100]/45 focus-within:bg-white transition-colors px-3 py-2">
+        <div className="relative rounded-[12px] bg-[#F5F6F8] border border-transparent focus-within:border-[#C60100]/45 focus-within:bg-white transition-colors px-3 py-2">
           <label htmlFor="quick-card-comment-input" className="sr-only">
             评论 {player.nickname}
           </label>
@@ -197,8 +197,26 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
                 ? `给 ${player.nickname} 留下一句场边回应或复盘...`
                 : getCommentInputPlaceholder(player.id, currentDate)
             }
-            className="w-full bg-transparent text-[14px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none focus:outline-none"
+            className={`w-full bg-transparent text-[14px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none focus:outline-none ${
+              commentText.length > 0 ? 'pr-6' : ''
+            }`}
           />
+          {commentText.length > 0 && (
+            <button
+              type="button"
+              data-testid="quick-comment-clear-btn"
+              aria-label="清空输入内容"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setCommentText('');
+                setAutoQuickPick(null);
+                inputRef.current?.focus();
+              }}
+              className="absolute right-2.5 top-2.5 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all"
+            >
+              <X className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Compact Bottom Action Row (Anonymous + Counter + Send) */}

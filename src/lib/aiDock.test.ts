@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AI_PREFS_VERSION,
   AI_VERTICAL_MAX_RATIO,
   AI_VERTICAL_MIN_RATIO,
+  DEFAULT_AI_PREFERENCES,
   clampVerticalRatio,
   computeHorizontalVelocityPxMs,
   isDragMovement,
+  loadAiPreferences,
   resolveBallDropGesture,
   resolveDockSide,
+  saveAiPreferences,
   shouldCollapseOnEdgeDrag,
   shouldPreviewEdgeCollapse,
 } from './aiDock';
@@ -208,4 +212,75 @@ test('resolveBallDropGesture supports fast flick collapse, slow edge collapse, d
     }),
     { dockSide: 'left', collapsed: false },
   );
+});
+
+test('AI preferences v3 defaults enableThinking to false and migrates legacy v1/v2 prefs once', () => {
+  assert.equal(AI_PREFS_VERSION, 3);
+  assert.equal(DEFAULT_AI_PREFERENCES.enableThinking, false);
+
+  const backing = new Map<string, string>();
+  const fakeWindow = {
+    localStorage: {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+    },
+  };
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = fakeWindow;
+
+  try {
+    // v2 user who previously had enableThinking=true and visible=true
+    backing.set(
+      'yqhp_ai_prefs_v1_u_v2',
+      JSON.stringify({
+        visible: true,
+        dockSide: 'left',
+        collapsed: true,
+        verticalRatio: 0.6,
+        enableThinking: true,
+        prefsVersion: 2,
+      }),
+    );
+    const migratedV2 = loadAiPreferences('u_v2');
+    assert.equal(migratedV2.enableThinking, false);
+    assert.equal(migratedV2.visible, true);
+    assert.equal(migratedV2.dockSide, 'left');
+    assert.equal(migratedV2.prefsVersion, 3);
+    const persistedV2 = JSON.parse(backing.get('yqhp_ai_prefs_v1_u_v2') ?? '{}') as {
+      enableThinking?: boolean;
+      prefsVersion?: number;
+    };
+    assert.equal(persistedV2.enableThinking, false);
+    assert.equal(persistedV2.prefsVersion, 3);
+
+    // v1 user gets both visible and enableThinking migrated to false
+    backing.set(
+      'yqhp_ai_prefs_v1_u_v1',
+      JSON.stringify({
+        visible: true,
+        dockSide: 'right',
+        collapsed: false,
+        verticalRatio: 0.5,
+        enableThinking: true,
+      }),
+    );
+    const migratedV1 = loadAiPreferences('u_v1');
+    assert.equal(migratedV1.visible, false);
+    assert.equal(migratedV1.enableThinking, false);
+    assert.equal(migratedV1.prefsVersion, 3);
+
+    // Once on v3, user opting back into enableThinking=true is respected
+    saveAiPreferences('u_v2', { ...migratedV2, enableThinking: true });
+    const afterOptIn = loadAiPreferences('u_v2');
+    assert.equal(afterOptIn.enableThinking, true);
+    assert.equal(afterOptIn.prefsVersion, 3);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
 });

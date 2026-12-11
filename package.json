@@ -15,7 +15,11 @@
     "deploy:push": "bash ops/release.sh deploy --push",
     "rollback": "bash ops/release.sh rollback",
     "prod:status": "bash ops/release.sh status",
-    "prod:health": "bash ops/release.sh health"
+    "prod:health": "bash ops/release.sh health",
+    "db:migrate": "tsx scripts/migrate-json-to-sqlite.ts",
+    "db:verify": "tsx scripts/migrate-json-to-sqlite.ts --verify-only",
+    "db:export-json": "tsx scripts/export-sqlite-to-json.ts",
+    "db:backup": "bash ops/backup-sqlite.sh --mode deploy"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

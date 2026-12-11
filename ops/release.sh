@@ -115,7 +115,12 @@ resolve_channel() {
   fi
 }
 
+NEEDS_DEFERRED_PUSH=0
+
 check_git_clean_and_synced() {
+  local defer_push="${1:-0}"
+  NEEDS_DEFERRED_PUSH=0
+
   if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "❌ 本地有未提交的已追踪文件改动，请先 commit 后再发版："
     git status -sb
@@ -137,8 +142,13 @@ check_git_clean_and_synced() {
   if [ "$local_sha" != "$remote_sha" ]; then
     if git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
       if [ "$DO_PUSH" -eq 1 ]; then
-        echo "⬆️ 推送最新提交到 origin/main (${remote_sha:0:7}..${local_sha:0:7})..."
-        git push origin main
+        if [ "$defer_push" -eq 1 ]; then
+          NEEDS_DEFERRED_PUSH=1
+          echo "ℹ️ SSH 预构建模式：将在服务器部署验收通过后再推送 origin/main (${remote_sha:0:7}..${local_sha:0:7})，避免与旧版 Webhook 并发抢锁"
+        else
+          echo "⬆️ 推送最新提交到 origin/main (${remote_sha:0:7}..${local_sha:0:7})..."
+          git push origin main
+        fi
       else
         echo "❌ 本地 main 领先于 origin/main，请先执行 git push origin main，或使用 npm run deploy:push"
         exit 1
@@ -180,7 +190,7 @@ check_public_health() {
 }
 
 deploy_via_ssh_prebuilt() {
-  check_git_clean_and_synced
+  check_git_clean_and_synced 1
   run_local_build_checks
 
   local target_sha short_sha ts remote_meta remote_home server_head prev_dist_real stage_dist
@@ -230,6 +240,11 @@ deploy_via_ssh_prebuilt() {
     < ops/deploy-server.sh
 
   check_public_health
+
+  if [ "$NEEDS_DEFERRED_PUSH" -eq 1 ]; then
+    echo "⬆️ 服务器部署验收已通过，同步推送最新提交到 origin/main..."
+    git push origin main
+  fi
 }
 
 deploy_via_ssh_standalone() {

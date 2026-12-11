@@ -15,7 +15,9 @@ import {
   isSameOriginOrCustomHeader,
   parseCookieValue,
 } from './server/session';
+import { AiCommentAssistService } from './server/aiCommentAssist';
 import { buildParkScoutSystemPrompt } from './server/aiContext';
+import { AiLeaderboardDigestService } from './server/aiLeaderboardDigest';
 import { aiStore as defaultAiStore, type AiStore } from './server/aiStore';
 import { AiSuggestionService } from './server/aiSuggestions';
 import { extractChunkWebSearchHit, shouldAllowChatWebSearch } from './server/aiWebSearch';
@@ -34,19 +36,22 @@ import {
 } from './src/shared/avatarRules';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import { isAdminPage } from './src/shared/trackEvents';
-import type {
-  AiCallStatus,
-  AiUsagePeriod,
-  AnalyticsMemberProfile,
-  DiningCostMode,
-  PublicPlayer,
-  RoomMode,
-  RoomStatus,
-  RoomTeamSlot,
-  TrackEnv,
-  TrackPeriod,
-  TrackRoleFilter,
-  UserRole,
+import {
+  SITE_FEATURE_FLAG_KEYS,
+  type AiCallStatus,
+  type AiUsagePeriod,
+  type AnalyticsMemberProfile,
+  type DiningCostMode,
+  type PublicPlayer,
+  type RoomMode,
+  type RoomStatus,
+  type RoomTeamSlot,
+  type SiteFeatureFlagKey,
+  type SiteFeatureFlags,
+  type TrackEnv,
+  type TrackPeriod,
+  type TrackRoleFilter,
+  type UserRole,
 } from './src/shared/types';
 
 interface AuthedRequest extends Request {
@@ -1020,10 +1025,19 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       res.status(404).json({ error: result.error });
       return;
     }
+    const rawSurface =
+      req.body && typeof req.body === 'object'
+        ? (req.body as { surface?: unknown }).surface
+        : undefined;
+    const surface =
+      rawSurface === 'feed' || rawSurface === 'detail' || rawSurface === 'detail_dbltap'
+        ? rawSurface
+        : 'detail';
     recordBusinessEvent(req, 'rating_comment_like', {
       target_type: 'comment',
       liked: result.liked,
       player_id: result.playerId,
+      surface,
     });
     respondWithPlayerMutation(req, res, result.playerId);
   });
@@ -1076,6 +1090,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       target_type: 'reply',
       liked: result.liked,
       player_id: result.playerId,
+      surface: 'detail',
     });
     respondWithPlayerMutation(req, res, result.playerId);
   });
@@ -1622,20 +1637,31 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     }
 
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
-    const enableThinking = req.body?.enableThinking !== false;
+    const enableThinking = req.body?.enableThinking === true;
     const presetTag =
       typeof req.body?.presetTag === 'string' ? req.body.presetTag.trim().slice(0, 24) : undefined;
 
-    const cleanMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-    for (const item of rawMessages.slice(-16)) {
+    const validMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const item of rawMessages) {
       if (!item || (item.role !== 'user' && item.role !== 'assistant')) continue;
       const content = typeof item.content === 'string' ? item.content.trim() : '';
       if (!content) continue;
-      cleanMessages.push({
-        role: item.role,
-        content: content.slice(0, item.role === 'user' ? 1200 : 3000),
-      });
+      validMessages.push({ role: item.role, content });
     }
+    const recentMessages = validMessages.slice(-8);
+    const cleanMessages = recentMessages.map((msg, idx) => {
+      const isOlderAssistant = msg.role === 'assistant' && idx < recentMessages.length - 2;
+      if (isOlderAssistant) {
+        return {
+          role: msg.role,
+          content: msg.content.length > 420 ? `${msg.content.slice(0, 420)}…` : msg.content,
+        };
+      }
+      return {
+        role: msg.role,
+        content: msg.content.slice(0, msg.role === 'user' ? 1200 : 3000),
+      };
+    });
 
     if (cleanMessages.length === 0 || cleanMessages[cleanMessages.length - 1].role !== 'user') {
       res.status(400).json({ error: '请输入要咨询的问题' });
@@ -1643,7 +1669,24 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     }
 
     const bootstrapSnapshot = store.getBootstrap(user);
-    const systemPrompt = buildParkScoutSystemPrompt(bootstrapSnapshot, user);
+    const rawFocusPlayerId =
+      typeof req.body?.focusPlayerId === 'string'
+        ? req.body.focusPlayerId.trim().slice(0, 64)
+        : '';
+    const focusPlayerId =
+      rawFocusPlayerId && bootstrapSnapshot.players.some((p) => p.id === rawFocusPlayerId)
+        ? rawFocusPlayerId
+        : undefined;
+    const systemPrompt = buildParkScoutSystemPrompt(
+      bootstrapSnapshot,
+      user,
+      focusPlayerId
+        ? {
+            focusPlayerId,
+            focusPlayerComments: bootstrapSnapshot.commentsByPlayer?.[focusPlayerId] ?? [],
+          }
+        : undefined,
+    );
 
     const requestMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       { role: 'system', content: systemPrompt },
@@ -1716,11 +1759,15 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       writeEvent('meta', { model: creds.model, enableThinking });
 
       const latestUserMessage = cleanMessages[cleanMessages.length - 1]?.content ?? '';
-      const webSearchDecision = shouldAllowChatWebSearch({
-        userMessage: latestUserMessage,
-        presetTag,
-        bootstrap: bootstrapSnapshot,
-      });
+      const isParkInternalContext =
+        Boolean(focusPlayerId) || presetTag === '球员球探' || presetTag === '榜单锐评';
+      const webSearchDecision = isParkInternalContext
+        ? { allowSearch: false as const, reason: 'internal_preset' as const }
+        : shouldAllowChatWebSearch({
+            userMessage: latestUserMessage,
+            presetTag,
+            bootstrap: bootstrapSnapshot,
+          });
 
       let activeParams: Record<string, unknown> = {
         model: creds.model,
@@ -1989,6 +2036,8 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
 
   const aiSuggestionService = new AiSuggestionService({ aiStore });
   const dailyCommentPromptService = new DailyCommentPromptService({ aiStore });
+  const aiLeaderboardDigestService = new AiLeaderboardDigestService({ aiStore });
+  const aiCommentAssistService = new AiCommentAssistService({ aiStore });
   if (enableBackgroundServices) {
     dailyCommentPromptService.startScheduler(() => store.getBootstrap(null));
     analyticsStore.startScheduler();
@@ -1998,6 +2047,51 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   router.get('/api/comment-prompts', (_req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.json(dailyCommentPromptService.getPublicPack());
+  });
+
+  // Public 0ms cached AI leaderboard weekly digest (zero auth required; hard-gated by feature flag + global AI switch)
+  router.get('/api/ai/leaderboard-digest', (_req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    const flags = store.getFeatureFlags();
+    if (!flags.aiLeaderboardDigest || !aiStore.getPublicStatus().bubbleEnabled) {
+      res.status(403).json({ error: 'AI 园区锐评功能已关闭', disabled: true });
+      return;
+    }
+    res.json(aiLeaderboardDigestService.getDigest(store.getBootstrap(null)));
+  });
+
+  // Logged-in player detail "AI 帮写" short comment assistant (rate & quota guarded, 10m LRU cache)
+  router.post('/api/ai/comment-assist', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const flags = store.getFeatureFlags();
+    if (!flags.aiCommentAssist || !aiStore.getPublicStatus().bubbleEnabled) {
+      res.status(403).json({ error: 'AI 帮写功能已关闭', disabled: true });
+      return;
+    }
+    const body = req.body ?? {};
+    const playerId = typeof body.playerId === 'string' ? body.playerId.trim().slice(0, 64) : '';
+    if (!playerId) {
+      res.status(400).json({ error: '缺少目标球手 ID' });
+      return;
+    }
+    const rawStars = body.stars;
+    const stars =
+      typeof rawStars === 'number' && Number.isFinite(rawStars)
+        ? Math.max(0, Math.min(5, rawStars))
+        : null;
+    const refresh = body.refresh === true;
+
+    const result = await aiCommentAssistService.generateForPlayer({
+      user: req.user!,
+      bootstrap: store.getBootstrap(req.user!),
+      playerId,
+      stars,
+      refresh,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.data);
   });
 
   // =====================================================================
@@ -2080,6 +2174,8 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       typeof body.model === 'string'
     ) {
       aiSuggestionService.invalidateCache();
+      aiLeaderboardDigestService.invalidateCache();
+      aiCommentAssistService.invalidateCache();
     }
     // If API key was just configured or daily prompts were just enabled, catch up once if today hasn't run yet
     if (
@@ -2136,6 +2232,20 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
         return;
       }
       res.json(result.status);
+    },
+  );
+
+  router.post(
+    '/api/admin/ai/leaderboard-digest/refresh',
+    requireAuth,
+    requireSuperAdmin,
+    async (_req: AuthedRequest, res: Response) => {
+      const result = await aiLeaderboardDigestService.forceRefresh(store.getBootstrap(null));
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error });
+        return;
+      }
+      res.json(result.digest);
     },
   );
 
@@ -2330,15 +2440,17 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   );
 
   // =====================================================================
-  // Super Admin Exclusive Site Feature Config (Install Banner Toggle, etc.)
+  // Super Admin Exclusive Site Feature Config (AI Entry Icons, Cards, Install Banner)
   // =====================================================================
   router.get(
     '/api/admin/site-config',
     requireAuth,
     requireSuperAdmin,
     (_req: AuthedRequest, res: Response) => {
+      const featureFlags = store.getFeatureFlags();
       res.json({
-        installBannerEnabled: store.isInstallBannerEnabled(),
+        installBannerEnabled: featureFlags.installBannerEnabled,
+        featureFlags,
       });
     },
   );
@@ -2348,18 +2460,39 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     requireAuth,
     requireSuperAdmin,
     (req: AuthedRequest, res: Response) => {
-      const installBannerEnabled = req.body?.installBannerEnabled;
-      if (typeof installBannerEnabled !== 'boolean') {
-        res.status(400).json({ error: 'installBannerEnabled 必须为布尔值' });
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const nested =
+        body.featureFlags && typeof body.featureFlags === 'object' && !Array.isArray(body.featureFlags)
+          ? (body.featureFlags as Record<string, unknown>)
+          : {};
+      const merged: Record<string, unknown> = { ...nested, ...body };
+      delete merged.featureFlags;
+
+      const patch: Partial<SiteFeatureFlags> = {};
+      for (const key of SITE_FEATURE_FLAG_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(merged, key)) {
+          const val = merged[key as SiteFeatureFlagKey];
+          if (typeof val !== 'boolean') {
+            res.status(400).json({ error: `${key} 必须为布尔值` });
+            return;
+          }
+          patch[key] = val;
+        }
+      }
+
+      if (Object.keys(patch).length === 0) {
+        res.status(400).json({ error: '请至少提供一个有效的布尔功能开关字段' });
         return;
       }
-      const result = store.setInstallBannerEnabled(req.user!, installBannerEnabled);
+
+      const result = store.updateFeatureFlags(req.user!, patch);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
       res.json({
         installBannerEnabled: result.installBannerEnabled,
+        featureFlags: result.featureFlags,
         bootstrap: store.getBootstrap(req.user!),
       });
     },
@@ -2544,6 +2677,27 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     analyticsStore.stopScheduler();
   };
 
+  let storesClosed = false;
+  const closeAllStores = () => {
+    if (storesClosed) return;
+    storesClosed = true;
+    stopBackgroundServices();
+    const safeRun = (fn: () => void) => {
+      try {
+        fn();
+      } catch {
+        // Ignore flush/close error on shutdown
+      }
+    };
+    safeRun(() => analyticsStore.flushSync());
+    safeRun(() => analyticsStore.close());
+    safeRun(() => dailyCommentPromptService.close());
+    safeRun(() => aiStore.flushSync());
+    safeRun(() => aiStore.close());
+    safeRun(() => store.flushSync());
+    safeRun(() => store.close());
+  };
+
   return {
     app,
     router,
@@ -2551,7 +2705,9 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     store,
     analyticsStore,
     aiStore,
+    dailyCommentPromptService,
     stopBackgroundServices,
+    closeAllStores,
   };
 }
 
@@ -2566,47 +2722,20 @@ export async function startServer(options?: CreateAppServerOptions) {
     basePath: BASE_PATH,
   });
 
-  const {
-    httpServer,
-    store: activeStore,
-    analyticsStore: activeAnalyticsStore,
-    stopBackgroundServices,
-  } = serverCtx;
+  const { httpServer, closeAllStores } = serverCtx;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`园区虎扑 server listening on http://0.0.0.0:${PORT}${BASE_PATH || '/'}`);
   });
 
   const flushAndExit = () => {
-    stopBackgroundServices();
-    activeAnalyticsStore.stopScheduler();
-    try {
-      activeAnalyticsStore.flushSync();
-    } catch {
-      // Ignore flush error on shutdown
-    }
-    try {
-      activeStore.flushSync();
-    } catch {
-      // Ignore flush error on shutdown
-    }
+    closeAllStores();
     process.exit(0);
   };
   process.once('SIGINT', flushAndExit);
   process.once('SIGTERM', flushAndExit);
   process.once('beforeExit', () => {
-    stopBackgroundServices();
-    activeAnalyticsStore.stopScheduler();
-    try {
-      activeAnalyticsStore.flushSync();
-    } catch {
-      // Ignore flush error on shutdown
-    }
-    try {
-      activeStore.flushSync();
-    } catch {
-      // Ignore flush error on shutdown
-    }
+    closeAllStores();
   });
 
   return serverCtx;

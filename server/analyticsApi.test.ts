@@ -183,7 +183,7 @@ it('HTTP analytics RBAC, query clamping, config toggle, JSON/text-plain beacon /
     assert.equal(cfgRes.status, 200);
     const cfgJson = (await cfgRes.json()) as AnalyticsConfigResponse;
     assert.equal(cfgJson.trackingEnabled, true);
-    assert.equal(cfgJson.retentionDays, 90);
+    assert.equal(cfgJson.retentionDays, 365);
 
     const clampNegRes = await fetch(
       `${baseUrl}/api/admin/analytics/overview?period=weekly&offset=-999&role=admin`,

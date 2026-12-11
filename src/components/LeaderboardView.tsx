@@ -1,12 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, ChevronDown, ChevronRight, Clock, Flame, Lightbulb, Share2 } from 'lucide-react';
+import {
+  Award,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Flame,
+  Lightbulb,
+  MessageSquare,
+  Share2,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { track } from '../lib/track';
-import { isRosterUser, sortLeaderboard } from '../shared/scoring';
+import { computeWeeklyAwards, type WeeklyAwardCard, type WeeklyAwardKind } from '../shared/leaderboardAwards';
+import { getShanghaiWeekKeyFromDateKey, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
+  AiLeaderboardDigestHighlight,
+  AiLeaderboardDigestResponse,
   CommentRecord,
   CommentSnapshot,
   LeaderboardSort,
+  MatchRoom,
   PlayerSummary,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
@@ -22,8 +38,17 @@ export interface ArchiveFocusRequest {
   seq: number;
 }
 
+export interface DigestAiLaunchPayload {
+  prompt: string;
+  presetTag?: string;
+  focusPlayerId?: string;
+}
+
 interface LeaderboardViewProps {
   players: PlayerSummary[];
+  commentsByPlayer?: Record<string, CommentRecord[]>;
+  rooms?: MatchRoom[];
+  roomHistory?: MatchRoom[];
   currentDate: string;
   resetAt?: string;
   msUntilReset?: number;
@@ -32,8 +57,11 @@ interface LeaderboardViewProps {
   focusArchiveRequest?: ArchiveFocusRequest | null;
   onFocusArchiveHandled?: () => void;
   onToast?: (msg: string) => void;
-  onSelectPlayer: (playerId: string) => void;
+  onSelectPlayer: (playerId: string, options?: { commentId?: string }) => void;
   onViewActivity: (playerId: string) => void;
+  onOpenAiFromDigest?: (payload: DigestAiLaunchPayload) => void;
+  showAiDigest?: boolean;
+  showWeeklyAwards?: boolean;
 }
 
 const SORT_DESC: Record<LeaderboardSort, string> = {
@@ -42,9 +70,37 @@ const SORT_DESC: Record<LeaderboardSort, string> = {
   lowest: '按本周实时均分从低到高排行',
 };
 
+const AWARD_META: Record<
+  WeeklyAwardKind,
+  {
+    shortTitle: string;
+    iconColor: string;
+  }
+> = {
+  most_discussed: { shortTitle: '本周热议', iconColor: 'text-[#C60100]' },
+  brightest_comment: { shortTitle: '最亮神评', iconColor: 'text-[#D97706]' },
+  most_controversial: { shortTitle: '最大争议', iconColor: 'text-[#5856D6]' },
+  park_ironman: { shortTitle: '园区劳模', iconColor: 'text-[#10B981]' },
+};
+
+function renderAwardIcon(kind: WeeklyAwardKind): React.ReactNode {
+  const cls = `w-3.5 h-3.5 shrink-0 ${AWARD_META[kind].iconColor}`;
+  switch (kind) {
+    case 'most_discussed':
+      return <MessageSquare className={cls} strokeWidth={2.1} aria-hidden="true" />;
+    case 'brightest_comment':
+      return <Lightbulb className={cls} strokeWidth={2.1} aria-hidden="true" />;
+    case 'most_controversial':
+      return <Zap className={cls} strokeWidth={2.1} aria-hidden="true" />;
+    case 'park_ironman':
+      return <Award className={cls} strokeWidth={2.1} aria-hidden="true" />;
+  }
+}
+
 const SETTLEMENT_COUNTDOWN_WINDOW_MS = 28 * 60 * 60 * 1000;
 
 let cachedLeaderboardArchives: WeeklyArchiveIndexItem[] | null = null;
+let cachedLeaderboardDigest: AiLeaderboardDigestResponse | null = null;
 
 function mapArchiveTopCommentToRecords(
   player: PlayerSummary,
@@ -71,7 +127,10 @@ function mapArchiveTopCommentToRecords(
 
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   players,
-  currentDate: _currentDate,
+  commentsByPlayer,
+  rooms,
+  roomHistory,
+  currentDate,
   resetAt,
   msUntilReset,
   weeklyArchives,
@@ -81,6 +140,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   onToast,
   onSelectPlayer,
   onViewActivity,
+  onOpenAiFromDigest,
+  showAiDigest = true,
+  showWeeklyAwards = true,
 }) => {
   const [fetchedArchives, setFetchedArchives] = useState<WeeklyArchiveIndexItem[]>(
     () => cachedLeaderboardArchives ?? [],
@@ -89,6 +151,18 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const [selectedWeekKey, setSelectedWeekKey] = useState<string>('current');
   const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
   const [loadingArchive, setLoadingArchive] = useState(false);
+  const currentWeekKey = useMemo(
+    () => (currentDate ? getShanghaiWeekKeyFromDateKey(currentDate) : ''),
+    [currentDate],
+  );
+  const [digest, setDigest] = useState<AiLeaderboardDigestResponse | null>(() => {
+    if (!cachedLeaderboardDigest) return null;
+    if (currentDate && cachedLeaderboardDigest.weekKey !== getShanghaiWeekKeyFromDateKey(currentDate)) {
+      return null;
+    }
+    return cachedLeaderboardDigest;
+  });
+  const [digestExpanded, setDigestExpanded] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [highlightedArchivePlayerId, setHighlightedArchivePlayerId] = useState<string | null>(null);
   const [snapshotTarget, setSnapshotTarget] = useState<{
@@ -223,6 +297,93 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const isArchiveMode = selectedWeekKey !== 'current';
   const activeArchive = isArchiveMode ? archiveCache[selectedWeekKey] ?? null : null;
 
+  // Non-blocking fetch of server-cached AI weekly leaderboard digest (0-noise silent fallback)
+  useEffect(() => {
+    if (isArchiveMode || !showAiDigest) return;
+    if (currentWeekKey) {
+      if (cachedLeaderboardDigest && cachedLeaderboardDigest.weekKey !== currentWeekKey) {
+        cachedLeaderboardDigest = null;
+      }
+      setDigest((prev) => (prev && prev.weekKey !== currentWeekKey ? null : prev));
+    }
+    let active = true;
+    api
+      .getLeaderboardDigest()
+      .then((res) => {
+        if (!active) return;
+        if (
+          res &&
+          (!currentWeekKey || res.weekKey === currentWeekKey) &&
+          (res.headline?.trim() || (Array.isArray(res.highlights) && res.highlights.length > 0))
+        ) {
+          cachedLeaderboardDigest = res;
+          setDigest(res);
+        }
+      })
+      .catch(() => {
+        // Silent 0-noise fallback: keep cached digest if any, never show error noise
+      });
+    return () => {
+      active = false;
+    };
+  }, [isArchiveMode, showAiDigest, currentDate, currentWeekKey]);
+
+  const weeklyAwards = useMemo<WeeklyAwardCard[]>(() => {
+    if (isArchiveMode || !showWeeklyAwards) return [];
+    return computeWeeklyAwards({
+      players,
+      commentsByPlayer,
+      rooms,
+      roomHistory,
+      currentDate,
+    });
+  }, [isArchiveMode, showWeeklyAwards, players, commentsByPlayer, rooms, roomHistory, currentDate]);
+
+  const handleDigestChatClick = () => {
+    if (!digest) return;
+    track('ai_leaderboard_digest_click', {
+      action: 'chat_cta',
+      source: digest.source,
+      source_page: 'leaderboard_digest',
+    });
+    const prompt = digest.headline
+      ? `结合本周园区锐评「${digest.headline}」，帮我展开聊聊这周热度榜亮点球手和下场约球看点`
+      : '帮我锐评一下本周园区热度榜格局和最值得关注的几位球手';
+    onOpenAiFromDigest?.({
+      prompt,
+      presetTag: '榜单锐评',
+    });
+  };
+
+  const handleDigestHighlightClick = (item: AiLeaderboardDigestHighlight) => {
+    if (!onOpenAiFromDigest) return;
+    track('ai_leaderboard_digest_click', {
+      action: 'highlight',
+      badge: item.label ? `${item.badge} ${item.label}` : item.badge,
+      ...(item.playerId ? { player_id: item.playerId } : {}),
+      source_page: 'leaderboard_digest',
+    });
+    const targetName = item.playerNickname?.trim();
+    const badgeTag = item.label ? `${item.badge} ${item.label}` : item.badge;
+    const prompt = targetName
+      ? `结合本周榜单锐评里的「${badgeTag}」：${item.text}，帮我点评一下 ${targetName} 本周的打球表现和评论区热评`
+      : `结合本周榜单锐评里的「${badgeTag}」：${item.text}，帮我接着聊聊这波园区看点`;
+    onOpenAiFromDigest({
+      prompt,
+      presetTag: '榜单锐评',
+      focusPlayerId: item.playerId,
+    });
+  };
+
+  const handleAwardCardClick = (award: WeeklyAwardCard) => {
+    track('leaderboard_award_click', {
+      award: award.kind,
+      player_id: award.playerId,
+      has_comment: Boolean(award.commentId),
+    });
+    onSelectPlayer(award.playerId, award.commentId ? { commentId: award.commentId } : undefined);
+  };
+
   // Scroll to highlighted player and flash red border for 2.4s once archive renders
   useEffect(() => {
     if (!isArchiveMode || !activeArchive) return;
@@ -305,19 +466,19 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       rank: 2,
       player: podiumCandidates[1] ?? null,
       tone: 'text-[#64748B]',
-      ring: 'border-[#CBD5E1]',
+      ring: 'ring-1 ring-black/[0.05] shadow-[0_2px_10px_rgba(0,0,0,0.025)]',
     },
     {
       rank: 1,
       player: podiumCandidates[0] ?? null,
       tone: 'text-[#D97706]',
-      ring: 'border-[#F59E0B]',
+      ring: 'ring-1 ring-[#F59E0B]/40 shadow-[0_4px_18px_rgba(245,158,11,0.09)]',
     },
     {
       rank: 3,
       player: podiumCandidates[2] ?? null,
       tone: 'text-[#B45309]',
-      ring: 'border-[#D97706]/50',
+      ring: 'ring-1 ring-black/[0.05] shadow-[0_2px_10px_rgba(0,0,0,0.025)]',
     },
   ];
 
@@ -389,8 +550,18 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return <DefaultCommentAvatar className="w-7 h-7" />;
   };
 
+  const hasVisibleDigest = !isArchiveMode && showAiDigest && Boolean(digest);
+  const hasVisibleAwards = !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
+  const digestHighlights = useMemo(
+    () => (Array.isArray(digest?.highlights) ? digest.highlights.slice(0, 3) : []),
+    [digest],
+  );
+  const digestCanExpand = Boolean(
+    digest && (digestHighlights.length > 0 || (digest.summary?.trim().length ?? 0) > 46),
+  );
+
   return (
-    <div className="px-3 pt-2.5 pb-6 space-y-2.5">
+    <div className="px-3 pt-2.5 pb-6 space-y-3">
       {/* Compact Unboxed Meta Caption + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
         <h1 className="sr-only">园区实时热度榜</h1>
@@ -468,13 +639,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       )}
 
       {loadingArchive ? (
-        <div className="space-y-2.5">
-          <div className="h-36 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-          <div className="h-24 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+        <div className="space-y-3">
+          <div className="h-40 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
+          <div className="h-32 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
+          <div className="h-24 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
         </div>
       ) : (
         <>
-          {/* Top 3 Podium */}
+          {/* 1. Hero Top 3 Podium (Content First — visible immediately above the fold) */}
           {ranked.length > 0 && (
             <section
               aria-label="前三名球手"
@@ -485,11 +657,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   <article
                     key={player.id}
                     data-archive-player-id={isArchiveMode ? player.id : undefined}
-                    className={`bg-white rounded-2xl border px-2.5 flex flex-col items-center text-center transition-all duration-300 ${
+                    className={`bg-white rounded-[20px] px-2.5 flex flex-col items-center text-center transition-all duration-300 ${
                       isArchiveMode && highlightedArchivePlayerId === player.id
-                        ? 'border-[#C60100] ring-2 ring-[#C60100]/75 bg-[#FFF5F5]'
+                        ? 'ring-2 ring-[#C60100]/80 bg-[#FFF5F5]'
                         : ring
-                    } ${rank === 1 ? 'py-4 shadow-sm' : 'py-3'}`}
+                    } ${rank === 1 ? 'py-4' : 'py-3'}`}
                   >
                     {isArchiveMode ? (
                       <button
@@ -567,24 +739,293 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   <div
                     key={`empty-podium-${rank}`}
                     aria-label={`第${rank}名虚位以待`}
-                    className={`bg-white/60 rounded-2xl border border-dashed border-[#D1D5DB] px-2.5 flex flex-col items-center justify-center text-center ${
+                    className={`bg-white/65 rounded-[20px] border border-dashed border-[#D2D2D7] px-2.5 flex flex-col items-center justify-center text-center ${
                       rank === 1 ? 'py-4 min-h-[158px]' : 'py-3 min-h-[138px]'
                     }`}
                   >
                     <span className={`font-score text-lg font-extrabold leading-none mb-2 opacity-40 ${tone}`}>
                       NO.{rank}
                     </span>
-                    <span className="text-[11px] text-[#9CA3AF]">虚位以待</span>
+                    <span className="text-[11px] text-[#86868B]">虚位以待</span>
                   </div>
                 ),
               )}
             </section>
           )}
 
-          {/* Ranked List */}
+          {/* 2. Unified Apple Sports Pure-White Card: AI Digest + Weekly Awards */}
+          {(hasVisibleDigest || hasVisibleAwards) && (
+            <section
+              aria-label="本周看点"
+              data-testid="leaderboard-weekly-spotlight"
+              className="rounded-[20px] bg-white ring-1 ring-black/[0.05] shadow-[0_2px_12px_rgba(0,0,0,0.03)] overflow-hidden"
+            >
+              {/* Upper Block: Apple Intelligence Style Compact AI Weekly Digest */}
+              {hasVisibleDigest && digest && (
+                <div data-testid="leaderboard-ai-digest" className="px-4 pt-3.5 pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Sparkles
+                        className="w-3.5 h-3.5 text-[#C60100] shrink-0"
+                        strokeWidth={2.1}
+                        aria-hidden="true"
+                      />
+                      <span className="text-[11.5px] font-semibold tracking-[-0.01em] text-[#C60100] shrink-0">
+                        AI 园区锐评
+                      </span>
+                      <span className="text-[11px] text-[#AEAEB2] shrink-0" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-[11px] font-medium text-[#86868B] truncate">
+                        {digest.source === 'ai' ? '本周毒舌周报' : '本周实时速览'}
+                      </span>
+                    </div>
+
+                    {digestCanExpand && (
+                      <button
+                        type="button"
+                        data-testid="leaderboard-digest-toggle"
+                        aria-expanded={digestExpanded}
+                        onClick={() => setDigestExpanded((v) => !v)}
+                        className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[#86868B] hover:text-[#1D1D1F] active:opacity-60 px-1 py-0.5 -mr-1 rounded-md shrink-0 transition-colors cursor-pointer"
+                      >
+                        <span>{digestExpanded ? '收起' : '展开'}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            digestExpanded ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Clickable Headline & Compact 2-Line Summary */}
+                  <div
+                    role={digestCanExpand ? 'button' : undefined}
+                    tabIndex={digestCanExpand ? 0 : undefined}
+                    aria-expanded={digestCanExpand ? digestExpanded : undefined}
+                    onClick={digestCanExpand ? () => setDigestExpanded((v) => !v) : undefined}
+                    onKeyDown={
+                      digestCanExpand
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setDigestExpanded((v) => !v);
+                            }
+                          }
+                        : undefined
+                    }
+                    className={`mt-2 space-y-1 ${
+                      digestCanExpand ? 'cursor-pointer select-none active:opacity-80 transition-opacity' : ''
+                    }`}
+                  >
+                    <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-[#1D1D1F] leading-[1.35]">
+                      {digest.headline}
+                    </h2>
+                    {digest.summary && (
+                      <p
+                        className={`text-[13px] leading-[1.55] text-[#6E6E73] ${
+                          digestExpanded ? '' : 'line-clamp-2'
+                        }`}
+                      >
+                        {digest.summary}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Spring-Animated Expanded Highlights (Full Unclipped Text, Hairline Divided) */}
+                  {digestHighlights.length > 0 && (
+                    <div
+                      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        digestExpanded
+                          ? 'grid-rows-[1fr] opacity-100 mt-3'
+                          : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <div className="border-t border-black/[0.06] divide-y divide-black/[0.05]">
+                          {digestHighlights.map((item, idx) => {
+                            const labelText = item.label?.trim() || item.badge?.trim() || '看点';
+                            const trimmedNick = item.playerNickname?.trim() ?? '';
+                            const trimmedText = item.text?.trim() ?? '';
+                            const shouldPrependNick = Boolean(
+                              trimmedNick && !trimmedText.startsWith(trimmedNick),
+                            );
+                            const rowKey = `${item.badge}-${item.playerId ?? 'p'}-${idx}`;
+
+                            const inner = (
+                              <div className="flex items-start justify-between gap-2.5 w-full">
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] font-semibold text-[#86868B] leading-none">
+                                      {labelText}
+                                    </span>
+                                  </div>
+                                  <p className="text-[13px] text-[#1D1D1F] leading-[1.48] break-words">
+                                    {shouldPrependNick && (
+                                      <strong className="font-semibold mr-1">{trimmedNick}</strong>
+                                    )}
+                                    {trimmedText}
+                                  </p>
+                                </div>
+                                {onOpenAiFromDigest && (
+                                  <ChevronRight
+                                    className="w-3.5 h-3.5 text-[#C7C7CC] group-hover:text-[#C60100] shrink-0 mt-1 transition-colors"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </div>
+                            );
+
+                            if (!onOpenAiFromDigest) {
+                              return (
+                                <div
+                                  key={rowKey}
+                                  data-testid={`leaderboard-digest-highlight-${idx}`}
+                                  className="py-2.5 first:pt-2.5 last:pb-1 text-left"
+                                >
+                                  {inner}
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={rowKey}
+                                type="button"
+                                data-testid={`leaderboard-digest-highlight-${idx}`}
+                                onClick={() => handleDigestHighlightClick(item)}
+                                className="w-full py-2.5 first:pt-2.5 last:pb-1 text-left active:opacity-65 transition-opacity group cursor-pointer"
+                              >
+                                {inner}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Footer Action Row: Subtle Disclosure Hint + Apple Text Link */}
+                  {(onOpenAiFromDigest || (!digestExpanded && digestHighlights.length > 0)) && (
+                    <div className="mt-2.5 pt-2 border-t border-black/[0.04] flex items-center justify-between gap-2">
+                      {!digestExpanded && digestHighlights.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setDigestExpanded(true)}
+                          className="text-[11.5px] text-[#86868B] hover:text-[#1D1D1F] active:opacity-60 transition-colors cursor-pointer"
+                        >
+                          查看 {digestHighlights.length} 条球手锐评
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#AEAEB2]">实时汇总本周园区动态</span>
+                      )}
+
+                      {onOpenAiFromDigest && (
+                        <button
+                          type="button"
+                          data-testid="leaderboard-digest-chat-btn"
+                          onClick={handleDigestChatClick}
+                          className="text-[12.5px] font-medium text-[#C60100] hover:opacity-75 active:opacity-55 inline-flex items-center gap-0.5 shrink-0 transition-opacity cursor-pointer"
+                        >
+                          <span>继续问 AI</span>
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Lower Block: Apple Fitness 2-Column Inset Weekly Awards Grid */}
+              {hasVisibleAwards && (
+                <div
+                  data-testid="leaderboard-weekly-awards"
+                  className={`px-3.5 pb-3.5 ${
+                    hasVisibleDigest ? 'pt-3 border-t border-black/[0.06]' : 'pt-3.5'
+                  }`}
+                >
+                  <div className="px-0.5 pb-2 flex items-center justify-between gap-2">
+                    <h2 className="text-[12px] font-semibold tracking-[-0.01em] text-[#86868B] leading-none">
+                      本周荣誉
+                    </h2>
+                    <span className="text-[11px] text-[#AEAEB2] leading-none">
+                      轻点直达详情
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {weeklyAwards.map((award, idx) => {
+                      const spanFull =
+                        weeklyAwards.length === 1 || (weeklyAwards.length === 3 && idx === 0);
+                      const meta = AWARD_META[award.kind];
+                      return (
+                        <button
+                          key={award.kind}
+                          type="button"
+                          data-testid={`leaderboard-award-${award.kind}`}
+                          onClick={() => handleAwardCardClick(award)}
+                          className={`rounded-[14px] bg-[#F5F5F7]/90 hover:bg-[#EFEFF2] active:scale-[0.98] px-3 py-2.5 flex flex-col justify-between gap-2 text-left transition-all cursor-pointer ${
+                            spanFull ? 'col-span-2' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#6E6E73] leading-none min-w-0 truncate">
+                              {renderAwardIcon(award.kind)}
+                              <span className="truncate">{meta.shortTitle}</span>
+                            </span>
+                            <ChevronRight
+                              className="w-3.5 h-3.5 text-[#C7C7CC] shrink-0"
+                              aria-hidden="true"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <PlayerAvatar
+                              nickname={award.playerNickname}
+                              jerseyNumber={award.playerJerseyNumber}
+                              avatarBg={award.playerAvatarBg}
+                              avatarPreset={award.playerAvatarPreset}
+                              role={award.playerRole}
+                              size="xs"
+                              shape="circle"
+                            />
+                            <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#1D1D1F] truncate">
+                              {award.playerNickname}
+                            </span>
+                            <span className="text-[10.5px] text-[#AEAEB2] font-score shrink-0">
+                              #{award.playerJerseyNumber}
+                            </span>
+                          </div>
+
+                          <div className="space-y-0.5 min-w-0">
+                            <p
+                              className={`text-[12.5px] font-medium text-[#1D1D1F] leading-[1.35] ${
+                                award.kind === 'brightest_comment' || spanFull
+                                  ? 'line-clamp-2'
+                                  : 'truncate'
+                              }`}
+                            >
+                              {award.headline}
+                            </p>
+                            <p className="text-[11px] text-[#86868B] truncate tabular-nums">
+                              {award.subtitle}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 3. Ranked List (#4+) */}
           <section
             aria-label="完整排行榜"
-            className="bg-white rounded-2xl border border-[#E6E8EC] divide-y divide-[#F0F2F5] overflow-hidden"
+            className="bg-white rounded-[20px] ring-1 ring-black/[0.05] shadow-[0_2px_10px_rgba(0,0,0,0.025)] divide-y divide-black/[0.05] overflow-hidden"
           >
             {rest.map((player, idx) => {
               const rank = podiumCandidates.length + idx + 1;

@@ -15,13 +15,16 @@ import { api, setAuthToken } from '../lib/api';
 import { setTrackingEnabled } from '../lib/track';
 import type { DevInstallMockMode } from '../lib/usePWAInstall';
 import { isDiningRoom, isRosterUser, sortLeaderboard } from '../shared/scoring';
-import type {
-  AiPublicStatus,
-  BootstrapResponse,
-  MatchRoom,
-  PlayerSummary,
-  PublicPlayer,
+import {
+  DEFAULT_SITE_FEATURE_FLAGS,
+  type AiPublicStatus,
+  type BootstrapResponse,
+  type MatchRoom,
+  type PlayerSummary,
+  type PublicPlayer,
+  type SiteFeatureFlags,
 } from '../shared/types';
+import { AdminFeatureFlagsPanel } from './admin/AdminFeatureFlagsPanel';
 import { AiDashboard } from './admin/ai/AiDashboard';
 import { AiAdminProvider, useAiAdminContext } from './admin/ai/useAiAdmin';
 import {
@@ -30,7 +33,7 @@ import {
   type AnalyticsSectionKey,
   useAnalyticsAdminContext,
 } from './admin/analytics';
-import { PillTabs, Toggle } from './admin/ui';
+import { PillTabs } from './admin/ui';
 import { UsersGrid } from './admin/users/UsersGrid';
 import { AdminUsersProvider } from './admin/users/useAdminUsers';
 import { AdminUsersPanel } from './AdminUsersPanel';
@@ -44,6 +47,7 @@ interface ProfileViewProps {
   rooms: MatchRoom[];
   aiStatus: AiPublicStatus;
   installBannerEnabled?: boolean;
+  featureFlags?: SiteFeatureFlags;
   countdownText: string;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onLogout: () => void;
@@ -56,12 +60,12 @@ interface ProfileViewProps {
   onSelectDevInstallMock?: (mode: DevInstallMockMode) => void;
 }
 
-type SuperAdminMainTab = 'users' | 'ai' | 'analytics';
+type SuperAdminMainTab = 'users' | 'ai' | 'analytics' | 'flags';
 
 interface SuperAdminWorkspaceBridgeProps {
   currentUser: PublicPlayer;
   aiStatus: AiPublicStatus;
-  installBannerEnabled: boolean;
+  featureFlags: SiteFeatureFlags;
   activeTab: SuperAdminMainTab;
   onTabChange: (next: SuperAdminMainTab) => void;
   onDataUpdate: (next: BootstrapResponse) => void;
@@ -75,7 +79,7 @@ interface SuperAdminWorkspaceBridgeProps {
 const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
   currentUser,
   aiStatus,
-  installBannerEnabled,
+  featureFlags,
   activeTab,
   onTabChange,
   onDataUpdate,
@@ -88,34 +92,15 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
   const { disabledUserIds, syncDisabledUserIds, config } = useAiAdminContext();
   const { config: analyticsConfig } = useAnalyticsAdminContext();
   const [analyticsSection, setAnalyticsSection] = useState<AnalyticsSectionKey>('overview');
-  const [togglingInstallBanner, setTogglingInstallBanner] = useState(false);
 
   const isSuperAdmin = currentUser.role === 'super_admin';
   const effectiveTab: SuperAdminMainTab =
-    activeTab === 'analytics' && !isSuperAdmin ? 'users' : activeTab;
+    (activeTab === 'analytics' || activeTab === 'flags') && !isSuperAdmin ? 'users' : activeTab;
 
   const bubbleEnabled = config ? config.bubbleEnabled : aiStatus.bubbleEnabled;
   const analyticsTrackingEnabled = analyticsConfig?.trackingEnabled ?? true;
   const isAiTab = effectiveTab === 'ai';
   const isAnalyticsTab = effectiveTab === 'analytics';
-
-  const handleToggleInstallBanner = async (next: boolean) => {
-    if (!isSuperAdmin || togglingInstallBanner) return;
-    setTogglingInstallBanner(true);
-    try {
-      const res = await api.adminUpdateSiteConfig({ installBannerEnabled: next });
-      onDataUpdate(res.bootstrap);
-      onToast(
-        res.installBannerEnabled
-          ? '已开启桌面安装引导条（仍按 7 天冷却规则展示）'
-          : '已全局关闭桌面安装引导条，所有用户不再显示',
-      );
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : '更新桌面安装引导开关失败');
-    } finally {
-      setTogglingInstallBanner(false);
-    }
-  };
 
   return (
     <AdminUsersProvider
@@ -165,34 +150,9 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
               </button>
             </div>
           </div>
-
-          {isSuperAdmin && (
-            <div className="mt-3.5 pt-3 border-t border-[#E6E8EC]/70 flex items-center justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-1.5">
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    installBannerEnabled ? 'bg-[#10B981]' : 'bg-[#9CA3AF]'
-                  }`}
-                />
-                <p className="text-[13.5px] font-bold text-[#141518] truncate">
-                  桌面安装引导条
-                </p>
-              </div>
-              <Toggle
-                checked={installBannerEnabled}
-                disabled={togglingInstallBanner}
-                loading={togglingInstallBanner}
-                ariaLabel="桌面安装引导条开关"
-                dataTestId="super-admin-install-banner-toggle"
-                size="sm"
-                onChange={(next) => void handleToggleInstallBanner(next)}
-              />
-            </div>
-          )}
         </section>
 
-        {/* Main Workspace Tabs: Users / AI / Analytics */}
+        {/* Main Workspace Tabs: Users / AI / Analytics / Feature Flags */}
         <PillTabs<SuperAdminMainTab>
           layoutId="super-admin-main-tab"
           fullWidth
@@ -205,31 +165,20 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
             {
               value: 'ai',
               label: (
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1">
                   <span>AI</span>
                   <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                    aria-label={bubbleEnabled ? 'AI已开启' : 'AI已关闭'}
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       isAiTab
-                        ? 'bg-white/20 text-white'
+                        ? bubbleEnabled
+                          ? 'bg-[#4ADE80]'
+                          : 'bg-white/60'
                         : bubbleEnabled
-                          ? 'bg-[#DCFCE7] text-[#15803D]'
-                          : 'bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(20,21,24,0.06)]'
+                          ? 'bg-[#16A34A]'
+                          : 'bg-[#9CA3AF]'
                     }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isAiTab
-                          ? bubbleEnabled
-                            ? 'bg-[#4ADE80]'
-                            : 'bg-white/60'
-                          : bubbleEnabled
-                            ? 'bg-[#16A34A]'
-                            : 'bg-[#9CA3AF]'
-                      }`}
-                    />
-                    <span>{bubbleEnabled ? '已开启' : '已关闭'}</span>
-                  </span>
+                  />
                 </span>
               ),
             },
@@ -238,33 +187,26 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
                   {
                     value: 'analytics' as const,
                     label: (
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1">
                         <span>统计</span>
                         <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                          aria-label={analyticsTrackingEnabled ? '埋点已开启' : '埋点已关闭'}
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                             isAnalyticsTab
-                              ? 'bg-white/20 text-white'
+                              ? analyticsTrackingEnabled
+                                ? 'bg-[#4ADE80]'
+                                : 'bg-white/60'
                               : analyticsTrackingEnabled
-                                ? 'bg-[#DCFCE7] text-[#15803D]'
-                                : 'bg-white text-[#6B7280] shadow-[0_1px_2px_rgba(20,21,24,0.06)]'
+                                ? 'bg-[#16A34A]'
+                                : 'bg-[#9CA3AF]'
                           }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              isAnalyticsTab
-                                ? analyticsTrackingEnabled
-                                  ? 'bg-[#4ADE80]'
-                                  : 'bg-white/60'
-                                : analyticsTrackingEnabled
-                                  ? 'bg-[#16A34A]'
-                                  : 'bg-[#9CA3AF]'
-                            }`}
-                          />
-                          <span>{analyticsTrackingEnabled ? '已开启' : '已关闭'}</span>
-                        </span>
+                        />
                       </span>
                     ),
+                  },
+                  {
+                    value: 'flags' as const,
+                    label: '开关',
                   },
                 ]
               : []),
@@ -277,6 +219,13 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
           <div className="-mx-3 -mt-1 -mb-4">
             <AiDashboard />
           </div>
+        ) : effectiveTab === 'flags' ? (
+          <AdminFeatureFlagsPanel
+            featureFlags={featureFlags}
+            bubbleEnabled={bubbleEnabled}
+            onDataUpdate={onDataUpdate}
+            onToast={onToast}
+          />
         ) : (
           <div className="-mx-3 -mt-1 -mb-4">
             <AnalyticsDashboard
@@ -298,6 +247,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   rooms,
   aiStatus,
   installBannerEnabled = true,
+  featureFlags,
   countdownText,
   onOpenAuth,
   onLogout,
@@ -498,7 +448,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <SuperAdminWorkspaceBridge
               currentUser={currentUser}
               aiStatus={aiStatus}
-              installBannerEnabled={installBannerEnabled}
+              featureFlags={
+                featureFlags ?? { ...DEFAULT_SITE_FEATURE_FLAGS, installBannerEnabled }
+              }
               activeTab={superAdminTab}
               onTabChange={setSuperAdminTab}
               onDataUpdate={onDataUpdate}

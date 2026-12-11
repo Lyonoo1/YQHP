@@ -20,31 +20,38 @@ import {
   starsToHupuScore,
   type ParsedRoomInviteLink,
 } from './shared/scoring';
-import type {
-  AiPublicStatus,
-  BootstrapResponse,
-  CommentRecord,
-  DailyCommentPromptPack,
-  LeaderboardSort,
-  PlayerPatchResponse,
-  PlayerSummary,
-  PublicPlayer,
-  UserNotification,
+import {
+  DEFAULT_SITE_FEATURE_FLAGS,
+  type AiPublicStatus,
+  type BootstrapResponse,
+  type CommentRecord,
+  type DailyCommentPromptPack,
+  type LeaderboardSort,
+  type PlayerPatchResponse,
+  type PlayerSummary,
+  type PublicPlayer,
+  type SiteFeatureFlags,
+  type UserNotification,
 } from './shared/types';
-import { AiChatSheet } from './components/AiChatSheet';
+import { AiChatSheet, type AiChatLaunchIntent } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
 import { CommentPosterModal } from './components/CommentPosterModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InstallGuideModal } from './components/InstallGuideModal';
 import { InstallLightBanner } from './components/InstallLightBanner';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
-import { LeaderboardView, type ArchiveFocusRequest } from './components/LeaderboardView';
+import {
+  LeaderboardView,
+  type ArchiveFocusRequest,
+  type DigestAiLaunchPayload,
+} from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
 import { PlayerDetailSheet, type CommentFocusTarget } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
 import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
+import { getStarTierBadge } from './components/StarRating';
 import {
   RATING_QUICK_FILTER_OPTIONS,
   type RatingQuickFilter,
@@ -57,9 +64,9 @@ import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
 const LEADERBOARD_HEADER_TABS: { key: LeaderboardSort; label: string }[] = [
-  { key: 'heat', label: '综合热度' },
+  { key: 'heat', label: '热度榜' },
   { key: 'highest', label: '高分榜' },
-  { key: 'lowest', label: '呼吸权' },
+  { key: 'lowest', label: '铁匠榜' },
 ];
 
 const DEFAULT_AI_STATUS: AiPublicStatus = {
@@ -180,11 +187,22 @@ export default function App() {
   const [msLeft, setMsLeft] = useState<number>(0);
   const [emblemFailed, setEmblemFailed] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
-  const installBannerEnabled = data ? data.installBannerEnabled !== false : false;
+  const featureFlags = useMemo<SiteFeatureFlags>(
+    () => ({
+      ...DEFAULT_SITE_FEATURE_FLAGS,
+      ...(data?.featureFlags ?? {}),
+      installBannerEnabled: data
+        ? (data.featureFlags?.installBannerEnabled ?? data.installBannerEnabled) !== false
+        : false,
+    }),
+    [data],
+  );
+  const installBannerEnabled = featureFlags.installBannerEnabled;
   const pwaInstall = usePWAInstall({ bannerEnabled: installBannerEnabled });
   const [aiPrefs, setAiPrefs] = useState<AiUserPreferences>(() => ({ ...DEFAULT_AI_PREFERENCES }));
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [aiChatSourcePage, setAiChatSourcePage] = useState<string>('tab_ratings');
+  const [aiChatLaunchIntent, setAiChatLaunchIntent] = useState<AiChatLaunchIntent | null>(null);
   const [ratingSearchQuery, setRatingSearchQuery] = useState('');
   const [ratingQuickFilter, setRatingQuickFilter] = useState<RatingQuickFilter | null>(null);
   const [ratingSearchFocused, setRatingSearchFocused] = useState(false);
@@ -644,10 +662,11 @@ export default function App() {
         const patch = await api.ratePlayerCompact(player.id, stars, undefined, false);
         handlePlayerPatch(patch);
         const score = starsToHupuScore(stars);
+        const tier = getStarTierBadge(stars);
         showToast(
           wasRatedToday
-            ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
-            : `已给 ${player.nickname} 打出今日 ${score} 分`,
+            ? `已更新 ${player.nickname} 为 ${score}分 · ${tier.shortTag}`
+            : `已给 ${player.nickname} 打 ${score}分 · ${tier.shortTag}`,
           {
             actionLabel: '撤销',
             onAction: () => {
@@ -668,6 +687,22 @@ export default function App() {
       }
     },
     [data?.currentUser, handlePlayerPatch, handleUndoDirectCardRate, openAuth, showToast],
+  );
+
+  const handleLikeFeedTopComment = useCallback(
+    async (_player: PlayerSummary, commentId: string) => {
+      if (!data?.currentUser) {
+        openAuth('login');
+        return;
+      }
+      try {
+        const patch = await api.toggleCommentLikeCompact(commentId, { surface: 'feed' });
+        handlePlayerPatch(patch);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '点亮失败，请稍后重试');
+      }
+    },
+    [data?.currentUser, handlePlayerPatch, openAuth, showToast],
   );
 
   const handleNotificationsMarkedRead = useCallback(
@@ -876,6 +911,66 @@ export default function App() {
   const aiAvailableForCurrentUser = Boolean(
     data?.currentUser && aiStatus.bubbleEnabled && (isSuperAdminUser || !aiStatus.userDisabled),
   );
+  const aiSceneEntryVisible = Boolean(
+    aiStatus.bubbleEnabled && (!data?.currentUser || isSuperAdminUser || !aiStatus.userDisabled),
+  );
+
+  const launchAiChatWithContext = useCallback(
+    (payload: {
+      prompt: string;
+      presetTag?: string;
+      focusPlayerId?: string;
+      sourcePage: string;
+      autoSend?: boolean;
+    }) => {
+      if (!data?.currentUser) {
+        showToast('登录后即可与 AI 球探对话');
+        openAuth('login');
+        return;
+      }
+      if (!aiAvailableForCurrentUser) {
+        showToast('AI 球探暂未对当前账号开放');
+        return;
+      }
+      setAiChatSourcePage(payload.sourcePage);
+      setAiChatLaunchIntent((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        prompt: payload.prompt,
+        presetTag: payload.presetTag,
+        focusPlayerId: payload.focusPlayerId,
+        sourcePage: payload.sourcePage,
+        autoSend: payload.autoSend ?? true,
+      }));
+      setAiChatOpen(true);
+    },
+    [aiAvailableForCurrentUser, data?.currentUser, openAuth, showToast],
+  );
+
+  const handleAskAiAboutPlayer = useCallback(
+    (player: PlayerSummary) => {
+      launchAiChatWithContext({
+        prompt: `帮我结合本周数据和评论区热评，锐评一下 ${player.nickname}（#${player.jerseyNumber}）的球场表现和优缺点`,
+        presetTag: '球员球探',
+        focusPlayerId: player.id,
+        sourcePage: 'player_detail_scout',
+        autoSend: true,
+      });
+    },
+    [launchAiChatWithContext],
+  );
+
+  const handleOpenAiFromDigest = useCallback(
+    (payload: DigestAiLaunchPayload) => {
+      launchAiChatWithContext({
+        prompt: payload.prompt,
+        presetTag: payload.presetTag ?? '榜单锐评',
+        focusPlayerId: payload.focusPlayerId,
+        sourcePage: 'leaderboard_digest',
+        autoSend: true,
+      });
+    },
+    [launchAiChatWithContext],
+  );
 
   useEffect(() => {
     if (!currentUserId) {
@@ -922,13 +1017,13 @@ export default function App() {
     <div className="fixed inset-0 z-10 w-full bg-white sm:bg-[#E9ECEF] flex justify-center">
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
       <header className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe">
-        <div className="h-[52px] px-4 flex items-center justify-between gap-3">
+        <div className="h-[52px] px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-2.5">
           {/* Left Brand Emblem */}
           <button
             type="button"
             onClick={() => setActiveTab('ratings')}
             aria-label="园区虎扑首页"
-            className="flex items-center gap-2 min-h-[44px] whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 sm:gap-2 min-h-[44px] whitespace-nowrap shrink-0"
           >
             {!emblemFailed ? (
               <span className="w-[24px] h-[36px] rounded-[6px] bg-white p-[1.5px] inline-flex shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.12)]">
@@ -950,7 +1045,7 @@ export default function App() {
               </span>
             )}
             {(activeTab === 'rooms' || activeTab === 'profile') && (
-              <span className="text-[16px] font-bold tracking-tight leading-none">
+              <span className="text-[15px] sm:text-[16px] font-bold tracking-tight leading-none">
                 {activeTab === 'rooms' ? '约球房' : '园区虎扑'}
               </span>
             )}
@@ -960,7 +1055,7 @@ export default function App() {
           {activeTab === 'ratings' && (
             <div className="relative flex-1 min-w-0 flex items-center">
               <Search
-                className="w-4 h-4 text-[#8E8E93] absolute left-3 pointer-events-none"
+                className="w-3.5 h-3.5 text-[#8E8E93] absolute left-2.5 pointer-events-none"
                 strokeWidth={2}
                 aria-hidden="true"
               />
@@ -976,8 +1071,8 @@ export default function App() {
                 onFocus={() => setRatingSearchFocused(true)}
                 onBlur={() => setRatingSearchFocused(false)}
                 onChange={(e) => setRatingSearchQuery(e.target.value)}
-                placeholder="搜索球手昵称或球号"
-                className="w-full h-9 pl-9 pr-9 rounded-full bg-white/95 text-[13.5px] leading-none text-[#141518] placeholder:text-[#8E8E93] focus:outline-none focus:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-colors [&::-webkit-search-cancel-button]:appearance-none"
+                placeholder="搜球手昵称或球号"
+                className="w-full h-8 pl-8 pr-8 rounded-full bg-white/95 text-[13px] leading-none text-[#141518] placeholder:text-[#8E8E93] focus:outline-none focus:bg-white shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-colors [&::-webkit-search-cancel-button]:appearance-none"
               />
               {ratingSearchQuery && (
                 <button
@@ -985,7 +1080,7 @@ export default function App() {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setRatingSearchQuery('')}
                   aria-label="清空搜索"
-                  className="absolute right-0 w-9 h-9 flex items-center justify-center group"
+                  className="absolute right-0 w-8 h-8 flex items-center justify-center group"
                 >
                   <span className="w-4 h-4 rounded-full bg-[#8E8E93]/20 group-hover:bg-[#8E8E93]/35 text-[#6E6E73] flex items-center justify-center transition-colors">
                     <X className="w-2.5 h-2.5" strokeWidth={2.5} aria-hidden="true" />
@@ -996,45 +1091,68 @@ export default function App() {
           )}
 
           {activeTab === 'leaderboard' && (
-            <div
-              role="tablist"
-              aria-label="排行榜排序方式"
-              className="relative flex-1 min-w-0 h-9 p-[3px] rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] grid grid-cols-3 items-center"
-            >
-              <span
-                aria-hidden="true"
-                style={{ transform: `translateX(${activeLeaderboardIndex * 100}%)` }}
-                className="pointer-events-none absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
-              />
-              {LEADERBOARD_HEADER_TABS.map((tab) => {
-                const active = leaderboardSort === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    data-testid={`leaderboard-tab-${tab.key}`}
-                    aria-selected={active}
-                    onClick={() => {
-                      track('leaderboard_dimension_switch', { sort: tab.key });
-                      setLeaderboardSort(tab.key);
-                    }}
-                    className={`relative z-10 h-full rounded-full text-[12.5px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
-                      active
-                        ? 'text-[#C60100] font-semibold'
-                        : 'text-white/90 hover:text-white font-medium'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+            <div className="flex-1 min-w-0 flex items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="排行榜排序方式"
+                className="relative flex-1 min-w-0 h-8 p-[2.5px] rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] grid grid-cols-3 items-center"
+              >
+                <span
+                  aria-hidden="true"
+                  style={{ transform: `translateX(${activeLeaderboardIndex * 100}%)` }}
+                  className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+                />
+                {LEADERBOARD_HEADER_TABS.map((tab) => {
+                  const active = leaderboardSort === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      data-testid={`leaderboard-tab-${tab.key}`}
+                      aria-selected={active}
+                      onClick={() => {
+                        track('leaderboard_dimension_switch', { sort: tab.key, surface: 'header' });
+                        setLeaderboardSort(tab.key);
+                      }}
+                      className={`relative z-10 h-full rounded-full text-[11.5px] sm:text-[12px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
+                        active
+                          ? 'text-[#C60100] font-semibold'
+                          : 'text-white/90 hover:text-white font-medium'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {aiAvailableForCurrentUser && featureFlags.aiHeaderLeaderboard && (
+                <button
+                  type="button"
+                  data-testid="leaderboard-ai-btn"
+                  data-track="click_header_ai"
+                  data-track-props='{"source_page":"tab_leaderboard","entry":"leaderboard_header"}'
+                  onClick={() => {
+                    setAiChatSourcePage('tab_leaderboard');
+                    track('ai_bubble_click', {
+                      entry: 'leaderboard_header',
+                      source_page: 'tab_leaderboard',
+                    });
+                    setAiChatOpen(true);
+                  }}
+                  aria-label="打开 AI 球探对话"
+                  className="w-8 h-8 rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] hover:bg-white/25 active:scale-95 flex items-center justify-center shrink-0 transition-all"
+                >
+                  <Sparkles className="w-4 h-4 text-white" strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
 
           {activeTab === 'rooms' && (
             <div className="flex items-center gap-1.5 ml-auto shrink-0">
-              {aiAvailableForCurrentUser && (
+              {aiAvailableForCurrentUser && featureFlags.aiHeaderRooms && (
                 <button
                   type="button"
                   data-testid="rooms-ai-btn"
@@ -1084,7 +1202,10 @@ export default function App() {
                 activeTab === 'ratings' ? '-ml-2' : ''
               }`}
             >
-              {aiAvailableForCurrentUser && (
+              {aiAvailableForCurrentUser &&
+                (activeTab === 'profile'
+                  ? featureFlags.aiHeaderProfile
+                  : featureFlags.aiHeaderRatings) && (
                 <button
                   type="button"
                   data-testid="header-ai-btn"
@@ -1247,6 +1368,7 @@ export default function App() {
                     setSelectedPlayerId(id);
                   }}
                   onQuickRate={handleDirectCardRate}
+                  onLikeTopComment={handleLikeFeedTopComment}
                   onOpenCommentComposer={handleOpenCommentComposer}
                   onRequireAuth={handleRequireLogin}
                   onViewActivity={(id) => setActivityPlayerId(id)}
@@ -1282,6 +1404,9 @@ export default function App() {
               {activeTab === 'leaderboard' && (
                 <LeaderboardView
                   players={data.players}
+                  commentsByPlayer={data.commentsByPlayer}
+                  rooms={data.rooms}
+                  roomHistory={data.roomHistory ?? []}
                   currentDate={data.currentDate}
                   resetAt={data.resetAt}
                   msUntilReset={data.msUntilReset}
@@ -1290,8 +1415,25 @@ export default function App() {
                   focusArchiveRequest={focusArchiveRequest}
                   onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
                   onToast={showToast}
-                  onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onSelectPlayer={(id, opts) => {
+                    if (opts?.commentId) {
+                      setFocusCommentTarget((prev) => ({
+                        commentId: opts.commentId,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }));
+                    } else {
+                      setFocusCommentTarget(null);
+                    }
+                    setSelectedPlayerId(id);
+                  }}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  showAiDigest={aiStatus.bubbleEnabled && featureFlags.aiLeaderboardDigest}
+                  showWeeklyAwards={featureFlags.leaderboardAwards}
+                  onOpenAiFromDigest={
+                    aiSceneEntryVisible && featureFlags.aiLeaderboardDigest
+                      ? handleOpenAiFromDigest
+                      : undefined
+                  }
                 />
               )}
 
@@ -1321,7 +1463,8 @@ export default function App() {
                   players={data.players}
                   rooms={data.rooms}
                   aiStatus={aiStatus}
-                  installBannerEnabled={data.installBannerEnabled !== false}
+                  installBannerEnabled={featureFlags.installBannerEnabled}
+                  featureFlags={featureFlags}
                   countdownText={countdownText}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
@@ -1467,6 +1610,10 @@ export default function App() {
             onPlayerPatch={handlePlayerPatch}
             onToast={showToast}
             onViewActivity={handleViewActivity}
+            aiAvailable={aiSceneEntryVisible}
+            showAiScout={aiSceneEntryVisible && featureFlags.aiPlayerDetailScout}
+            showAiCommentAssist={aiSceneEntryVisible && featureFlags.aiCommentAssist}
+            onAskAiAboutPlayer={handleAskAiAboutPlayer}
             backLabel={notificationsOpen ? '返回消息提醒' : '返回球员列表'}
           />
         )}
@@ -1546,6 +1693,8 @@ export default function App() {
           <AiChatSheet
             open={aiChatOpen}
             sourcePage={aiChatSourcePage}
+            launchIntent={aiChatLaunchIntent}
+            onLaunchIntentConsumed={() => setAiChatLaunchIntent(null)}
             currentUser={data.currentUser}
             players={data.players}
             rooms={data.rooms}

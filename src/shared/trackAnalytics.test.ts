@@ -1155,3 +1155,262 @@ test('buildMembersAnalytics computes full-site member ranking, merges anonymous 
     assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
   }
 });
+
+test('registers 5 new events and maps new AI source pages & entry labels accurately', () => {
+  assert.deepEqual(getEventDef('ai_leaderboard_digest_click'), {
+    name: 'ai_leaderboard_digest_click',
+    label: '点击榜单AI锐评',
+    category: 'feature',
+    module: 'ai',
+  });
+  assert.deepEqual(getEventDef('ai_player_scout_open'), {
+    name: 'ai_player_scout_open',
+    label: '详情页唤起AI球探',
+    category: 'feature',
+    module: 'ai',
+  });
+  assert.deepEqual(getEventDef('ai_comment_assist_open'), {
+    name: 'ai_comment_assist_open',
+    label: '触发AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  });
+  assert.deepEqual(getEventDef('ai_comment_assist_pick'), {
+    name: 'ai_comment_assist_pick',
+    label: '采纳AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  });
+  assert.deepEqual(getEventDef('leaderboard_award_click'), {
+    name: 'leaderboard_award_click',
+    label: '点击荣誉看板卡片',
+    category: 'feature',
+    module: 'other',
+  });
+
+  assert.equal(resolveAiSourcePage({ props: { entry: 'leaderboard_digest' } }), 'leaderboard_digest');
+  assert.equal(resolveAiSourcePage({ props: { entry: 'player_detail_scout' } }), 'player_detail_scout');
+  assert.equal(resolveAiSourcePage({ props: { entry: 'player_detail_assist' } }), 'player_detail_assist');
+  assert.equal(resolveAiSourcePage({ props: { entry: 'sheet_player_detail' } }), 'sheet_player_detail');
+  assert.equal(resolveAiSourcePage({ props: { entry: 'leaderboard_header' } }), 'tab_leaderboard');
+
+  assert.equal(getAiSourcePageLabel('sheet_player_detail'), '球员详情页');
+  assert.equal(getAiSourcePageLabel('leaderboard_digest'), '榜单 AI 锐评');
+  assert.equal(getAiSourcePageLabel('player_detail_scout'), '详情页 AI 球探');
+  assert.equal(getAiSourcePageLabel('player_detail_assist'), '详情页 AI 帮写');
+  assert.equal(getAiSourcePageLabel('tab_leaderboard'), '热度榜页');
+});
+
+test('aggregates likeSurfaces and aiScenes with backward compatibility for legacy snapshots', () => {
+  const dateKey = '2026-12-10';
+  const baseTs = Date.parse('2026-12-10T04:00:00.000Z');
+  const nowMs = Date.parse('2026-12-10T06:00:00.000Z');
+
+  const events: TrackEvent[] = [
+    // Likes across all surfaces
+    makeEvent({
+      ts: baseTs + 1000,
+      event: 'rating_comment_like',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      source: 'server',
+      props: { surface: 'feed' },
+    }),
+    makeEvent({
+      ts: baseTs + 1100,
+      event: 'rating_comment_like',
+      device_id: 'd2',
+      user_id: 'u2',
+      session_id: 's2',
+      source: 'server',
+      props: { surface: 'feed' },
+    }),
+    makeEvent({
+      ts: baseTs + 1200,
+      event: 'rating_comment_like',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      source: 'server',
+      props: { surface: 'detail' },
+    }),
+    makeEvent({
+      ts: baseTs + 1300,
+      event: 'rating_comment_like',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      source: 'server',
+      props: { surface: 'detail_dbltap' },
+    }),
+    makeEvent({
+      ts: baseTs + 1400,
+      event: 'rating_comment_like',
+      device_id: 'd3',
+      user_id: 'u3',
+      session_id: 's3',
+      source: 'server',
+    }),
+
+    // New AI scene events + session attribution into aiScout
+    makeEvent({
+      ts: baseTs + 2000,
+      event: 'ai_player_scout_open',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      page: 'sheet_player_detail',
+    }),
+    makeEvent({
+      ts: baseTs + 2100,
+      event: 'ai_chat_open',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      page: 'sheet_ai_chat',
+    }),
+    makeEvent({
+      ts: baseTs + 2200,
+      event: 'ai_message_send',
+      device_id: 'd1',
+      user_id: 'u1',
+      session_id: 's1',
+      source: 'server',
+    }),
+    makeEvent({
+      ts: baseTs + 3000,
+      event: 'ai_comment_assist_open',
+      device_id: 'd2',
+      user_id: 'u2',
+      session_id: 's2',
+      page: 'sheet_player_detail',
+    }),
+    makeEvent({
+      ts: baseTs + 3100,
+      event: 'ai_comment_assist_open',
+      device_id: 'd2',
+      user_id: 'u2',
+      session_id: 's2',
+      page: 'sheet_player_detail',
+    }),
+    makeEvent({
+      ts: baseTs + 3200,
+      event: 'ai_comment_assist_pick',
+      device_id: 'd2',
+      user_id: 'u2',
+      session_id: 's2',
+      page: 'sheet_player_detail',
+      props: { style: '整活' },
+    }),
+    makeEvent({
+      ts: baseTs + 4000,
+      event: 'ai_leaderboard_digest_click',
+      device_id: 'd3',
+      user_id: 'u3',
+      session_id: 's3',
+      page: 'tab_leaderboard',
+    }),
+    makeEvent({
+      ts: baseTs + 4500,
+      event: 'leaderboard_award_click',
+      device_id: 'd3',
+      user_id: 'u3',
+      session_id: 's3',
+      page: 'tab_leaderboard',
+      props: { award: 'hot_topic' },
+    }),
+    makeEvent({
+      ts: baseTs + 4600,
+      event: 'leaderboard_award_click',
+      device_id: 'd4',
+      role: 'anonymous',
+      session_id: 's4',
+      page: 'tab_leaderboard',
+      props: { award: 'top_comment' },
+    }),
+  ];
+
+  const todaySnap = aggregateDayEvents(dateKey, events, {});
+  assert.equal(todaySnap.version, 2);
+
+  // Legacy snapshot from earlier in the same week without likeSurfaces or aiBySourcePage
+  const legacySnap: DailyAnalyticsSnapshot = {
+    version: 1,
+    dateKey: '2026-12-09',
+    updatedAt: '2026-12-09T12:00:00.000Z',
+    byRole: {
+      player: {
+        pv: 2,
+        deviceIds: ['d1'],
+        userIds: ['u1'],
+        actorIds: ['u:u1'],
+        newDeviceIds: [],
+        sessionCount: 1,
+        bounceSessionCount: 0,
+        totalDurationMs: 10_000,
+        durationCount: 1,
+        pages: {},
+        clicks: {},
+        features: {
+          rating_comment_like: { count: 3, actorIds: ['u:u1'] },
+          ai_player_scout_open: { count: 1, actorIds: ['u:u1'] },
+        },
+        deviceEnvs: {},
+      },
+    },
+  };
+
+  const weeklyFeatures = buildFeaturesAnalytics({
+    snapshots: [legacySnap, todaySnap],
+    period: 'weekly',
+    offset: 0,
+    role: 'all',
+    trackingEnabled: true,
+    nowMs,
+  });
+
+  // likeSurfaces merges new breakdown + legacy likes attributed to 'other'
+  assert.deepEqual(weeklyFeatures.likeSurfaces, {
+    feed: 2,
+    detail: 1,
+    detail_dbltap: 1,
+    other: 4, // 1 untagged on Dec 10 + 3 legacy on Dec 09
+  });
+
+  // aiScenes deduplicates users across days (u1 triggered playerScout on both Dec 09 & Dec 10 -> 1 user, 2 opens)
+  assert.deepEqual(weeklyFeatures.aiScenes, {
+    playerScoutOpens: 2,
+    playerScoutUsers: 1,
+    commentAssistOpens: 2,
+    commentAssistUsers: 1,
+    commentAssistPicks: 1,
+    commentAssistPickUsers: 1,
+    leaderboardDigestClicks: 1,
+    leaderboardDigestUsers: 1,
+    leaderboardAwardClicks: 2,
+    leaderboardAwardUsers: 2, // u:u3 + d:d4
+  });
+
+  // aiScout bySourcePage captures all 3 new AI scenes and carries session attribution for ai_chat_open/ai_message_send
+  const scoutSource = weeklyFeatures.aiScout.bySourcePage.find(
+    (s) => s.page === 'player_detail_scout',
+  );
+  const assistSource = weeklyFeatures.aiScout.bySourcePage.find(
+    (s) => s.page === 'player_detail_assist',
+  );
+  const digestSource = weeklyFeatures.aiScout.bySourcePage.find(
+    (s) => s.page === 'leaderboard_digest',
+  );
+  assert.ok(scoutSource && assistSource && digestSource);
+  assert.equal(scoutSource.label, '详情页 AI 球探');
+  assert.equal(scoutSource.clicks, 1);
+  assert.equal(scoutSource.opens, 1);
+  assert.equal(scoutSource.messages, 1);
+  assert.equal(assistSource.label, '详情页 AI 帮写');
+  assert.equal(assistSource.clicks, 2);
+  assert.equal(assistSource.suggestions, 1);
+  assert.equal(digestSource.label, '榜单 AI 锐评');
+  assert.equal(digestSource.clicks, 1);
+  assert.equal(weeklyFeatures.aiScout.summary.users, 3); // u1, u2, u3
+});

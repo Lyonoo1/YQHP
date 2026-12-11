@@ -12,7 +12,7 @@ import {
   isDiningRoom,
   sortLeaderboard,
 } from '../src/shared/scoring';
-import type { BootstrapResponse, PublicPlayer } from '../src/shared/types';
+import type { BootstrapResponse, CommentRecord, PublicPlayer } from '../src/shared/types';
 
 function formatShortTime(iso?: string): string {
   if (!iso) return '';
@@ -28,6 +28,11 @@ function formatShortTime(iso?: string): string {
   });
 }
 
+export interface ParkScoutSystemPromptOptions {
+  focusPlayerId?: string;
+  focusPlayerComments?: CommentRecord[];
+}
+
 /**
  * Builds a concise, privacy-redacted real-time park basketball system prompt.
  * Never includes login accounts, password metadata, or anonymous comment real authors.
@@ -35,6 +40,7 @@ function formatShortTime(iso?: string): string {
 export function buildParkScoutSystemPrompt(
   bootstrap: BootstrapResponse,
   currentUser: PublicPlayer,
+  options?: ParkScoutSystemPromptOptions,
 ): string {
   const isSuperAdmin = currentUser.role === 'super_admin' || Boolean(currentUser.hiddenFromRoster);
   const isSpectator = currentUser.role === 'spectator';
@@ -130,6 +136,65 @@ export function buildParkScoutSystemPrompt(
     ].join('；');
   }
 
+  const focusPlayerId = options?.focusPlayerId?.trim();
+  let focusPlayerLines: string[] = [];
+  if (focusPlayerId) {
+    const focusPlayer = bootstrap.players.find((p) => p.id === focusPlayerId);
+    if (focusPlayer) {
+      const heatRank = heatRanked.findIndex((p) => p.id === focusPlayer.id) + 1;
+      const scoreRanked = sortLeaderboard(bootstrap.players, 'highest').filter(
+        (p) => p.averageScore !== null,
+      );
+      const scoreRank = scoreRanked.findIndex((p) => p.id === focusPlayer.id) + 1;
+      const distText = (focusPlayer.starDistribution ?? [])
+        .filter((d) => d.count > 0)
+        .map((d) => `${d.stars}★:${d.count}人(${d.percent}%)`)
+        .join(' / ');
+
+      const rawComments =
+        options?.focusPlayerComments ?? bootstrap.commentsByPlayer?.[focusPlayer.id] ?? [];
+      // Pick up to 8 highest-liked + most recent comments (deduplicated, anonymous authors redacted)
+      const byLikes = [...rawComments].sort(
+        (a, b) => b.likedBy.length - a.likedBy.length || b.createdAt.localeCompare(a.createdAt),
+      );
+      const byRecent = [...rawComments].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const pickedComments: CommentRecord[] = [];
+      const pickedIds = new Set<string>();
+      for (const c of [...byLikes.slice(0, 4), ...byRecent]) {
+        if (pickedComments.length >= 8) break;
+        if (!c?.id || pickedIds.has(c.id)) continue;
+        pickedIds.add(c.id);
+        pickedComments.push(c);
+      }
+
+      const commentLines = pickedComments.map((c) => {
+        const author = c.anonymous ? '匿名球友' : c.authorNickname;
+        const starsPart =
+          !c.anonymous && typeof c.authorStars === 'number'
+            ? ` ${(c.authorStars * 2).toFixed(1)}分`
+            : '';
+        const likesPart = c.likedBy.length > 0 ? ` · ${c.likedBy.length}亮` : '';
+        const body = c.content.replace(/\s+/g, ' ').trim().slice(0, 80);
+        return `  - [${author}${starsPart}${likesPart}] ${body}`;
+      });
+
+      focusPlayerLines = [
+        '',
+        '【当前聚焦球手详细档案（用户从该球员详情页发起咨询，请优先围绕该球手深入分析）】',
+        `- 球手：${focusPlayer.nickname}（#${focusPlayer.jerseyNumber}）`,
+        `- 本周评分：${
+          focusPlayer.averageScore !== null
+            ? `${focusPlayer.averageScore.toFixed(1)}分（共${focusPlayer.ratingCount}次评分，高分榜第${scoreRank || '-'}名）`
+            : '暂无评分'
+        }；热度榜第${heatRank || '-'}名（热度${focusPlayer.heatScore}，评论${focusPlayer.commentCount}条，获亮${focusPlayer.totalLikes}次）`,
+        ...(distText ? [`- 星级分布：${distText}`] : []),
+        ...(commentLines.length > 0
+          ? ['- 近期真实与高亮评论（已脱敏）：', ...commentLines]
+          : ['- 近期评论：暂无评论']),
+      ];
+    }
+  }
+
   return [
     '你是「园区虎扑」专属 AI 篮球球探助手，熟悉篮球规则、半场/全场战术、赛后拉伸防护与园区社区虎扑文化。',
     '回答风格要求：干练、接地气、略带虎扑篮球社区的幽默感但不低俗；善用分点与加粗突出关键结论，优先引用下方真实园区实时数据（绝不编造不存在的球员或房间）。',
@@ -151,5 +216,6 @@ export function buildParkScoutSystemPrompt(
     '',
     '【近期已结束约球记录】',
     ...(recentHistory.length > 0 ? recentHistory : ['暂无历史完赛记录']),
+    ...focusPlayerLines,
   ].join('\n');
 }

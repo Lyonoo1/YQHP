@@ -19,13 +19,13 @@ import type {
 import type { AiStore } from './aiStore';
 import { extractChunkWebSearchHit } from './aiWebSearch';
 
-export const OPENING_LLM_TARGET_COUNT = 22;
-export const FOLLOWUP_LLM_TARGET_COUNT = 9;
+export const OPENING_LLM_TARGET_COUNT = 12;
+export const FOLLOWUP_LLM_TARGET_COUNT = 5;
 export const OPENING_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 export const OPENING_ERROR_COOLDOWN_MS = 2 * 60 * 1000;
-export const SUGGESTION_LLM_TIMEOUT_MS = 18_000;
-const OPENING_MAX_TOKENS = 1150;
-const FOLLOWUP_MAX_TOKENS = 560;
+export const SUGGESTION_LLM_TIMEOUT_MS = 25_000;
+export const OPENING_MAX_TOKENS = 2400;
+export const FOLLOWUP_MAX_TOKENS = 1400;
 const MIN_VALID_OPENING_ITEMS = 4;
 
 const PRIVACY_DENY_PATTERN = /(登录账号|账号密码|密码是多少|匿名评论.*谁|谁匿名|真实作者)/;
@@ -113,7 +113,87 @@ function cleanSingleLineText(raw: string): string {
 }
 
 /**
+ * Salvages completed `{...}` suggestion objects from a truncated JSON payload
+ * (e.g. when the LLM hits max_tokens mid-item inside `"items":[...]`).
+ * Uses a string- and escape-aware brace depth state machine and never throws.
+ */
+export function salvageTruncatedSuggestionObjects(rawText: string): unknown[] {
+  const cleaned = stripThinkBlocks(rawText);
+  if (!cleaned) return [];
+
+  // Strip optional leading markdown fence header (e.g. ```json)
+  const unfenced = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+
+  // Locate start of items/suggestions/questions array if present, else first '['
+  const arrayKeyMatch = /"(?:items|suggestions|questions)"\s*:\s*\[/i.exec(unfenced);
+  let scanStart = -1;
+  if (arrayKeyMatch) {
+    scanStart = arrayKeyMatch.index + arrayKeyMatch[0].length;
+  } else {
+    const firstBracket = unfenced.indexOf('[');
+    if (firstBracket !== -1) {
+      scanStart = firstBracket + 1;
+    }
+  }
+  if (scanStart < 0 || scanStart >= unfenced.length) return [];
+
+  const salvaged: unknown[] = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let objStart = -1;
+
+  for (let i = scanStart; i < unfenced.length; i += 1) {
+    const ch = unfenced[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (ch === '{') {
+      if (depth === 0) {
+        objStart = i;
+      }
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && objStart !== -1) {
+          const slice = unfenced.slice(objStart, i + 1);
+          objStart = -1;
+          try {
+            const parsed = JSON.parse(slice) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              salvaged.push(parsed);
+            }
+          } catch {
+            // Skip malformed object slice
+          }
+        }
+      }
+    } else if (ch === ']' && depth === 0) {
+      break;
+    }
+  }
+
+  return salvaged;
+}
+
+/**
  * Parses and strictly sanitizes LLM-returned suggestion JSON into safe AiSuggestionItem[].
+ * Supports both full keys (tag/label/prompt/category) and compact keys (t/l/p/c),
+ * and automatically salvages completed items if output JSON was truncated.
  * Never throws; returns [] on malformed payloads so callers fall back cleanly without retries.
  */
 export function parseLlmSuggestionsJson(
@@ -150,6 +230,13 @@ export function parseLlmSuggestionsJson(
     }
   }
 
+  if (!parsedRawList || parsedRawList.length === 0) {
+    const salvaged = salvageTruncatedSuggestionObjects(rawText);
+    if (salvaged.length > 0) {
+      parsedRawList = salvaged;
+    }
+  }
+
   if (!parsedRawList || parsedRawList.length === 0) return [];
 
   const excludeSet = new Set(
@@ -172,10 +259,29 @@ export function parseLlmSuggestionsJson(
       rawPrompt = entry;
     } else if (entry && typeof entry === 'object') {
       const rec = entry as Record<string, unknown>;
-      rawLabel = typeof rec.label === 'string' ? rec.label : typeof rec.question === 'string' ? rec.question : '';
-      rawPrompt = typeof rec.prompt === 'string' ? rec.prompt : rawLabel;
-      rawTag = typeof rec.tag === 'string' ? rec.tag : '';
-      rawCategory = typeof rec.category === 'string' ? rec.category : '';
+      rawLabel =
+        typeof rec.label === 'string'
+          ? rec.label
+          : typeof rec.l === 'string'
+            ? rec.l
+            : typeof rec.question === 'string'
+              ? rec.question
+              : typeof rec.q === 'string'
+                ? rec.q
+                : '';
+      rawPrompt =
+        typeof rec.prompt === 'string'
+          ? rec.prompt
+          : typeof rec.p === 'string'
+            ? rec.p
+            : rawLabel;
+      rawTag = typeof rec.tag === 'string' ? rec.tag : typeof rec.t === 'string' ? rec.t : '';
+      rawCategory =
+        typeof rec.category === 'string'
+          ? rec.category
+          : typeof rec.c === 'string'
+            ? rec.c
+            : '';
     }
 
     const label = cleanSingleLineText(rawLabel).slice(0, 42);
@@ -629,7 +735,7 @@ export class AiSuggestionService {
     const systemPrompt = [
       '你是「园区虎扑」篮球社区的灵感推荐官，负责给「猜你想问」批量生成多样、接地气、略带虎扑幽默感的提问建议。',
       '严格要求：',
-      `1. 仅输出合法 JSON，格式为 {"items":[{"tag":"2-4字标签","label":"14-26字简短展示问句","prompt":"完整清晰可直接发给AI球探的提问"}]}，不要输出任何额外解释文字。`,
+      `1. 仅输出合法紧凑 JSON，格式为 {"items":[{"t":"2-4字标签","l":"12-24字展示问句","p":"完整清晰可直接发给AI球探的提问"}]}，不要输出任何额外解释文字。`,
       `2. 生成 ${OPENING_LLM_TARGET_COUNT} 条互不重复的问题，覆盖园区榜单球手点评、球手对决、约球/约饭局分析、虎扑神评创作、半场/全场实战战术、热身防伤与恢复等多元视角。`,
       '3. 优先结合下方真实球手昵称、热评和约球/约饭房间名，绝不编造不存在的球手或房间，绝不涉及账号、密码或匿名评论真实作者。',
       '4. 不要生成“我的个人球探报告”这类单人视角问题（全站球友共享此题库）。',
@@ -652,6 +758,7 @@ export class AiSuggestionService {
         userPrompt,
         maxTokens: OPENING_MAX_TOKENS,
         timeoutMs: SUGGESTION_LLM_TIMEOUT_MS,
+        jsonMode: true,
       });
       rawContent = res.content ?? '';
       exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;
@@ -829,7 +936,7 @@ export class AiSuggestionService {
     const systemPrompt = [
       '你是「园区虎扑」AI 球探的追问推荐助手，根据刚刚结束的这轮对话，为用户生成自然、精准、想立刻点下去的追问问题。',
       '严格要求：',
-      `1. 仅输出合法 JSON，格式为 {"items":[{"tag":"2-4字标签","label":"14-26字简短追问","prompt":"完整清晰可直接发给AI球探的追问"}]}，不要输出任何额外文字。`,
+      `1. 仅输出合法紧凑 JSON，格式为 {"items":[{"t":"2-4字标签","l":"12-24字简短追问","p":"完整清晰可直接发给AI球探的追问"}]}，不要输出任何额外文字。`,
       `2. 生成 ${FOLLOWUP_LLM_TARGET_COUNT} 条互不重复的深度追问，从不同角度延续刚才的话题（如细化表格、实战反制、点名园区真实球手对比、约球/约饭延展、虎扑神评延伸等）。`,
       '3. 绝不重复用户已经问过的问题，绝不编造不存在的球手或房间，绝不涉及账号、密码或匿名评论真实作者。',
     ].join('\n');
@@ -861,6 +968,7 @@ export class AiSuggestionService {
         userPrompt,
         maxTokens: FOLLOWUP_MAX_TOKENS,
         timeoutMs: SUGGESTION_LLM_TIMEOUT_MS,
+        jsonMode: true,
       });
       rawContent = res.content ?? '';
       exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;

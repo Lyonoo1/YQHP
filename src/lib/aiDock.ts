@@ -1,6 +1,6 @@
 export type AiDockSide = 'right' | 'left';
 
-export const AI_PREFS_VERSION = 2;
+export const AI_PREFS_VERSION = 3;
 
 export interface AiUserPreferences {
   visible: boolean;
@@ -30,7 +30,7 @@ export const DEFAULT_AI_PREFERENCES: AiUserPreferences = {
   dockSide: 'right',
   collapsed: false,
   verticalRatio: 0.78,
-  enableThinking: true,
+  enableThinking: false,
   prefsVersion: AI_PREFS_VERSION,
 };
 
@@ -219,13 +219,15 @@ export function loadAiPreferences(userId: string): AiUserPreferences {
     const raw = window.localStorage.getItem(prefStorageKey(userId));
     if (!raw) return { ...DEFAULT_AI_PREFERENCES };
     const parsed = JSON.parse(raw) as Partial<AiUserPreferences>;
-    const needsVersionMigration = parsed.prefsVersion !== AI_PREFS_VERSION;
+    const parsedVersion = typeof parsed.prefsVersion === 'number' ? parsed.prefsVersion : 1;
+    const needsVersionMigration = parsedVersion < AI_PREFS_VERSION;
     const loaded: AiUserPreferences = {
-      visible: needsVersionMigration
-        ? false
-        : typeof parsed.visible === 'boolean'
-          ? parsed.visible
-          : DEFAULT_AI_PREFERENCES.visible,
+      visible:
+        parsedVersion < 2
+          ? false
+          : typeof parsed.visible === 'boolean'
+            ? parsed.visible
+            : DEFAULT_AI_PREFERENCES.visible,
       dockSide: parsed.dockSide === 'left' ? 'left' : 'right',
       collapsed:
         typeof parsed.collapsed === 'boolean' ? parsed.collapsed : DEFAULT_AI_PREFERENCES.collapsed,
@@ -235,9 +237,11 @@ export function loadAiPreferences(userId: string): AiUserPreferences {
           : DEFAULT_AI_PREFERENCES.verticalRatio,
       ),
       enableThinking:
-        typeof parsed.enableThinking === 'boolean'
-          ? parsed.enableThinking
-          : DEFAULT_AI_PREFERENCES.enableThinking,
+        parsedVersion < 3
+          ? false
+          : typeof parsed.enableThinking === 'boolean'
+            ? parsed.enableThinking
+            : DEFAULT_AI_PREFERENCES.enableThinking,
       prefsVersion: AI_PREFS_VERSION,
     };
     if (needsVersionMigration) {

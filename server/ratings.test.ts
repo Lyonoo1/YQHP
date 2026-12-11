@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { exportSqliteToLegacyJson } from './db/legacyExport';
 import { ParkHupuStore } from './store';
 
 function createTempStore(): { dir: string; store: ParkHupuStore; cleanup: () => void } {
@@ -105,7 +107,7 @@ test('ParkHupuStore supports same-day edit, next-day append, frozen prior-day co
     assert.equal(day2Comment?.authorStars, 3);
 
     // Public activity includes both daily ratings with distinct ratingDate values
-    const pubAct = store.getPublicPlayerActivity(rater.id);
+    const pubAct = store.getPublicPlayerActivity(rater.id, day2Afternoon);
     assert.equal(pubAct.ok, true);
     if (!pubAct.ok) return;
     const givenToTarget = pubAct.activity.givenRatings.filter(
@@ -147,37 +149,52 @@ test('ParkHupuStore backfills ratingDate on legacy persisted ratings without ove
     assert.equal(raterReg.ok && targetReg.ok, true);
     if (!raterReg.ok || !targetReg.ok) return;
 
-    const dbPath = path.join(dir, 'park-hupu-db.json');
-    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    raw.currentDate = '2026-12-01';
-    raw.ratings = [
-      {
-        id: 'legacy_r1',
-        playerId: targetReg.user.id,
-        authorId: raterReg.user.id,
-        stars: 4,
-        updatedAt: '2026-12-01T14:00:00+08:00',
-        // intentionally omitted ratingDate
-      },
-    ];
-    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-ratings-legacy-'));
+    try {
+      exportSqliteToLegacyJson(dir, legacyDir);
+      const dbPath = path.join(legacyDir, 'park-hupu-db.json');
+      const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+      raw.currentDate = '2026-12-01';
+      raw.ratings = [
+        {
+          id: 'legacy_r1',
+          playerId: targetReg.user.id,
+          authorId: raterReg.user.id,
+          stars: 4,
+          updatedAt: '2026-12-01T14:00:00+08:00',
+          // intentionally omitted ratingDate
+        },
+      ];
+      fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
 
-    // Reload store -> should backfill ratingDate='2026-12-01'
-    const reloaded = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
-    const reloadedDisk = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    const legacyRow = reloadedDisk.ratings.find((r: { id: string }) => r.id === 'legacy_r1');
-    assert.equal(legacyRow?.ratingDate, '2026-12-01');
+      // Reload store from legacy JSON -> auto-migrates to SQLite and backfills rating_date='2026-12-01'
+      const reloaded = new ParkHupuStore({ dataDir: legacyDir, enableBackgroundTimer: false });
+      const checkDb = new DatabaseSync(path.join(legacyDir, 'yqhp.db'), { readOnly: true });
+      let ratingDateInDb: string | undefined;
+      try {
+        const row = checkDb
+          .prepare('SELECT rating_date FROM ratings WHERE id = ?')
+          .get('legacy_r1') as { rating_date?: string } | undefined;
+        ratingDateInDb = row?.rating_date;
+      } finally {
+        checkDb.close();
+      }
+      assert.equal(ratingDateInDb, '2026-12-01');
 
-    // Rate on Day 2 (2026-12-02) -> appends rather than overwriting legacy_r1
-    const day2 = new Date('2026-12-02T11:00:00+08:00');
-    assert.equal(reloaded.ratePlayer(raterReg.user, targetReg.user.id, 2, undefined, false, day2).ok, true);
+      // Rate on Day 2 (2026-12-02) -> appends rather than overwriting legacy_r1
+      const day2 = new Date('2026-12-02T11:00:00+08:00');
+      assert.equal(reloaded.ratePlayer(raterReg.user, targetReg.user.id, 2, undefined, false, day2).ok, true);
 
-    const boot = reloaded.getBootstrap(raterReg.user, day2);
-    const targetSummary = boot.players.find((p) => p.id === targetReg.user.id)!;
-    assert.equal(targetSummary.ratingCount, 2);
-    assert.equal(targetSummary.averageScore, 6); // (8 + 4) / 2
-    assert.equal(targetSummary.myStars, 2);
-    assert.equal(targetSummary.myWeeklyRatingCount, 2);
+      const boot = reloaded.getBootstrap(raterReg.user, day2);
+      const targetSummary = boot.players.find((p) => p.id === targetReg.user.id)!;
+      assert.equal(targetSummary.ratingCount, 2);
+      assert.equal(targetSummary.averageScore, 6); // (8 + 4) / 2
+      assert.equal(targetSummary.myStars, 2);
+      assert.equal(targetSummary.myWeeklyRatingCount, 2);
+      reloaded.close();
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
     cleanup();
   }
@@ -451,14 +468,32 @@ test('per-match teammate ratings persist across days, reload, and Monday weekly 
     assert.equal(store.updateRoomStatus(me, roomId, 'ended').ok, true);
 
     // Pin endedAt/scheduledAt to Day 1 of current week for deterministic cross-day testing
-    const dbPath = path.join(dir, 'park-hupu-db.json');
-    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    const histRow = raw.roomHistory.find((r: { id: string }) => r.id === roomId);
-    assert.ok(histRow);
-    histRow.scheduledAt = day1.toISOString();
-    histRow.startedAt = day1.toISOString();
-    histRow.endedAt = day1End.toISOString();
-    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+    store.close();
+    const editDb = new DatabaseSync(path.join(dir, 'yqhp.db'));
+    try {
+      const row = editDb
+        .prepare('SELECT payload_json FROM rooms WHERE id = ?')
+        .get(roomId) as { payload_json?: string } | undefined;
+      assert.ok(row?.payload_json);
+      const histRow = JSON.parse(row!.payload_json!);
+      histRow.scheduledAt = day1.toISOString();
+      histRow.startedAt = day1.toISOString();
+      histRow.endedAt = day1End.toISOString();
+      editDb
+        .prepare(
+          'UPDATE rooms SET scheduled_at = ?, started_at = ?, ended_at = ?, sort_ts = ?, payload_json = ? WHERE id = ?',
+        )
+        .run(
+          histRow.scheduledAt,
+          histRow.startedAt,
+          histRow.endedAt,
+          histRow.endedAt,
+          JSON.stringify(histRow),
+          roomId,
+        );
+    } finally {
+      editDb.close();
+    }
 
     const storeAfterSetup = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
     storeAfterSetup.ensureDailyFreshness(day1End);
@@ -591,29 +626,36 @@ test('loadFromDisk backfills legacy in-week ratings into matching roomHistory ma
     assert.equal(store.updateRoomStatus(aReg.user, created.room.id, 'ended').ok, true);
 
     // Simulate legacy DB state: rating without roomId on the same date, room without matchRatings
-    const dbPath = path.join(dir, 'park-hupu-db.json');
-    const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    raw.currentDate = currentWeekKey;
-    const histRoom = raw.roomHistory.find((r: { id: string }) => r.id === created.room.id);
-    histRoom.scheduledAt = matchDay.toISOString();
-    histRoom.endedAt = `${currentWeekKey}T22:00:00+08:00`;
-    delete histRoom.matchRatings;
-    raw.ratings = [
-      {
-        id: 'legacy_match_r1',
-        playerId: bReg.user.id,
-        authorId: aReg.user.id,
-        stars: 4.5,
-        ratingDate: currentWeekKey,
-        updatedAt: `${currentWeekKey}T22:15:00+08:00`,
-      },
-    ];
-    fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yqhp-ratings-bf-'));
+    try {
+      exportSqliteToLegacyJson(dir, legacyDir);
+      const dbPath = path.join(legacyDir, 'park-hupu-db.json');
+      const raw = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+      raw.currentDate = currentWeekKey;
+      const histRoom = raw.roomHistory.find((r: { id: string }) => r.id === created.room.id);
+      histRoom.scheduledAt = matchDay.toISOString();
+      histRoom.endedAt = `${currentWeekKey}T22:00:00+08:00`;
+      delete histRoom.matchRatings;
+      raw.ratings = [
+        {
+          id: 'legacy_match_r1',
+          playerId: bReg.user.id,
+          authorId: aReg.user.id,
+          stars: 4.5,
+          ratingDate: currentWeekKey,
+          updatedAt: `${currentWeekKey}T22:15:00+08:00`,
+        },
+      ];
+      fs.writeFileSync(dbPath, JSON.stringify(raw, null, 2), 'utf-8');
 
-    const reloaded = new ParkHupuStore({ dataDir: dir, enableBackgroundTimer: false });
-    const boot = reloaded.getBootstrap(aReg.user, nextDay);
-    const room = boot.roomHistory.find((r) => r.id === created.room.id)!;
-    assert.deepEqual(room.myMatchRatings, { [bReg.user.id]: 4.5 });
+      const reloaded = new ParkHupuStore({ dataDir: legacyDir, enableBackgroundTimer: false });
+      const boot = reloaded.getBootstrap(aReg.user, nextDay);
+      const room = boot.roomHistory.find((r) => r.id === created.room.id)!;
+      assert.deepEqual(room.myMatchRatings, { [bReg.user.id]: 4.5 });
+      reloaded.close();
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
     cleanup();
   }

@@ -207,6 +207,7 @@ export interface PlayerSummary extends PublicPlayer {
     anonymous?: boolean;
     content: string;
     likeCount: number;
+    myLiked?: boolean;
   } | null;
 }
 
@@ -370,6 +371,36 @@ export interface AiSuggestionsResponse {
   cacheDateKey?: string;
 }
 
+export interface AiLeaderboardDigestHighlight {
+  badge: string;
+  label?: string;
+  playerId?: string;
+  playerNickname?: string;
+  text: string;
+}
+
+export interface AiLeaderboardDigestResponse {
+  weekKey: string;
+  headline: string;
+  summary: string;
+  highlights: AiLeaderboardDigestHighlight[];
+  updatedAt: string;
+  source: 'ai' | 'fallback';
+  model?: string;
+  stale?: boolean;
+}
+
+export interface AiCommentAssistOption {
+  style: '夸夸' | '整活' | '锐评';
+  text: string;
+}
+
+export interface AiCommentAssistResponse {
+  playerId: string;
+  options: AiCommentAssistOption[];
+  source: 'ai' | 'cache' | 'fallback';
+}
+
 export type AiUsagePeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
 export type AiCallStatus = 'completed' | 'aborted' | 'error';
 export type AiUsageSource = 'exact' | 'estimated';
@@ -514,6 +545,14 @@ export interface AiTopPromptStat {
   totalTokens: number;
 }
 
+export interface AiHealthAlertItem {
+  tag: string;
+  calls: number;
+  errorCalls: number;
+  errorRate: number;
+  latestError?: string;
+}
+
 export interface AiAnalyticsResponse {
   period: AiUsagePeriod;
   offset: number;
@@ -523,6 +562,7 @@ export interface AiAnalyticsResponse {
   trend: AiUsageTrendPoint[];
   users: AiUserUsageRankItem[];
   topPrompts: AiTopPromptStat[];
+  healthAlerts?: AiHealthAlertItem[];
   mockLogCount: number;
 }
 
@@ -623,10 +663,53 @@ export interface BootstrapResponse {
   aiStatus: AiPublicStatus;
   trackingEnabled?: boolean;
   installBannerEnabled?: boolean;
+  featureFlags?: SiteFeatureFlags;
 }
+
+export interface SiteFeatureFlags {
+  // 页面顶部 AI 入口图标
+  aiHeaderRatings: boolean;
+  aiHeaderLeaderboard: boolean;
+  aiHeaderRooms: boolean;
+  aiHeaderProfile: boolean;
+  aiPlayerDetailScout: boolean;
+  // 场景能力与榜单卡片
+  aiCommentAssist: boolean;
+  aiLeaderboardDigest: boolean;
+  leaderboardAwards: boolean;
+  // 全站通用展示
+  installBannerEnabled: boolean;
+}
+
+export type SiteFeatureFlagKey = keyof SiteFeatureFlags;
+
+export const SITE_FEATURE_FLAG_KEYS: ReadonlyArray<SiteFeatureFlagKey> = [
+  'aiHeaderRatings',
+  'aiHeaderLeaderboard',
+  'aiHeaderRooms',
+  'aiHeaderProfile',
+  'aiPlayerDetailScout',
+  'aiCommentAssist',
+  'aiLeaderboardDigest',
+  'leaderboardAwards',
+  'installBannerEnabled',
+];
+
+export const DEFAULT_SITE_FEATURE_FLAGS: SiteFeatureFlags = {
+  aiHeaderRatings: true,
+  aiHeaderLeaderboard: true,
+  aiHeaderRooms: true,
+  aiHeaderProfile: true,
+  aiPlayerDetailScout: true,
+  aiCommentAssist: true,
+  aiLeaderboardDigest: true,
+  leaderboardAwards: true,
+  installBannerEnabled: true,
+};
 
 export interface SiteConfigResponse {
   installBannerEnabled: boolean;
+  featureFlags: SiteFeatureFlags;
 }
 
 export interface PlayerPatchResponse {
@@ -792,6 +875,26 @@ export interface AnalyticsAiScoutBreakdown {
   members: AnalyticsAiMemberItem[];
 }
 
+export interface AnalyticsLikeSurfaceBreakdown {
+  feed: number;
+  detail: number;
+  detail_dbltap: number;
+  other: number;
+}
+
+export interface AnalyticsAiSceneStats {
+  playerScoutOpens: number;
+  playerScoutUsers: number;
+  commentAssistOpens: number;
+  commentAssistUsers: number;
+  commentAssistPicks: number;
+  commentAssistPickUsers: number;
+  leaderboardDigestClicks: number;
+  leaderboardDigestUsers: number;
+  leaderboardAwardClicks: number;
+  leaderboardAwardUsers: number;
+}
+
 export interface AnalyticsFeaturesResponse {
   trackingEnabled: boolean;
   period: TrackPeriod;
@@ -804,6 +907,8 @@ export interface AnalyticsFeaturesResponse {
   features: AnalyticsFeatureItem[];
   modules: AnalyticsFeatureModuleGroup[];
   aiScout: AnalyticsAiScoutBreakdown;
+  likeSurfaces?: AnalyticsLikeSurfaceBreakdown;
+  aiScenes?: AnalyticsAiSceneStats;
 }
 
 export interface AnalyticsMemberPageItem {

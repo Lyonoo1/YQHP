@@ -104,6 +104,8 @@ export const AnalyticsFeaturesPage: React.FC<AnalyticsFeaturesPageProps> = ({
   const modulesList = features?.modules ?? [];
   const clicksList = features?.clicks ?? [];
   const aiScout = features?.aiScout;
+  const aiScenes = features?.aiScenes;
+  const likeSurfaces = features?.likeSurfaces;
   const aiSourcePages = aiScout?.bySourcePage ?? [];
   const aiMembersRaw = aiScout?.members ?? [];
 
@@ -242,6 +244,37 @@ export const AnalyticsFeaturesPage: React.FC<AnalyticsFeaturesPageProps> = ({
     aiSummary && aiSummary.clicks > 0
       ? Math.min(1, aiSummary.messages / aiSummary.clicks)
       : null;
+  const commentAssistPickRate =
+    aiScenes && aiScenes.commentAssistOpens > 0
+      ? Math.min(1, aiScenes.commentAssistPicks / aiScenes.commentAssistOpens)
+      : null;
+  const awardPenetrationRate =
+    aiScenes && activeDenominator > 0
+      ? Math.min(1, aiScenes.leaderboardAwardUsers / activeDenominator)
+      : 0;
+
+  const likeSurfaceItems = useMemo(() => {
+    const feed = likeSurfaces?.feed ?? 0;
+    const detail = likeSurfaces?.detail ?? 0;
+    const dbltap = likeSurfaces?.detail_dbltap ?? 0;
+    const other = likeSurfaces?.other ?? 0;
+    const total = feed + detail + dbltap + other;
+    const base = [
+      { key: 'feed', label: '首页热评', count: feed, color: '#C60100' },
+      { key: 'detail', label: '详情页', count: detail, color: '#141518' },
+      { key: 'detail_dbltap', label: '双击点亮', count: dbltap, color: '#D97706' },
+    ];
+    if (other > 0) {
+      base.push({ key: 'other', label: '其他/历史', count: other, color: '#9CA3AF' });
+    }
+    return {
+      total,
+      items: base.map((item) => ({
+        ...item,
+        rate: total > 0 ? item.count / total : 0,
+      })),
+    };
+  }, [likeSurfaces]);
 
   return (
     <div
@@ -364,6 +397,67 @@ export const AnalyticsFeaturesPage: React.FC<AnalyticsFeaturesPageProps> = ({
                       <p className="text-[15px] font-bold text-[#141518] mt-0.5 truncate">
                         {formatCount(aiSummary?.suggestions ?? 0)}
                       </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* New AI Scene Metrics: Comment Assist / Detail Scout / Leaderboard Digest */}
+                {!isInitialLoading && aiScenes && (
+                  <div className="space-y-1.5" aria-label="AI 场景破圈指标">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[#141518]">
+                        AI 场景破圈指标
+                      </span>
+                      {commentAssistPickRate !== null && (
+                        <span className="text-[11px] font-semibold text-[#C60100] whitespace-nowrap">
+                          帮写采纳率 {formatPercent(commentAssistPickRate)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC]/70 px-2.5 py-2 min-w-0">
+                        <p className="text-[10.5px] text-[#6B7280] truncate">AI 帮写短评</p>
+                        <p className="text-[14px] font-bold text-[#141518] mt-0.5 truncate">
+                          {formatCount(aiScenes.commentAssistOpens)}
+                          <span className="text-[10.5px] font-medium text-[#6B7280] ml-0.5">
+                            次
+                          </span>
+                        </p>
+                        <p className="text-[10.5px] text-[#6B7280] mt-0.5 truncate">
+                          采纳{' '}
+                          <strong className="text-[#C60100]">
+                            {formatCount(aiScenes.commentAssistPicks)}
+                          </strong>
+                          {' · '}
+                          {formatCount(aiScenes.commentAssistUsers)}人
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC]/70 px-2.5 py-2 min-w-0">
+                        <p className="text-[10.5px] text-[#6B7280] truncate">详情页球探</p>
+                        <p className="text-[14px] font-bold text-[#141518] mt-0.5 truncate">
+                          {formatCount(aiScenes.playerScoutOpens)}
+                          <span className="text-[10.5px] font-medium text-[#6B7280] ml-0.5">
+                            次
+                          </span>
+                        </p>
+                        <p className="text-[10.5px] text-[#6B7280] mt-0.5 truncate">
+                          {formatCount(aiScenes.playerScoutUsers)} 人唤起
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC]/70 px-2.5 py-2 min-w-0">
+                        <p className="text-[10.5px] text-[#6B7280] truncate">榜单 AI 锐评</p>
+                        <p className="text-[14px] font-bold text-[#141518] mt-0.5 truncate">
+                          {formatCount(aiScenes.leaderboardDigestClicks)}
+                          <span className="text-[10.5px] font-medium text-[#6B7280] ml-0.5">
+                            次
+                          </span>
+                        </p>
+                        <p className="text-[10.5px] text-[#6B7280] mt-0.5 truncate">
+                          {formatCount(aiScenes.leaderboardDigestUsers)} 人点击
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -830,6 +924,123 @@ export const AnalyticsFeaturesPage: React.FC<AnalyticsFeaturesPageProps> = ({
           {/* Core Feature Module Groups */}
           {(subView === 'all' || subView === 'modules') && (
             <section className="space-y-3" aria-label="核心功能模块渗透与明细">
+              {/* Like Surface Breakdown & Leaderboard Award Clicks */}
+              {!isInitialLoading && (likeSurfaces || aiScenes) && (
+                <section
+                  className="bg-white rounded-[20px] shadow-[0_2px_12px_rgba(20,21,24,0.06)] border border-[#E6E8EC]/60 p-4 space-y-3"
+                  aria-label="核心互动与榜单场景拆解"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-[14px] font-bold text-[#141518]">
+                          热评点亮入口分布
+                        </h3>
+                        <p className="text-[11px] text-[#6B7280] mt-0.5">
+                          首页热评条一键点亮 vs 详情页点亮 vs 双击点亮
+                        </p>
+                      </div>
+                      <span className="text-[12px] font-bold text-[#141518] shrink-0 whitespace-nowrap">
+                        共 {formatCount(likeSurfaceItems.total)} 次
+                      </span>
+                    </div>
+
+                    {likeSurfaceItems.total === 0 ? (
+                      <p className="text-[12px] text-[#6B7280] py-2 text-center rounded-xl bg-[#FAFBFD]">
+                        当前周期内暂无热评点亮记录
+                      </p>
+                    ) : (
+                      <>
+                        {/* Stacked Horizontal Proportion Bar */}
+                        <svg
+                          viewBox="0 0 320 8"
+                          preserveAspectRatio="none"
+                          className="w-full h-2 rounded-full overflow-hidden block"
+                          aria-hidden="true"
+                        >
+                          <rect x={0} y={0} width={320} height={8} rx={4} fill="#F1F3F6" />
+                          {(() => {
+                            let cursorX = 0;
+                            return likeSurfaceItems.items.map((item) => {
+                              if (item.count <= 0) return null;
+                              const segW = Math.max(4, item.rate * 320);
+                              const rectX = cursorX;
+                              cursorX += segW;
+                              return (
+                                <rect
+                                  key={item.key}
+                                  x={rectX}
+                                  y={0}
+                                  width={Math.min(segW, Math.max(0, 320 - rectX))}
+                                  height={8}
+                                  fill={item.color}
+                                />
+                              );
+                            });
+                          })()}
+                        </svg>
+
+                        <div
+                          className={`grid gap-2 ${
+                            likeSurfaceItems.items.length > 3 ? 'grid-cols-2' : 'grid-cols-3'
+                          }`}
+                        >
+                          {likeSurfaceItems.items.map((item) => (
+                            <div
+                              key={item.key}
+                              className="rounded-xl bg-[#FAFBFD] border border-[#E6E8EC]/65 px-2.5 py-2 min-w-0"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  aria-hidden="true"
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: item.color }}
+                                />
+                                <span className="text-[11px] text-[#6B7280] truncate">
+                                  {item.label}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-baseline justify-between gap-1 min-w-0">
+                                <span className="text-[13.5px] font-bold text-[#141518] truncate">
+                                  {formatCount(item.count)}
+                                </span>
+                                <span className="text-[10.5px] font-medium text-[#6B7280] shrink-0">
+                                  {formatPercent(item.rate)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {aiScenes && (
+                    <div className="pt-2.5 border-t border-[#E6E8EC]/60 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-semibold text-[#141518] truncate">
+                          本周荣誉看板点击
+                        </p>
+                        <p className="text-[11px] text-[#6B7280] truncate">
+                          热度榜荣誉 / 吃瓜卡片直达详情
+                        </p>
+                      </div>
+                      <div className="flex items-baseline gap-2 shrink-0 whitespace-nowrap text-[11.5px]">
+                        <span className="font-bold text-[#141518]">
+                          {formatCount(aiScenes.leaderboardAwardClicks)} 次
+                        </span>
+                        <span className="text-[#6B7280]">
+                          {formatCount(aiScenes.leaderboardAwardUsers)} 人
+                        </span>
+                        <span className="font-bold text-[#C60100]">
+                          {formatPercent(awardPenetrationRate)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
               <div className="px-1 flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-[14.5px] font-bold text-[#141518]">核心功能模块</h3>
                 <span className="text-[11px] text-[#6B7280]">

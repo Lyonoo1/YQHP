@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { estimateTokenCount, getShanghaiDateParts } from '../src/shared/aiAnalytics';
 import {
@@ -19,6 +18,15 @@ import {
   defaultSuggestionLlmExecutor,
   type SuggestionLlmExecutor,
 } from './aiSuggestions';
+import { migrateDailyPromptsJsonToSqlite } from './db/legacyMigration';
+import { getAppMeta, getMainDbPath, initMainSchema, setAppMeta } from './db/mainSchema';
+import {
+  checkpointAndClose,
+  openSqliteDatabase,
+  toPlainRow,
+  withImmediateTransaction,
+  type SqliteDb,
+} from './db/sqlite';
 
 export const DAILY_PRAISE_TAG_TARGET = 100;
 export const DAILY_ROAST_TAG_TARGET = 100;
@@ -32,16 +40,19 @@ export const DAILY_TITLE_TOTAL_TARGET =
   DAILY_TITLE_ELITE_TARGET + DAILY_TITLE_ROAST_TARGET + DAILY_TITLE_HYPE_TARGET;
 
 // Fresh AI-generated batch sizes per call (placed first, then deterministically topped up to full targets)
-export const DAILY_LLM_PRAISE_COUNT = 24;
-export const DAILY_LLM_ROAST_COUNT = 24;
-export const DAILY_LLM_NEUTRAL_COUNT = 8;
+export const DAILY_LLM_PRAISE_COUNT = 16;
+export const DAILY_LLM_ROAST_COUNT = 16;
+export const DAILY_LLM_NEUTRAL_COUNT = 6;
 export const DAILY_LLM_UNRATED_PROMPT_COUNT = 10;
-export const DAILY_LLM_TITLE_ELITE_COUNT = 20;
-export const DAILY_LLM_TITLE_ROAST_COUNT = 8;
-export const DAILY_LLM_TITLE_HYPE_COUNT = 6;
+export const DAILY_LLM_TITLE_ELITE_COUNT = 12;
+export const DAILY_LLM_TITLE_ROAST_COUNT = 6;
+export const DAILY_LLM_TITLE_HYPE_COUNT = 4;
 
-export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 3200;
+export const DAILY_COMMENT_PROMPTS_MAX_TOKENS = 3600;
 export const DAILY_COMMENT_PROMPTS_TIMEOUT_MS = 90_000;
+export const DAILY_TRANSIENT_RETRY_DELAY_MS = 2_500;
+export const DAILY_AUTO_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
+export const DAILY_MAX_AUTO_ATTEMPTS = 3;
 const MIN_TOTAL_VALID_TAGS = 6;
 const MIN_TOTAL_VALID_TITLES = 6;
 const STORE_VERSION = 4;
@@ -82,6 +93,8 @@ interface DailyCommentPromptsDiskState {
   generatedAt: string | null;
   lastAttemptDateKey: string | null;
   lastAttemptAt: string | null;
+  autoAttemptsDateKey: string | null;
+  autoAttemptsCount: number;
   lastStatus: 'idle' | 'completed' | 'error';
   lastError: string | null;
   model: string | null;
@@ -842,8 +855,8 @@ export function buildDailyCommentPromptRequest(params: {
 
   const systemPrompt = [
     '你是园区虎扑篮球社区文案官。紧扣园区熟人打球实战场景，严格只输出1个合法紧凑JSON对象，不要解释或Markdown：',
-    `{"p":[${DAILY_LLM_PRAISE_COUNT}条,"短词(2-6字)=>球场口语一句锐评(14-28字)"],"r":[${DAILY_LLM_ROAST_COUNT}条,"善意吐槽短词(2-6字)=>球场玩梗一句锐评(14-28字)"],"n":[${DAILY_LLM_NEUTRAL_COUNT}条,"中立球风词(2-6字)=>自然点评(14-28字)"],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分球风称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
-    '硬要求：所有词条和称号必须贴近园区普通球友实战表现（投篮/防守/传球/体能/关键球/熟人互动）；严禁出现现实球队名、教练名、外援名、生僻冷门CBA/NBA球员名或现实赛事新闻八卦；称号侧重通俗球风角色且2-6字互不重复；口语自然不官话；严禁提站内人名或隐私。',
+    `{"p":[${DAILY_LLM_PRAISE_COUNT}条夸赞短评,4-12字],"r":[${DAILY_LLM_ROAST_COUNT}条善意吐槽玩梗短评,4-12字],"n":[${DAILY_LLM_NEUTRAL_COUNT}条中立球风短评,4-12字],"te":[${DAILY_LLM_TITLE_ELITE_COUNT}个高分球风称号,2-6字],"tr":[${DAILY_LLM_TITLE_ROAST_COUNT}个低分玩梗称号,2-6字],"th":[${DAILY_LLM_TITLE_HYPE_COUNT}个话题热议称号,2-6字]}`,
+    '硬要求：p/r/n直接输出4-12字精悍熟人野球短句梗（无需扩写长句）；所有词条和称号紧扣园区普通球友实战表现（投篮/防守/传球/体能/关键球/熟人互动）；严禁现实球队名、教练名、外援名、冷门CBA/NBA球员名或赛事八卦；称号2-6字互不重复；口语自然；严禁提站内人名或隐私。',
   ].join('\n');
 
   const userLines = [
@@ -865,6 +878,8 @@ function createEmptyDiskState(): DailyCommentPromptsDiskState {
     generatedAt: null,
     lastAttemptDateKey: null,
     lastAttemptAt: null,
+    autoAttemptsDateKey: null,
+    autoAttemptsCount: 0,
     lastStatus: 'idle',
     lastError: null,
     model: null,
@@ -879,12 +894,34 @@ function createEmptyDiskState(): DailyCommentPromptsDiskState {
   };
 }
 
+function isTransientRefreshError(err: unknown): boolean {
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : Number.NaN;
+  if (
+    Number.isFinite(status) &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  ) {
+    return false;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/invalid_api_key|authentication|unauthorized|forbidden|permission/i.test(msg)) {
+    return false;
+  }
+  return true;
+}
+
 export class DailyCommentPromptService {
   private readonly aiStore: AiStore;
   private readonly executor: SuggestionLlmExecutor;
   private readonly nowFn: () => number;
+  private readonly retryDelayMs: number;
   private readonly dataDir: string;
-  private readonly storeFile: string;
+  private readonly db: SqliteDb;
   private state: DailyCommentPromptsDiskState;
   private inFlightPromise: Promise<DailyCommentPromptsAdminStatus> | null = null;
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
@@ -894,21 +931,36 @@ export class DailyCommentPromptService {
     aiStore: AiStore;
     executor?: SuggestionLlmExecutor;
     nowFn?: () => number;
+    retryDelayMs?: number;
     dataDir?: string;
   }) {
     this.aiStore = options.aiStore;
     this.executor = options.executor ?? defaultSuggestionLlmExecutor;
     this.nowFn = options.nowFn ?? (() => Date.now());
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? DAILY_TRANSIENT_RETRY_DELAY_MS);
     this.dataDir = options.dataDir ? path.resolve(options.dataDir) : this.aiStore.getDataDir();
-    this.storeFile = path.join(this.dataDir, 'ai-comment-prompts.json');
+    this.db = openSqliteDatabase(getMainDbPath(this.dataDir));
+    initMainSchema(this.db);
+    try {
+      migrateDailyPromptsJsonToSqlite(this.db, this.dataDir);
+    } catch (err) {
+      console.error('Failed to migrate legacy ai-comment-prompts.json:', err);
+    }
+    if (getAppMeta(this.db, 'migrated_daily_prompts_json') !== '1') {
+      withImmediateTransaction(this.db, () => {
+        setAppMeta(this.db, 'migrated_daily_prompts_json', '1');
+      });
+    }
     this.state = this.loadFromDisk();
   }
 
   private loadFromDisk(): DailyCommentPromptsDiskState {
     try {
-      if (fs.existsSync(this.storeFile)) {
-        const raw = fs.readFileSync(this.storeFile, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<DailyCommentPromptsDiskState>;
+      const row = toPlainRow<{ state_json?: string }>(
+        this.db.prepare('SELECT state_json FROM daily_comment_prompts WHERE id = 1').get(),
+      );
+      if (row?.state_json) {
+        const parsed = JSON.parse(row.state_json) as Partial<DailyCommentPromptsDiskState>;
         const seen = new Set<string>();
         const praise = Array.isArray(parsed.praise)
           ? sanitizeList(
@@ -1008,14 +1060,28 @@ export class DailyCommentPromptService {
           }
         }
 
+        const lastAttemptDateKey =
+          typeof parsed.lastAttemptDateKey === 'string' ? parsed.lastAttemptDateKey : null;
+        const autoAttemptsDateKey =
+          typeof parsed.autoAttemptsDateKey === 'string'
+            ? parsed.autoAttemptsDateKey
+            : lastAttemptDateKey;
+        const autoAttemptsCount =
+          typeof parsed.autoAttemptsCount === 'number' && Number.isFinite(parsed.autoAttemptsCount)
+            ? Math.max(0, Math.trunc(parsed.autoAttemptsCount))
+            : lastAttemptDateKey
+              ? 1
+              : 0;
+
         return {
           version: persistedVersion,
           generatedDateKey:
             typeof parsed.generatedDateKey === 'string' ? parsed.generatedDateKey : null,
           generatedAt: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : null,
-          lastAttemptDateKey:
-            typeof parsed.lastAttemptDateKey === 'string' ? parsed.lastAttemptDateKey : null,
+          lastAttemptDateKey,
           lastAttemptAt: typeof parsed.lastAttemptAt === 'string' ? parsed.lastAttemptAt : null,
+          autoAttemptsDateKey,
+          autoAttemptsCount,
           lastStatus,
           lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
           model: typeof parsed.model === 'string' ? parsed.model : null,
@@ -1052,13 +1118,24 @@ export class DailyCommentPromptService {
   }
 
   private saveToDisk(): void {
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmpFile = `${this.storeFile}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
+    const updatedAt =
+      this.state.generatedAt ?? this.state.lastAttemptAt ?? new Date(this.nowFn()).toISOString();
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO daily_comment_prompts (id, state_json, updated_at)
+           VALUES (1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             state_json = excluded.state_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(JSON.stringify(this.state), updatedAt);
     });
-    fs.renameSync(tmpFile, this.storeFile);
+  }
+
+  public close(): void {
+    this.stopScheduler();
+    checkpointAndClose(this.db);
   }
 
   private hasValidPersistedPack(): boolean {
@@ -1134,10 +1211,10 @@ export class DailyCommentPromptService {
   }
 
   /**
-   * Automatic daily 00:00 (Asia/Shanghai) check + missed-window catch-up.
-   * Hard guarantee: at most 1 automatic upstream call per Shanghai calendar day
-   * (with a single one-time backfill if today's persisted cache is from an older store version).
-   * Never retries automatically on upstream error or parse failure.
+   * Automatic daily 00:00 (Asia/Shanghai) check + bounded same-day error catch-up.
+   * - Succeeds once per Shanghai day (with a one-time backfill for older store versions).
+   * - If today's refresh failed and `generatedDateKey !== todayDateKey`, allows automatic
+   *   catch-up after >= 30min cooldown up to 3 automatic attempts per day.
    */
   public async checkAndRefreshIfDue(
     getBootstrap?: () => BootstrapResponse | null,
@@ -1158,7 +1235,19 @@ export class DailyCommentPromptService {
     if (this.state.lastAttemptDateKey === todayDateKey) {
       const needsVersionBackfill =
         this.state.version < STORE_VERSION && (!this.hasFullTargetPack() || this.state.webSearchUsed);
-      if (!needsVersionBackfill) {
+
+      const attemptsToday =
+        this.state.autoAttemptsDateKey === todayDateKey ? this.state.autoAttemptsCount : 1;
+      const lastAttemptMs = this.state.lastAttemptAt ? Date.parse(this.state.lastAttemptAt) : Number.NaN;
+      const cooldownElapsed =
+        !Number.isFinite(lastAttemptMs) || nowMs - lastAttemptMs >= DAILY_AUTO_RETRY_COOLDOWN_MS;
+      const canAutoRetryAfterError =
+        this.state.generatedDateKey !== todayDateKey &&
+        this.state.lastStatus === 'error' &&
+        cooldownElapsed &&
+        attemptsToday < DAILY_MAX_AUTO_ATTEMPTS;
+
+      if (!needsVersionBackfill && !canAutoRetryAfterError) {
         return { triggered: false, status: this.getAdminStatus(nowMs) };
       }
     }
@@ -1241,10 +1330,18 @@ export class DailyCommentPromptService {
     const parts = getShanghaiDateParts(startedAtMs);
     const todayDateKey = parts.dateKey;
 
-    // Stamp & persist version + attempt date immediately so crashes or concurrent ticks can never fire twice today
+    // Stamp & persist version + attempt metadata immediately so crashes or concurrent ticks stay bounded
     this.state.version = STORE_VERSION;
     this.state.lastAttemptDateKey = todayDateKey;
     this.state.lastAttemptAt = new Date(startedAtMs).toISOString();
+    if (!params.manual) {
+      if (this.state.autoAttemptsDateKey === todayDateKey) {
+        this.state.autoAttemptsCount += 1;
+      } else {
+        this.state.autoAttemptsDateKey = todayDateKey;
+        this.state.autoAttemptsCount = 1;
+      }
+    }
     this.saveToDisk();
 
     const vibeSnippets = buildCompactParkVibeSnippets(params.bootstrap);
@@ -1265,17 +1362,32 @@ export class DailyCommentPromptService {
       let exactTotal: number | null = null;
 
       try {
-        const res = await this.executor({
-          creds,
-          systemPrompt,
-          userPrompt,
-          maxTokens: DAILY_COMMENT_PROMPTS_MAX_TOKENS,
-          timeoutMs: DAILY_COMMENT_PROMPTS_TIMEOUT_MS,
-          jsonMode: true,
-          enableSearch: false,
-          forcedSearch: false,
-          stream: true,
-        });
+        const invokeExecutor = () =>
+          this.executor({
+            creds,
+            systemPrompt,
+            userPrompt,
+            maxTokens: DAILY_COMMENT_PROMPTS_MAX_TOKENS,
+            timeoutMs: DAILY_COMMENT_PROMPTS_TIMEOUT_MS,
+            jsonMode: true,
+            enableSearch: false,
+            forcedSearch: false,
+            stream: true,
+          });
+
+        let res;
+        try {
+          res = await invokeExecutor();
+        } catch (firstErr) {
+          if (!isTransientRefreshError(firstErr)) {
+            throw firstErr;
+          }
+          if (this.retryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+          }
+          res = await invokeExecutor();
+        }
+
         rawContent = res.content ?? '';
         exactPrompt = typeof res.promptTokens === 'number' ? res.promptTokens : null;
         exactCompletion = typeof res.completionTokens === 'number' ? res.completionTokens : null;
@@ -1289,11 +1401,57 @@ export class DailyCommentPromptService {
           parsed.styleTitles.roast.length +
           parsed.styleTitles.hype.length;
 
-        if (totalTags < MIN_TOTAL_VALID_TAGS || totalTitles < MIN_TOTAL_VALID_TITLES) {
+        if (totalTags < MIN_TOTAL_VALID_TAGS && totalTitles < MIN_TOTAL_VALID_TITLES) {
           callStatus = 'error';
           callError = `模型返回词条不足（热词 ${totalTags} 条，称号 ${totalTitles} 条），已保留原词库兜底`;
         } else {
-          const completedPack = topUpDailyPackToTargets(parsed, todayDateKey);
+          const hasExistingTags = this.hasValidPersistedPack();
+          const hasExistingTitles =
+            this.state.styleTitles.elite.length +
+              this.state.styleTitles.roast.length +
+              this.state.styleTitles.hype.length >=
+            MIN_TOTAL_VALID_TITLES;
+
+          const mergedInput: ParsedDailyCommentPack = {
+            praise:
+              totalTags >= MIN_TOTAL_VALID_TAGS
+                ? parsed.praise
+                : hasExistingTags
+                  ? [...this.state.praise]
+                  : [],
+            roast:
+              totalTags >= MIN_TOTAL_VALID_TAGS
+                ? parsed.roast
+                : hasExistingTags
+                  ? [...this.state.roast]
+                  : [],
+            neutral:
+              totalTags >= MIN_TOTAL_VALID_TAGS
+                ? parsed.neutral
+                : hasExistingTags
+                  ? [...this.state.neutral]
+                  : [],
+            unratedPrompts: parsed.unratedPrompts,
+            styleTitles:
+              totalTitles >= MIN_TOTAL_VALID_TITLES
+                ? parsed.styleTitles
+                : hasExistingTitles
+                  ? {
+                      elite: [...this.state.styleTitles.elite],
+                      roast: [...this.state.styleTitles.roast],
+                      hype: [...this.state.styleTitles.hype],
+                    }
+                  : createEmptyStyleTitles(),
+            ...(totalTags >= MIN_TOTAL_VALID_TAGS
+              ? parsed.tagSentences && Object.keys(parsed.tagSentences).length > 0
+                ? { tagSentences: parsed.tagSentences }
+                : {}
+              : Object.keys(this.state.tagSentences).length > 0
+                ? { tagSentences: { ...this.state.tagSentences } }
+                : {}),
+          };
+
+          const completedPack = topUpDailyPackToTargets(mergedInput, todayDateKey);
           this.state.praise = completedPack.praise;
           this.state.roast = completedPack.roast;
           this.state.neutral = completedPack.neutral;

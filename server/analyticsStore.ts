@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { getShanghaiDateParts, shiftShanghaiPeriod, type ShanghaiDateParts } from '../src/shared/aiAnalytics';
 import {
@@ -35,8 +33,24 @@ import type {
   AnalyticsRetentionResponse,
   PublicPlayer,
 } from '../src/shared/types';
+import {
+  getAnalyticsDbPath,
+  getAnalyticsMeta,
+  initAnalyticsSchema,
+  setAnalyticsMeta,
+} from './db/analyticsSchema';
+import { migrateAnalyticsLegacyToSqlite } from './db/legacyMigration';
+import {
+  checkpointAndClose,
+  checkpointPassive,
+  openSqliteDatabase,
+  toPlainRow,
+  toPlainRows,
+  withImmediateTransaction,
+  type SqliteDb,
+} from './db/sqlite';
 
-export const ANALYTICS_RETENTION_DAYS = 90;
+export const ANALYTICS_RETENTION_DAYS = 365;
 export const MAX_ANALYTICS_BATCH_SIZE = 50;
 export const MAX_ANALYTICS_EVENT_BYTES = 2048;
 export const ANALYTICS_DEVICE_RATE_LIMIT_PER_MINUTE = 300;
@@ -45,8 +59,6 @@ export const ANALYTICS_MAINTENANCE_INTERVAL_MS = 10 * 60 * 1000;
 
 const TRACK_ID_RE = /^[A-Za-z0-9_.:-]{4,128}$/;
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const EVENTS_JSONL_FILE_RE = /^events-(\d{4}-\d{2}-\d{2})\.jsonl$/;
-const DAILY_SNAPSHOT_FILE_RE = /^(\d{4}-\d{2}-\d{2})\.json$/;
 const MAX_PAGE_LEN = 100;
 const MAX_PROPS_KEYS = 20;
 const MAX_PROP_STR_LEN = 120;
@@ -61,14 +73,18 @@ const DEFAULT_DATA_DIR = process.env.DATA_DIR?.trim()
 
 const DEFAULT_ANALYTICS_DIR = path.join(DEFAULT_DATA_DIR, 'analytics');
 
-interface AnalyticsConfigFile {
-  trackingEnabled: boolean;
-  updatedAt: string | null;
-}
-
-interface DeviceFirstSeenFile {
-  version: 1;
-  devices: Record<string, string>;
+interface TrackEventDbRow {
+  ts: number;
+  event: string;
+  device_id: string;
+  user_id: string | null;
+  role: string;
+  session_id: string;
+  page: string | null;
+  referrer_page: string | null;
+  props_json: string | null;
+  env_json: string;
+  source: string;
 }
 
 export interface AnalyticsQueryParams {
@@ -213,60 +229,10 @@ function buildFallbackServerDeviceId(user?: PublicPlayer | null): string {
   return TRACK_ID_RE.test(candidate) ? candidate : 'srv_anonymous';
 }
 
-function atomicWriteJson(filePath: string, data: unknown, pretty = true): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  const payload = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
-  fs.writeFileSync(tmpFile, payload, 'utf8');
-  fs.renameSync(tmpFile, filePath);
-}
-
-function readJsonlEvents(filePath: string): TrackEvent[] {
-  if (!fs.existsSync(filePath)) return [];
-  const raw = fs.readFileSync(filePath, 'utf8');
-  const events: TrackEvent[] = [];
-
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      const obj = parsed as Record<string, unknown>;
-      if (typeof obj.event !== 'string' || !isRegisteredEvent(obj.event)) continue;
-      if (typeof obj.ts !== 'number' || !Number.isFinite(obj.ts)) continue;
-      if (typeof obj.device_id !== 'string' || !TRACK_ID_RE.test(obj.device_id)) continue;
-      if (typeof obj.session_id !== 'string' || !TRACK_ID_RE.test(obj.session_id)) continue;
-
-      const userId =
-        typeof obj.user_id === 'string' && obj.user_id.trim() ? obj.user_id.trim() : undefined;
-      const page = sanitizeOptionalShortText(obj.page, MAX_PAGE_LEN);
-      const referrerPage = sanitizeOptionalShortText(obj.referrer_page, MAX_PAGE_LEN);
-      const props = sanitizeProps(obj.props);
-
-      const evt: TrackEvent = {
-        event: obj.event,
-        ts: obj.ts,
-        device_id: obj.device_id,
-        ...(userId ? { user_id: userId } : {}),
-        role: normalizeTrackRole(obj.role),
-        session_id: obj.session_id,
-        ...(page ? { page } : {}),
-        ...(referrerPage ? { referrer_page: referrerPage } : {}),
-        ...(props ? { props } : {}),
-        env: sanitizeEnv(obj.env),
-        source: obj.source === 'server' ? 'server' : 'client',
-      };
-      events.push(evt);
-    } catch {
-      // Skip corrupted JSONL line
-    }
-  }
-
-  return events;
-}
-
-function isValidDailySnapshot(data: unknown, expectedDateKey?: string): data is DailyAnalyticsSnapshot {
+function isValidDailySnapshot(
+  data: unknown,
+  expectedDateKey?: string,
+): data is DailyAnalyticsSnapshot {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const obj = data as Record<string, unknown>;
   if (obj.version !== 1 && obj.version !== DAILY_SNAPSHOT_VERSION) return false;
@@ -276,144 +242,92 @@ function isValidDailySnapshot(data: unknown, expectedDateKey?: string): data is 
   return true;
 }
 
+function mapDbRowToTrackEvent(row: TrackEventDbRow): TrackEvent {
+  let props: Record<string, string | number | boolean> | undefined;
+  if (row.props_json) {
+    try {
+      props = JSON.parse(row.props_json) as Record<string, string | number | boolean>;
+    } catch {
+      props = undefined;
+    }
+  }
+  let env: TrackEnv;
+  try {
+    env = sanitizeEnv(JSON.parse(row.env_json));
+  } catch {
+    env = sanitizeEnv({});
+  }
+  return {
+    event: row.event,
+    ts: Number(row.ts),
+    device_id: row.device_id,
+    ...(row.user_id ? { user_id: row.user_id } : {}),
+    role: normalizeTrackRole(row.role),
+    session_id: row.session_id,
+    ...(row.page ? { page: row.page } : {}),
+    ...(row.referrer_page ? { referrer_page: row.referrer_page } : {}),
+    ...(props ? { props } : {}),
+    env,
+    source: row.source === 'server' ? 'server' : 'client',
+  };
+}
+
 export class AnalyticsStore {
   private readonly dataDir: string;
-  private readonly dailyDir: string;
-  private readonly configFile: string;
-  private readonly deviceFirstSeenFile: string;
+  private readonly db: SqliteDb;
   private readonly nowFn: () => number;
 
-  private config: AnalyticsConfigFile;
-  private deviceFirstSeen: Record<string, string>;
+  private trackingEnabled: boolean;
+  private updatedAt: string | null;
   private currentDateKey: string;
-  private todayEvents: TrackEvent[] = [];
   private todaySnapshotDirty = true;
   private todaySnapshotCache: { dateKey: string; snapshot: DailyAnalyticsSnapshot } | null = null;
   private dailySnapshotCache = new Map<string, DailyAnalyticsSnapshot>();
   private rateBuckets = new Map<string, number[]>();
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
-  private configDirty = false;
-  private deviceFirstSeenDirty = false;
 
   constructor(options?: { dataDir?: string; nowFn?: () => number }) {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DEFAULT_ANALYTICS_DIR;
-    this.dailyDir = path.join(this.dataDir, 'daily');
-    this.configFile = path.join(this.dataDir, 'config.json');
-    this.deviceFirstSeenFile = path.join(this.dataDir, 'device-first-seen.json');
     this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.db = openSqliteDatabase(getAnalyticsDbPath(this.dataDir));
+    initAnalyticsSchema(this.db);
 
-    fs.mkdirSync(this.dailyDir, { recursive: true });
-    this.config = this.loadConfigFromDisk();
-    this.deviceFirstSeen = this.loadDeviceFirstSeenFromDisk();
+    try {
+      migrateAnalyticsLegacyToSqlite(this.db, this.dataDir);
+    } catch (err) {
+      console.error('Failed to migrate legacy analytics files:', err);
+    }
+
+    const enabledRaw = getAnalyticsMeta(this.db, 'tracking_enabled');
+    const updatedAtRaw = getAnalyticsMeta(this.db, 'updated_at');
+    const migratedRaw = getAnalyticsMeta(this.db, 'migrated_analytics_legacy');
+    if (enabledRaw === null) {
+      this.trackingEnabled = true;
+      this.updatedAt = null;
+      withImmediateTransaction(this.db, () => {
+        setAnalyticsMeta(this.db, 'tracking_enabled', '1');
+        setAnalyticsMeta(this.db, 'migrated_analytics_legacy', '1');
+      });
+    } else {
+      this.trackingEnabled = enabledRaw !== '0';
+      this.updatedAt = updatedAtRaw;
+      if (migratedRaw !== '1') {
+        withImmediateTransaction(this.db, () => {
+          setAnalyticsMeta(this.db, 'migrated_analytics_legacy', '1');
+        });
+      }
+    }
+
     this.currentDateKey = getShanghaiDateKey(this.nowFn());
-    this.replayTodayFromDisk();
   }
 
   public getDataDir(): string {
     return this.dataDir;
   }
 
-  private loadConfigFromDisk(): AnalyticsConfigFile {
-    try {
-      if (fs.existsSync(this.configFile)) {
-        const raw = fs.readFileSync(this.configFile, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<AnalyticsConfigFile>;
-        if (parsed && typeof parsed === 'object') {
-          return {
-            trackingEnabled:
-              typeof parsed.trackingEnabled === 'boolean' ? parsed.trackingEnabled : true,
-            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-          };
-        }
-      }
-    } catch (err) {
-      console.error('Failed to load analytics config, recreating clean config:', err);
-    }
-
-    const fresh: AnalyticsConfigFile = {
-      trackingEnabled: true,
-      updatedAt: null,
-    };
-    atomicWriteJson(this.configFile, fresh);
-    return fresh;
-  }
-
-  private loadDeviceFirstSeenFromDisk(): Record<string, string> {
-    const cleanDevices: Record<string, string> = {};
-    try {
-      if (fs.existsSync(this.deviceFirstSeenFile)) {
-        const raw = fs.readFileSync(this.deviceFirstSeenFile, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<DeviceFirstSeenFile>;
-        if (parsed && typeof parsed === 'object' && parsed.devices && typeof parsed.devices === 'object') {
-          for (const [deviceId, firstDate] of Object.entries(parsed.devices)) {
-            if (!deviceId || UNSAFE_OBJECT_KEYS.has(deviceId)) continue;
-            if (typeof firstDate === 'string' && DATE_KEY_RE.test(firstDate)) {
-              cleanDevices[deviceId] = firstDate;
-            }
-          }
-          return cleanDevices;
-        }
-      }
-    } catch (err) {
-      console.error('Failed to load device-first-seen, recreating clean index:', err);
-    }
-
-    const initial: DeviceFirstSeenFile = { version: 1, devices: {} };
-    atomicWriteJson(this.deviceFirstSeenFile, initial);
-    return cleanDevices;
-  }
-
-  private saveConfig(): void {
-    atomicWriteJson(this.configFile, this.config);
-    this.configDirty = false;
-  }
-
-  private saveDeviceFirstSeen(): void {
-    const payload: DeviceFirstSeenFile = {
-      version: 1,
-      devices: this.deviceFirstSeen,
-    };
-    atomicWriteJson(this.deviceFirstSeenFile, payload);
-    this.deviceFirstSeenDirty = false;
-  }
-
-  private getEventsFilePath(dateKey: string): string {
-    return path.join(this.dataDir, `events-${dateKey}.jsonl`);
-  }
-
-  private getDailyFilePath(dateKey: string): string {
-    return path.join(this.dailyDir, `${dateKey}.json`);
-  }
-
-  private recordDeviceFirstSeen(deviceId: string, dateKey: string): boolean {
-    if (!deviceId || UNSAFE_OBJECT_KEYS.has(deviceId)) return false;
-    const existing = this.deviceFirstSeen[deviceId];
-    if (!existing || dateKey < existing) {
-      this.deviceFirstSeen[deviceId] = dateKey;
-      this.deviceFirstSeenDirty = true;
-      return true;
-    }
-    return false;
-  }
-
-  private replayTodayFromDisk(): void {
-    const filePath = this.getEventsFilePath(this.currentDateKey);
-    const replayed = readJsonlEvents(filePath).filter(
-      (evt) => getShanghaiDateKey(evt.ts) === this.currentDateKey,
-    );
-    this.todayEvents = replayed;
-    this.todaySnapshotDirty = true;
-    this.todaySnapshotCache = null;
-
-    let updatedFirstSeen = false;
-    for (const evt of replayed) {
-      if (this.recordDeviceFirstSeen(evt.device_id, this.currentDateKey)) {
-        updatedFirstSeen = true;
-      }
-    }
-    if (updatedFirstSeen) {
-      this.saveDeviceFirstSeen();
-    }
+  public close(): void {
+    this.stopScheduler();
+    checkpointAndClose(this.db);
   }
 
   private checkAndConsumeDeviceRateLimit(deviceId: string, nowMs: number): boolean {
@@ -456,24 +370,72 @@ export class AnalyticsStore {
     }
   }
 
-  private readDailySnapshotFromDisk(dateKey: string): DailyAnalyticsSnapshot | null {
+  private queryEventsForDate(dateKey: string): TrackEvent[] {
+    const rows = toPlainRows<TrackEventDbRow>(
+      this.db
+        .prepare(
+          `SELECT ts, event, device_id, user_id, role, session_id, page, referrer_page, props_json, env_json, source
+           FROM track_events
+           WHERE date_key = ?
+           ORDER BY ts ASC, id ASC`,
+        )
+        .all(dateKey),
+    );
+    return rows.map(mapDbRowToTrackEvent);
+  }
+
+  private getFirstSeenMapForDate(dateKey: string): Record<string, string> {
+    const rows = toPlainRows<{ device_id: string }>(
+      this.db
+        .prepare('SELECT device_id FROM device_first_seen WHERE first_date_key = ?')
+        .all(dateKey),
+    );
+    const map: Record<string, string> = {};
+    for (const row of rows) {
+      map[row.device_id] = dateKey;
+    }
+    return map;
+  }
+
+  private readDailySnapshotFromDb(dateKey: string): DailyAnalyticsSnapshot | null {
     const cached = this.dailySnapshotCache.get(dateKey);
     if (cached) return cached;
 
-    const dailyPath = this.getDailyFilePath(dateKey);
-    if (!fs.existsSync(dailyPath)) return null;
+    const row = toPlainRow<{ snapshot_json?: string }>(
+      this.db
+        .prepare('SELECT snapshot_json FROM daily_snapshots WHERE date_key = ?')
+        .get(dateKey),
+    );
+    if (!row?.snapshot_json) return null;
 
     try {
-      const raw = fs.readFileSync(dailyPath, 'utf8');
-      const parsed = JSON.parse(raw) as unknown;
+      const parsed = JSON.parse(row.snapshot_json) as unknown;
       if (isValidDailySnapshot(parsed, dateKey)) {
         this.cacheDailySnapshot(parsed);
         return parsed;
       }
     } catch {
-      // Ignore corrupted snapshot and allow fallback to raw JSONL if present
+      // Ignore corrupted snapshot and allow re-aggregation from raw events
     }
     return null;
+  }
+
+  private saveDailySnapshotToDb(snapshot: DailyAnalyticsSnapshot): void {
+    const updatedAt =
+      typeof snapshot.updatedAt === 'string' ? snapshot.updatedAt : new Date(this.nowFn()).toISOString();
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO daily_snapshots (date_key, version, updated_at, snapshot_json)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(date_key) DO UPDATE SET
+             version = excluded.version,
+             updated_at = excluded.updated_at,
+             snapshot_json = excluded.snapshot_json`,
+        )
+        .run(snapshot.dateKey, snapshot.version, updatedAt, JSON.stringify(snapshot));
+    });
+    this.cacheDailySnapshot(snapshot);
   }
 
   private getTodaySnapshot(): DailyAnalyticsSnapshot {
@@ -484,11 +446,9 @@ export class AnalyticsStore {
     ) {
       return this.todaySnapshotCache.snapshot;
     }
-    const snapshot = aggregateDayEvents(
-      this.currentDateKey,
-      this.todayEvents,
-      this.deviceFirstSeen,
-    );
+    const events = this.queryEventsForDate(this.currentDateKey);
+    const firstSeenMap = this.getFirstSeenMapForDate(this.currentDateKey);
+    const snapshot = aggregateDayEvents(this.currentDateKey, events, firstSeenMap);
     this.todaySnapshotCache = {
       dateKey: this.currentDateKey,
       snapshot,
@@ -497,26 +457,51 @@ export class AnalyticsStore {
     return snapshot;
   }
 
-  private appendEventsToDiskAndMemory(events: TrackEvent[], targetDateKey: string): void {
+  private persistEventsBatch(events: TrackEvent[], targetDateKey: string): void {
     if (events.length === 0) return;
 
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const serializedLines = events.map((evt) => JSON.stringify(evt));
-    const chunk = `${serializedLines.join('\n')}\n`;
-    fs.appendFileSync(this.getEventsFilePath(targetDateKey), chunk, 'utf8');
+    withImmediateTransaction(this.db, () => {
+      const insertEvent = this.db.prepare(
+        `INSERT INTO track_events (
+          date_key, ts, event, device_id, user_id, role, session_id,
+          page, referrer_page, props_json, env_json, source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const upsertFirstSeen = this.db.prepare(
+        `INSERT INTO device_first_seen (device_id, first_date_key)
+         VALUES (?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET
+           first_date_key = excluded.first_date_key
+         WHERE excluded.first_date_key < device_first_seen.first_date_key`,
+      );
 
-    let firstSeenChanged = false;
-    for (const evt of events) {
-      if (this.recordDeviceFirstSeen(evt.device_id, targetDateKey)) {
-        firstSeenChanged = true;
+      for (const evt of events) {
+        insertEvent.run(
+          targetDateKey,
+          evt.ts,
+          evt.event,
+          evt.device_id,
+          evt.user_id ?? null,
+          evt.role,
+          evt.session_id,
+          evt.page ?? null,
+          evt.referrer_page ?? null,
+          evt.props ? JSON.stringify(evt.props) : null,
+          JSON.stringify(evt.env),
+          evt.source,
+        );
+        if (evt.device_id && !UNSAFE_OBJECT_KEYS.has(evt.device_id)) {
+          upsertFirstSeen.run(evt.device_id, targetDateKey);
+        }
       }
-    }
-    if (firstSeenChanged) {
-      this.saveDeviceFirstSeen();
-    }
+
+      if (targetDateKey !== this.currentDateKey) {
+        // Invalidate any previously frozen snapshot for backdated events so next query/maintenance re-aggregates cleanly
+        this.db.prepare('DELETE FROM daily_snapshots WHERE date_key = ?').run(targetDateKey);
+      }
+    });
 
     if (targetDateKey === this.currentDateKey) {
-      this.todayEvents.push(...events);
       this.todaySnapshotDirty = true;
     } else {
       this.dailySnapshotCache.delete(targetDateKey);
@@ -524,22 +509,24 @@ export class AnalyticsStore {
   }
 
   public isTrackingEnabled(): boolean {
-    return this.config.trackingEnabled;
+    return this.trackingEnabled;
   }
 
   public getConfig(): AnalyticsConfigResponse {
     return {
-      trackingEnabled: this.config.trackingEnabled,
-      updatedAt: this.config.updatedAt,
+      trackingEnabled: this.trackingEnabled,
+      updatedAt: this.updatedAt,
       retentionDays: ANALYTICS_RETENTION_DAYS,
     };
   }
 
   public setTrackingEnabled(enabled: boolean): AnalyticsConfigResponse {
-    this.config.trackingEnabled = Boolean(enabled);
-    this.config.updatedAt = new Date(this.nowFn()).toISOString();
-    this.configDirty = true;
-    this.saveConfig();
+    this.trackingEnabled = Boolean(enabled);
+    this.updatedAt = new Date(this.nowFn()).toISOString();
+    withImmediateTransaction(this.db, () => {
+      setAnalyticsMeta(this.db, 'tracking_enabled', this.trackingEnabled ? '1' : '0');
+      setAnalyticsMeta(this.db, 'updated_at', this.updatedAt!);
+    });
     return this.getConfig();
   }
 
@@ -548,7 +535,7 @@ export class AnalyticsStore {
     authContext: { user: PublicPlayer | null },
     nowMs: number = this.nowFn(),
   ): IngestClientBatchResult {
-    if (!this.config.trackingEnabled) {
+    if (!this.trackingEnabled) {
       return {
         ok: false,
         status: 403,
@@ -665,7 +652,7 @@ export class AnalyticsStore {
       };
     }
 
-    this.appendEventsToDiskAndMemory(acceptedEvents, targetDateKey);
+    this.persistEventsBatch(acceptedEvents, targetDateKey);
 
     return {
       ok: true,
@@ -677,7 +664,7 @@ export class AnalyticsStore {
   }
 
   public recordServerEvent(params: RecordServerEventParams): boolean {
-    if (!this.config.trackingEnabled) {
+    if (!this.trackingEnabled) {
       return false;
     }
     if (!params || typeof params.event !== 'string' || !isRegisteredEvent(params.event)) {
@@ -731,7 +718,7 @@ export class AnalyticsStore {
       return false;
     }
 
-    this.appendEventsToDiskAndMemory([cleanEvent], targetDateKey);
+    this.persistEventsBatch([cleanEvent], targetDateKey);
     return true;
   }
 
@@ -739,74 +726,63 @@ export class AnalyticsStore {
     const safeNowMs = Number.isFinite(nowMs) ? nowMs : this.nowFn();
     const todayKey = getShanghaiDateKey(safeNowMs);
 
-    fs.mkdirSync(this.dailyDir, { recursive: true });
-
-    let entries: string[] = [];
-    try {
-      entries = fs.readdirSync(this.dataDir);
-    } catch {
-      entries = [];
-    }
-
-    const jsonlFiles = entries
-      .map((filename) => {
-        const match = EVENTS_JSONL_FILE_RE.exec(filename);
-        return match ? { dateKey: match[1], filename } : null;
-      })
-      .filter((item): item is { dateKey: string; filename: string } => item !== null)
-      .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    const historicalDateRows = toPlainRows<{ date_key: string }>(
+      this.db
+        .prepare(
+          'SELECT DISTINCT date_key FROM track_events WHERE date_key < ? ORDER BY date_key ASC',
+        )
+        .all(todayKey),
+    );
 
     const aggregatedDates: string[] = [];
     const prunedJsonlDates: string[] = [];
-    let firstSeenUpdated = false;
 
-    for (const file of jsonlFiles) {
-      if (file.dateKey >= todayKey) continue;
-
-      const existingSnap = this.readDailySnapshotFromDisk(file.dateKey);
+    for (const { date_key: dateKey } of historicalDateRows) {
+      const existingSnap = this.readDailySnapshotFromDb(dateKey);
       if (existingSnap && existingSnap.version >= DAILY_SNAPSHOT_VERSION) continue;
 
-      const dailyPath = this.getDailyFilePath(file.dateKey);
-      const events = readJsonlEvents(path.join(this.dataDir, file.filename));
-      for (const evt of events) {
-        if (this.recordDeviceFirstSeen(evt.device_id, file.dateKey)) {
-          firstSeenUpdated = true;
-        }
-      }
-
-      const snapshot = aggregateDayEvents(file.dateKey, events, this.deviceFirstSeen);
-      atomicWriteJson(dailyPath, snapshot, false);
-      this.cacheDailySnapshot(snapshot);
-      aggregatedDates.push(file.dateKey);
-    }
-
-    if (firstSeenUpdated || this.deviceFirstSeenDirty) {
-      this.saveDeviceFirstSeen();
+      const events = this.queryEventsForDate(dateKey);
+      const firstSeenMap = this.getFirstSeenMapForDate(dateKey);
+      const snapshot = aggregateDayEvents(dateKey, events, firstSeenMap);
+      this.saveDailySnapshotToDb(snapshot);
+      aggregatedDates.push(dateKey);
     }
 
     const retentionCutoffKey = addDaysToDateKey(todayKey, -ANALYTICS_RETENTION_DAYS);
-    for (const file of jsonlFiles) {
-      if (file.dateKey >= retentionCutoffKey) continue;
+    const expiredDateRows = toPlainRows<{ date_key: string }>(
+      this.db
+        .prepare(
+          'SELECT DISTINCT date_key FROM track_events WHERE date_key < ? ORDER BY date_key ASC',
+        )
+        .all(retentionCutoffKey),
+    );
 
-      const dailyPath = this.getDailyFilePath(file.dateKey);
-      if (!fs.existsSync(dailyPath) || !this.readDailySnapshotFromDisk(file.dateKey)) {
-        continue;
-      }
-
-      try {
-        fs.unlinkSync(path.join(this.dataDir, file.filename));
-        prunedJsonlDates.push(file.dateKey);
-      } catch (err) {
-        console.error(`Failed to prune expired analytics JSONL (${file.filename}):`, err);
-      }
+    if (expiredDateRows.length > 0) {
+      withImmediateTransaction(this.db, () => {
+        const delStmt = this.db.prepare('DELETE FROM track_events WHERE date_key = ?');
+        for (const { date_key: dateKey } of expiredDateRows) {
+          if (!this.readDailySnapshotFromDb(dateKey)) {
+            continue;
+          }
+          delStmt.run(dateKey);
+          prunedJsonlDates.push(dateKey);
+        }
+      });
     }
 
     if (todayKey !== this.currentDateKey) {
       this.currentDateKey = todayKey;
-      this.replayTodayFromDisk();
+      this.todaySnapshotDirty = true;
+      this.todaySnapshotCache = null;
     }
 
     this.pruneRateBuckets(safeNowMs);
+
+    try {
+      this.db.exec('PRAGMA optimize;');
+    } catch {
+      // Non-fatal
+    }
 
     return {
       dateKey: todayKey,
@@ -845,35 +821,38 @@ export class AnalyticsStore {
   }
 
   public flushSync(): void {
-    if (this.configDirty) {
-      this.saveConfig();
-    }
-    if (this.deviceFirstSeenDirty) {
-      this.saveDeviceFirstSeen();
-    }
     this.runMaintenance(this.nowFn());
+    checkpointPassive(this.db);
   }
 
   private loadSnapshotsInRange(startDateKey: string, endDateKey: string): DailyAnalyticsSnapshot[] {
     const byDate = new Map<string, DailyAnalyticsSnapshot>();
 
-    let dailyFiles: string[] = [];
-    try {
-      dailyFiles = fs.readdirSync(this.dailyDir);
-    } catch {
-      dailyFiles = [];
-    }
+    const snapRows = toPlainRows<{ date_key: string; snapshot_json: string }>(
+      this.db
+        .prepare(
+          `SELECT date_key, snapshot_json
+           FROM daily_snapshots
+           WHERE date_key >= ? AND date_key <= ? AND date_key != ?
+           ORDER BY date_key ASC`,
+        )
+        .all(startDateKey, endDateKey, this.currentDateKey),
+    );
 
-    for (const filename of dailyFiles) {
-      const match = DAILY_SNAPSHOT_FILE_RE.exec(filename);
-      if (!match) continue;
-      const dateKey = match[1];
-      if (dateKey < startDateKey || dateKey > endDateKey) continue;
-      if (dateKey === this.currentDateKey) continue;
-
-      const snap = this.readDailySnapshotFromDisk(dateKey);
-      if (snap) {
-        byDate.set(dateKey, snap);
+    for (const row of snapRows) {
+      const cached = this.dailySnapshotCache.get(row.date_key);
+      if (cached) {
+        byDate.set(row.date_key, cached);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(row.snapshot_json) as unknown;
+        if (isValidDailySnapshot(parsed, row.date_key)) {
+          this.cacheDailySnapshot(parsed);
+          byDate.set(row.date_key, parsed);
+        }
+      } catch {
+        // Ignore corrupted snapshot and fall back to track_events if present
       }
     }
 
@@ -881,32 +860,31 @@ export class AnalyticsStore {
       byDate.set(this.currentDateKey, this.getTodaySnapshot());
     }
 
-    // Fallback & v1->v2 upgrade for any historical JSONL in range that is missing or outdated
-    let rootEntries: string[] = [];
-    try {
-      rootEntries = fs.readdirSync(this.dataDir);
-    } catch {
-      rootEntries = [];
-    }
+    // Fallback & v1->v2 upgrade for any date in track_events whose snapshot is missing or outdated
+    const eventDatesInRange = toPlainRows<{ date_key: string }>(
+      this.db
+        .prepare(
+          `SELECT DISTINCT date_key
+           FROM track_events
+           WHERE date_key >= ? AND date_key <= ? AND date_key != ?
+           ORDER BY date_key ASC`,
+        )
+        .all(startDateKey, endDateKey, this.currentDateKey),
+    );
 
-    for (const filename of rootEntries) {
-      const match = EVENTS_JSONL_FILE_RE.exec(filename);
-      if (!match) continue;
-      const dateKey = match[1];
-      if (dateKey < startDateKey || dateKey > endDateKey) continue;
-      if (dateKey === this.currentDateKey) continue;
+    for (const { date_key: dateKey } of eventDatesInRange) {
       const existing = byDate.get(dateKey);
       if (existing && existing.version >= DAILY_SNAPSHOT_VERSION) continue;
 
-      const events = readJsonlEvents(path.join(this.dataDir, filename));
-      const snapshot = aggregateDayEvents(dateKey, events, this.deviceFirstSeen);
+      const events = this.queryEventsForDate(dateKey);
+      const firstSeenMap = this.getFirstSeenMapForDate(dateKey);
+      const snapshot = aggregateDayEvents(dateKey, events, firstSeenMap);
       byDate.set(dateKey, snapshot);
       if (dateKey < this.currentDateKey) {
         try {
-          atomicWriteJson(this.getDailyFilePath(dateKey), snapshot, false);
-          this.cacheDailySnapshot(snapshot);
+          this.saveDailySnapshotToDb(snapshot);
         } catch {
-          // Non-fatal: still return freshly aggregated snapshot in memory
+          // Non-fatal: still return freshly aggregated snapshot
         }
       }
     }
@@ -956,7 +934,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
     });
   }
@@ -970,7 +948,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
     });
   }
@@ -984,7 +962,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
       memberProfiles: params.memberProfiles,
     });
@@ -999,7 +977,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
       memberProfiles: params.memberProfiles,
     });
@@ -1015,7 +993,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
     });
   }
@@ -1029,7 +1007,7 @@ export class AnalyticsStore {
       period: params.period,
       offset: params.offset,
       role: params.role,
-      trackingEnabled: this.config.trackingEnabled,
+      trackingEnabled: this.trackingEnabled,
       nowMs,
     });
   }

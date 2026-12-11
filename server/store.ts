@@ -11,6 +11,23 @@ import {
 import { aiStore } from './aiStore';
 import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
+import { migrateMainJsonToSqlite } from './db/legacyMigration';
+import {
+  getAppMeta,
+  getMainDbPath,
+  initMainSchema,
+  setAppMeta,
+  upsertRoomInTx,
+} from './db/mainSchema';
+import {
+  checkpointAndClose,
+  checkpointPassive,
+  openSqliteDatabase,
+  toPlainRow,
+  toPlainRows,
+  withImmediateTransaction,
+  type SqliteDb,
+} from './db/sqlite';
 import {
   isUploadedAvatarPreset,
   normalizeUploadedAvatarPreset,
@@ -101,6 +118,7 @@ import type {
   MatchRoom,
   PlayerPatchResponse,
   PlayerRatingRecord,
+  PlayerSummary,
   PublicPlayer,
   PublicUserActivityResponse,
   ReplyRecord,
@@ -108,6 +126,8 @@ import type {
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
+  SiteFeatureFlagKey,
+  SiteFeatureFlags,
   UserNotification,
   UserRole,
   WeeklyArchive,
@@ -135,6 +155,65 @@ interface DatabaseSchema {
   roomHistory?: MatchRoom[];
   notifications?: UserNotification[];
 }
+
+type UserDbRow = {
+  id: string;
+  account: string;
+  account_norm: string;
+  nickname: string;
+  jersey_number: string;
+  avatar_bg: string | null;
+  avatar_preset: string | null;
+  role: string;
+  hidden_from_roster: number;
+  can_create_dining: number;
+  is_default_password: number;
+  token_version: number;
+  password_salt: string;
+  password_hash: string;
+  created_at: string;
+};
+
+type RatingDbRow = {
+  id: string;
+  week_key: string;
+  rating_date: string;
+  player_id: string;
+  author_id: string;
+  stars: number;
+  anonymous: number;
+  room_id: string | null;
+  updated_at: string;
+};
+
+type CommentDbRow = {
+  id: string;
+  week_key: string;
+  player_id: string;
+  author_id: string;
+  author_nickname: string;
+  anonymous: number;
+  author_stars: number | null;
+  content: string;
+  created_at: string;
+};
+
+type ReplyDbRow = {
+  id: string;
+  comment_id: string;
+  week_key: string;
+  player_id: string;
+  author_id: string;
+  author_nickname: string;
+  anonymous: number;
+  reply_to_user_id: string | null;
+  reply_to_nickname: string | null;
+  content: string;
+  created_at: string;
+};
+
+const PER_RECIPIENT_NOTIFICATION_CAP = 100;
+const BOOTSTRAP_ROOM_HISTORY_LIMIT = 80;
 
 const CURRENT_JERSEY_SEED_VERSION = 3;
 const CURRENT_ADMIN_MIGRATION_VERSION = 2;
@@ -1542,20 +1621,18 @@ function createInitialDatabase(): DatabaseSchema {
 
 export class ParkHupuStore {
   private readonly dataDir: string;
-  private readonly dbFile: string;
-  private readonly archivesDir: string;
+  private readonly dbPath: string;
+  private readonly sqlite: SqliteDb;
   private readonly avatarFiles: AvatarFileStore;
   private readonly analyticsStoreRef: Pick<AnalyticsStore, 'isTrackingEnabled'>;
   private readonly configuredAdminAccount: string;
   private readonly configuredAdminPassword: string;
   private readonly asyncPersistence: boolean;
-  private db: DatabaseSchema;
-  private revokedSessions = new Map<string, number>(); // jti -> expMs
   private onlinePresence = new Map<string, number>(); // presenceKey -> lastSeenMs
   private archiveIndexCache: WeeklyArchiveIndexItem[] | null = null;
   private archiveCache = new Map<string, WeeklyArchive>();
-  private writeInFlight = false;
-  private writeQueued = false;
+  private backgroundTimer: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
 
   constructor(options?: {
     dataDir?: string;
@@ -1566,8 +1643,7 @@ export class ParkHupuStore {
     analyticsStore?: Pick<AnalyticsStore, 'isTrackingEnabled'>;
   }) {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DATA_DIR;
-    this.dbFile = path.join(this.dataDir, 'park-hupu-db.json');
-    this.archivesDir = path.join(this.dataDir, 'archives');
+    this.dbPath = getMainDbPath(this.dataDir);
     this.avatarFiles = new AvatarFileStore(path.join(this.dataDir, 'avatars'));
     this.analyticsStoreRef = options?.analyticsStore ?? analyticsStore;
     this.asyncPersistence = Boolean(options?.asyncPersistence);
@@ -1581,25 +1657,437 @@ export class ParkHupuStore {
         ? options.adminPassword
         : (process.env.ADMIN_PASSWORD ?? 'yqhp');
     this.configuredAdminPassword = rawAdminPassword.trim() || 'yqhp';
-    this.db = this.loadFromDisk();
+
+    // Open SQLite with Fail-Fast corruption check & WAL pragmas (never silently overwrite corrupted DB)
+    this.sqlite = openSqliteDatabase(this.dbPath);
+    initMainSchema(this.sqlite);
+    this.initializeDatabase();
     this.ensureAdminInitialization();
     this.ensureDailyFreshness();
     if (options?.enableBackgroundTimer !== false) {
-      setInterval(() => {
+      this.backgroundTimer = setInterval(() => {
+        if (this.closed) return;
         this.ensureDailyFreshness();
         const nowMs = Date.now();
         pruneAndCountOnlinePresence(this.onlinePresence, nowMs);
         this.pruneRevokedSessions(nowMs);
-      }, 30_000).unref();
+      }, 30_000);
+      this.backgroundTimer.unref();
     }
   }
 
-  private pruneRevokedSessions(nowMs: number = Date.now()): void {
-    for (const [jti, expMs] of this.revokedSessions.entries()) {
-      if (nowMs >= expMs) {
-        this.revokedSessions.delete(jti);
+  private getCurrentDateKey(): string {
+    return getAppMeta(this.sqlite, 'current_date') ?? getShanghaiDateKey();
+  }
+
+  private getCurrentWeekKey(dateKey?: string): string {
+    const resolved = dateKey ?? this.getCurrentDateKey();
+    return (
+      getShanghaiWeekKeyFromDateKey(resolved) ||
+      getShanghaiWeekKeyFromDateKey(getShanghaiDateKey())
+    );
+  }
+
+  private mapUserRow(row: UserDbRow): StoredUser {
+    return {
+      id: row.id,
+      account: row.account,
+      nickname: row.nickname,
+      jerseyNumber: row.jersey_number,
+      ...(row.avatar_bg ? { avatarBg: row.avatar_bg } : {}),
+      ...(row.avatar_preset ? { avatarPreset: row.avatar_preset } : {}),
+      role: (row.role || 'player') as UserRole,
+      hiddenFromRoster: Boolean(row.hidden_from_roster),
+      canCreateDining: Boolean(row.can_create_dining),
+      isDefaultPassword: Boolean(row.is_default_password),
+      tokenVersion: Number(row.token_version ?? 0),
+      passwordSalt: row.password_salt,
+      passwordHash: row.password_hash,
+      createdAt: row.created_at,
+    };
+  }
+
+  private getAllUsers(): StoredUser[] {
+    const rows = toPlainRows<UserDbRow>(
+      this.sqlite.prepare('SELECT * FROM users ORDER BY rowid ASC').all(),
+    );
+    return rows.map((r) => this.mapUserRow(r));
+  }
+
+  private getUserById(userId: string): StoredUser | null {
+    const row = toPlainRow<UserDbRow>(
+      this.sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId),
+    );
+    return row ? this.mapUserRow(row) : null;
+  }
+
+  private getUserByAccount(accountNorm: string): StoredUser | null {
+    const row = toPlainRow<UserDbRow>(
+      this.sqlite.prepare('SELECT * FROM users WHERE account_norm = ?').get(accountNorm),
+    );
+    return row ? this.mapUserRow(row) : null;
+  }
+
+  private upsertUserInTx(user: StoredUser): void {
+    this.sqlite
+      .prepare(
+        `INSERT INTO users (
+          id, account, account_norm, nickname, jersey_number, avatar_bg, avatar_preset,
+          role, hidden_from_roster, can_create_dining, is_default_password, token_version,
+          password_salt, password_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          account = excluded.account,
+          account_norm = excluded.account_norm,
+          nickname = excluded.nickname,
+          jersey_number = excluded.jersey_number,
+          avatar_bg = excluded.avatar_bg,
+          avatar_preset = excluded.avatar_preset,
+          role = excluded.role,
+          hidden_from_roster = excluded.hidden_from_roster,
+          can_create_dining = excluded.can_create_dining,
+          is_default_password = excluded.is_default_password,
+          token_version = excluded.token_version,
+          password_salt = excluded.password_salt,
+          password_hash = excluded.password_hash,
+          created_at = excluded.created_at`,
+      )
+      .run(
+        user.id,
+        user.account,
+        normalizeAccount(user.account),
+        user.nickname,
+        user.jerseyNumber,
+        user.avatarBg ?? null,
+        user.avatarPreset ?? null,
+        user.role ?? 'player',
+        user.hiddenFromRoster ? 1 : 0,
+        user.canCreateDining ? 1 : 0,
+        user.isDefaultPassword ? 1 : 0,
+        typeof user.tokenVersion === 'number' ? Math.trunc(user.tokenVersion) : 0,
+        user.passwordSalt,
+        user.passwordHash,
+        user.createdAt,
+      );
+  }
+
+  private mapRatingRow(row: RatingDbRow): PlayerRatingRecord {
+    return {
+      id: row.id,
+      playerId: row.player_id,
+      authorId: row.author_id,
+      stars: Number(row.stars),
+      anonymous: Boolean(row.anonymous),
+      ratingDate: row.rating_date,
+      ...(row.room_id ? { roomId: row.room_id } : {}),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private getRatingsForWeek(weekKey: string): PlayerRatingRecord[] {
+    const rows = toPlainRows<RatingDbRow>(
+      this.sqlite
+        .prepare('SELECT * FROM ratings WHERE week_key = ? ORDER BY rowid ASC')
+        .all(weekKey),
+    );
+    return rows.map((r) => this.mapRatingRow(r));
+  }
+
+  private getPlayerRatingsForWeek(weekKey: string, playerId: string): PlayerRatingRecord[] {
+    const rows = toPlainRows<RatingDbRow>(
+      this.sqlite
+        .prepare('SELECT * FROM ratings WHERE week_key = ? AND player_id = ? ORDER BY rowid ASC')
+        .all(weekKey, playerId),
+    );
+    return rows.map((r) => this.mapRatingRow(r));
+  }
+
+  private upsertRatingInTx(rating: PlayerRatingRecord, weekKey: string): void {
+    this.sqlite
+      .prepare(
+        `INSERT INTO ratings (
+          id, week_key, rating_date, player_id, author_id, stars, anonymous, room_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          week_key = excluded.week_key,
+          rating_date = excluded.rating_date,
+          player_id = excluded.player_id,
+          author_id = excluded.author_id,
+          stars = excluded.stars,
+          anonymous = excluded.anonymous,
+          room_id = excluded.room_id,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        rating.id,
+        weekKey,
+        getRatingDateKey(rating),
+        rating.playerId,
+        rating.authorId,
+        rating.stars,
+        rating.anonymous ? 1 : 0,
+        rating.roomId ?? null,
+        rating.updatedAt,
+      );
+  }
+
+  private loadCommentsForWeek(weekKey: string, playerId?: string): CommentRecord[] {
+    const commentRows = playerId
+      ? toPlainRows<CommentDbRow>(
+          this.sqlite
+            .prepare(
+              'SELECT * FROM comments WHERE week_key = ? AND player_id = ? ORDER BY created_at DESC, rowid DESC',
+            )
+            .all(weekKey, playerId),
+        )
+      : toPlainRows<CommentDbRow>(
+          this.sqlite
+            .prepare(
+              'SELECT * FROM comments WHERE week_key = ? ORDER BY created_at DESC, rowid DESC',
+            )
+            .all(weekKey),
+        );
+
+    if (commentRows.length === 0) {
+      return [];
+    }
+
+    const commentLikeRows = playerId
+      ? toPlainRows<{ comment_id: string; user_id: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT cl.comment_id, cl.user_id
+               FROM comment_likes cl
+               JOIN comments c ON c.id = cl.comment_id
+               WHERE c.week_key = ? AND c.player_id = ?
+               ORDER BY cl.rowid ASC`,
+            )
+            .all(weekKey, playerId),
+        )
+      : toPlainRows<{ comment_id: string; user_id: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT cl.comment_id, cl.user_id
+               FROM comment_likes cl
+               JOIN comments c ON c.id = cl.comment_id
+               WHERE c.week_key = ?
+               ORDER BY cl.rowid ASC`,
+            )
+            .all(weekKey),
+        );
+
+    const commentLikesMap = new Map<string, string[]>();
+    for (const row of commentLikeRows) {
+      const list = commentLikesMap.get(row.comment_id) ?? [];
+      list.push(row.user_id);
+      commentLikesMap.set(row.comment_id, list);
+    }
+
+    const replyRows = playerId
+      ? toPlainRows<ReplyDbRow>(
+          this.sqlite
+            .prepare(
+              'SELECT * FROM replies WHERE week_key = ? AND player_id = ? ORDER BY created_at ASC, rowid ASC',
+            )
+            .all(weekKey, playerId),
+        )
+      : toPlainRows<ReplyDbRow>(
+          this.sqlite
+            .prepare('SELECT * FROM replies WHERE week_key = ? ORDER BY created_at ASC, rowid ASC')
+            .all(weekKey),
+        );
+
+    const replyLikesMap = new Map<string, string[]>();
+    if (replyRows.length > 0) {
+      const replyLikeRows = playerId
+        ? toPlainRows<{ reply_id: string; user_id: string }>(
+            this.sqlite
+              .prepare(
+                `SELECT rl.reply_id, rl.user_id
+                 FROM reply_likes rl
+                 JOIN replies r ON r.id = rl.reply_id
+                 WHERE r.week_key = ? AND r.player_id = ?
+                 ORDER BY rl.rowid ASC`,
+              )
+              .all(weekKey, playerId),
+          )
+        : toPlainRows<{ reply_id: string; user_id: string }>(
+            this.sqlite
+              .prepare(
+                `SELECT rl.reply_id, rl.user_id
+                 FROM reply_likes rl
+                 JOIN replies r ON r.id = rl.reply_id
+                 WHERE r.week_key = ?
+                 ORDER BY rl.rowid ASC`,
+              )
+              .all(weekKey),
+          );
+      for (const row of replyLikeRows) {
+        const list = replyLikesMap.get(row.reply_id) ?? [];
+        list.push(row.user_id);
+        replyLikesMap.set(row.reply_id, list);
       }
     }
+
+    const repliesByComment = new Map<string, ReplyRecord[]>();
+    for (const rep of replyRows) {
+      const list = repliesByComment.get(rep.comment_id) ?? [];
+      list.push({
+        id: rep.id,
+        commentId: rep.comment_id,
+        playerId: rep.player_id,
+        authorId: rep.author_id,
+        authorNickname: rep.author_nickname,
+        anonymous: Boolean(rep.anonymous),
+        ...(rep.reply_to_user_id ? { replyToUserId: rep.reply_to_user_id } : {}),
+        ...(rep.reply_to_nickname ? { replyToNickname: rep.reply_to_nickname } : {}),
+        content: rep.content,
+        likedBy: replyLikesMap.get(rep.id) ?? [],
+        createdAt: rep.created_at,
+      });
+      repliesByComment.set(rep.comment_id, list);
+    }
+
+    return commentRows.map((c) => ({
+      id: c.id,
+      playerId: c.player_id,
+      authorId: c.author_id,
+      authorNickname: c.author_nickname,
+      anonymous: Boolean(c.anonymous),
+      authorStars: c.author_stars !== null ? Number(c.author_stars) : null,
+      content: c.content,
+      likedBy: commentLikesMap.get(c.id) ?? [],
+      replies: repliesByComment.get(c.id) ?? [],
+      createdAt: c.created_at,
+    }));
+  }
+
+  private getActiveRooms(): MatchRoom[] {
+    const rows = toPlainRows<{ payload_json: string }>(
+      this.sqlite
+        .prepare("SELECT payload_json FROM rooms WHERE status != 'ended' ORDER BY rowid DESC")
+        .all(),
+    );
+    return rows.map((r) => JSON.parse(r.payload_json) as MatchRoom);
+  }
+
+  private getHistoryRooms(limit?: number): MatchRoom[] {
+    const rows =
+      typeof limit === 'number'
+        ? toPlainRows<{ payload_json: string }>(
+            this.sqlite
+              .prepare(
+                "SELECT payload_json FROM rooms WHERE status = 'ended' ORDER BY sort_ts DESC, rowid DESC LIMIT ?",
+              )
+              .all(limit),
+          )
+        : toPlainRows<{ payload_json: string }>(
+            this.sqlite
+              .prepare(
+                "SELECT payload_json FROM rooms WHERE status = 'ended' ORDER BY sort_ts DESC, rowid DESC",
+              )
+              .all(),
+          );
+    return rows.map((r) => JSON.parse(r.payload_json) as MatchRoom);
+  }
+
+  private getActiveRoomById(roomId: string): MatchRoom | null {
+    const row = toPlainRow<{ payload_json: string }>(
+      this.sqlite
+        .prepare("SELECT payload_json FROM rooms WHERE id = ? AND status != 'ended'")
+        .get(roomId),
+    );
+    return row ? (JSON.parse(row.payload_json) as MatchRoom) : null;
+  }
+
+  private getEndedRoomById(roomId: string): MatchRoom | null {
+    const row = toPlainRow<{ payload_json: string }>(
+      this.sqlite
+        .prepare("SELECT payload_json FROM rooms WHERE id = ? AND status = 'ended'")
+        .get(roomId),
+    );
+    return row ? (JSON.parse(row.payload_json) as MatchRoom) : null;
+  }
+
+  private saveRoomInTx(room: MatchRoom): void {
+    upsertRoomInTx(this.sqlite, room);
+  }
+
+  private deleteRoomRowInTx(roomId: string): void {
+    this.sqlite.prepare('DELETE FROM rooms WHERE id = ?').run(roomId);
+  }
+
+  private parseNotificationRow(row: { read: number; payload_json: string }): UserNotification {
+    const parsed = JSON.parse(row.payload_json) as UserNotification;
+    parsed.read = Boolean(row.read);
+    return parsed;
+  }
+
+  private upsertNotificationRowInTx(n: UserNotification): void {
+    this.sqlite
+      .prepare(
+        `INSERT INTO notifications (
+          id, recipient_id, kind, actor_id, player_id, room_id, comment_id, reply_id,
+          week_key, read, is_mock, created_at, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          recipient_id = excluded.recipient_id,
+          kind = excluded.kind,
+          actor_id = excluded.actor_id,
+          player_id = excluded.player_id,
+          room_id = excluded.room_id,
+          comment_id = excluded.comment_id,
+          reply_id = excluded.reply_id,
+          week_key = excluded.week_key,
+          read = excluded.read,
+          is_mock = excluded.is_mock,
+          created_at = excluded.created_at,
+          payload_json = excluded.payload_json`,
+      )
+      .run(
+        n.id,
+        n.recipientId,
+        n.kind,
+        n.actorId,
+        n.playerId,
+        n.roomId ?? null,
+        n.commentId ?? null,
+        n.replyId ?? null,
+        n.weekKey ?? null,
+        n.read ? 1 : 0,
+        n.isMock ? 1 : 0,
+        n.createdAt,
+        JSON.stringify(n),
+      );
+  }
+
+  private pruneRecipientNotificationsInTx(recipientId: string): void {
+    this.sqlite
+      .prepare(
+        `DELETE FROM notifications
+         WHERE recipient_id = ?
+           AND id NOT IN (
+             SELECT id FROM notifications
+             WHERE recipient_id = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?
+           )`,
+      )
+      .run(recipientId, recipientId, PER_RECIPIENT_NOTIFICATION_CAP);
+  }
+
+  private countUnreadNotifications(recipientId: string): number {
+    const row = toPlainRow<{ cnt: number }>(
+      this.sqlite
+        .prepare('SELECT COUNT(*) AS cnt FROM notifications WHERE recipient_id = ? AND read = 0')
+        .get(recipientId),
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  private pruneRevokedSessions(nowMs: number = Date.now()): void {
+    if (this.closed) return;
+    this.sqlite.prepare('DELETE FROM revoked_sessions WHERE exp_ms <= ?').run(nowMs);
   }
 
   public touchPresence(
@@ -1638,173 +2126,226 @@ export class ParkHupuStore {
     return pruneAndCountOnlinePresence(this.onlinePresence, nowMs);
   }
 
-  private migrateJerseySeeds(data: DatabaseSchema): boolean {
-    if (data.jerseySeedVersion === CURRENT_JERSEY_SEED_VERSION) {
-      return false;
+  private seedInitialDatabaseInTx(fresh: DatabaseSchema): void {
+    const currentDate = fresh.currentDate || getShanghaiDateKey();
+    const currentWeekKey =
+      getShanghaiWeekKeyFromDateKey(currentDate) ||
+      getShanghaiWeekKeyFromDateKey(getShanghaiDateKey());
+
+    setAppMeta(this.sqlite, 'current_date', currentDate);
+    setAppMeta(
+      this.sqlite,
+      'jersey_seed_version',
+      String(fresh.jerseySeedVersion ?? CURRENT_JERSEY_SEED_VERSION),
+    );
+    setAppMeta(
+      this.sqlite,
+      'install_banner_enabled',
+      fresh.installBannerEnabled === false ? '0' : '1',
+    );
+
+    for (const u of fresh.users) {
+      this.upsertUserInTx(u);
     }
 
-    for (const seed of DEFAULT_PLAYER_SEEDS) {
-      const existing = data.users.find(
-        (u) =>
-          u.nickname.trim().toLowerCase() === seed.nickname.trim().toLowerCase() ||
-          normalizeAccount(u.account) === normalizeAccount(seed.account),
+    for (const r of fresh.ratings) {
+      const rDate = getRatingDateKey(r);
+      const rWeek = getShanghaiWeekKeyFromDateKey(rDate) || currentWeekKey;
+      this.upsertRatingInTx({ ...r, ratingDate: rDate }, rWeek);
+    }
+
+    const insertComment = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO comments (
+        id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertCommentLike = this.sqlite.prepare(
+      'INSERT OR IGNORE INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)',
+    );
+    const insertReply = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO replies (
+        id, comment_id, week_key, player_id, author_id, author_nickname, anonymous,
+        reply_to_user_id, reply_to_nickname, content, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertReplyLike = this.sqlite.prepare(
+      'INSERT OR IGNORE INTO reply_likes (reply_id, user_id, created_at) VALUES (?, ?, ?)',
+    );
+
+    for (let i = fresh.comments.length - 1; i >= 0; i -= 1) {
+      const c = fresh.comments[i];
+      insertComment.run(
+        c.id,
+        currentWeekKey,
+        c.playerId,
+        c.authorId,
+        c.authorNickname,
+        c.anonymous ? 1 : 0,
+        typeof c.authorStars === 'number' ? c.authorStars : null,
+        c.content,
+        c.createdAt,
       );
-      if (existing) {
-        existing.jerseyNumber = formatJerseyNumber(seed.jerseyNumber);
-      } else {
-        const { salt, hash } = hashPassword(DEFAULT_INITIAL_PASSWORD);
-        data.users.push({
-          id: `player_${seed.account.toLowerCase()}`,
-          account: seed.account,
-          nickname: seed.nickname,
-          jerseyNumber: formatJerseyNumber(seed.jerseyNumber),
-          role: 'player',
-          hiddenFromRoster: false,
-          isDefaultPassword: true,
-          createdAt: new Date().toISOString(),
-          passwordSalt: salt,
-          passwordHash: hash,
-        });
+      for (const uid of c.likedBy ?? []) {
+        if (uid) insertCommentLike.run(c.id, uid, c.createdAt);
+      }
+      for (const rep of c.replies ?? []) {
+        insertReply.run(
+          rep.id,
+          c.id,
+          currentWeekKey,
+          rep.playerId ?? c.playerId,
+          rep.authorId,
+          rep.authorNickname,
+          rep.anonymous ? 1 : 0,
+          rep.replyToUserId ?? null,
+          rep.replyToNickname ?? null,
+          rep.content,
+          rep.createdAt,
+        );
+        for (const uid of rep.likedBy ?? []) {
+          if (uid) insertReplyLike.run(rep.id, uid, rep.createdAt);
+        }
       }
     }
 
-    for (const user of data.users) {
-      user.jerseyNumber = formatJerseyNumber(user.jerseyNumber);
+    for (let i = fresh.rooms.length - 1; i >= 0; i -= 1) {
+      this.saveRoomInTx(fresh.rooms[i]);
+    }
+    for (const hist of fresh.roomHistory ?? []) {
+      const normalized = hist.status === 'ended' ? hist : { ...hist, status: 'ended' as const };
+      this.saveRoomInTx(normalized);
     }
 
-    const byId = new Map(data.users.map((u) => [u.id, u]));
-    for (const room of data.rooms) {
-      for (const slot of room.redTeam) {
-        if (slot && byId.has(slot.userId)) {
-          slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+    const notifs = fresh.notifications ?? [];
+    for (let i = notifs.length - 1; i >= 0; i -= 1) {
+      this.upsertNotificationRowInTx(notifs[i]);
+    }
+    setAppMeta(this.sqlite, 'migrated_main_json', '1');
+    setAppMeta(this.sqlite, 'migrated_archives_json', '1');
+  }
+
+  private migrateJerseySeeds(): void {
+    const currentVer = Number(getAppMeta(this.sqlite, 'jersey_seed_version') ?? '0');
+    if (currentVer === CURRENT_JERSEY_SEED_VERSION) {
+      return;
+    }
+
+    withImmediateTransaction(this.sqlite, () => {
+      const users = this.getAllUsers();
+      for (const seed of DEFAULT_PLAYER_SEEDS) {
+        const existing = users.find(
+          (u) =>
+            u.nickname.trim().toLowerCase() === seed.nickname.trim().toLowerCase() ||
+            normalizeAccount(u.account) === normalizeAccount(seed.account),
+        );
+        if (existing) {
+          existing.jerseyNumber = formatJerseyNumber(seed.jerseyNumber);
+          this.upsertUserInTx(existing);
+        } else {
+          const { salt, hash } = hashPassword(DEFAULT_INITIAL_PASSWORD);
+          const created: StoredUser = {
+            id: `player_${seed.account.toLowerCase()}`,
+            account: seed.account,
+            nickname: seed.nickname,
+            jerseyNumber: formatJerseyNumber(seed.jerseyNumber),
+            role: 'player',
+            hiddenFromRoster: false,
+            isDefaultPassword: true,
+            createdAt: new Date().toISOString(),
+            passwordSalt: salt,
+            passwordHash: hash,
+          };
+          users.push(created);
+          this.upsertUserInTx(created);
         }
       }
-      for (const slot of room.blueTeam) {
-        if (slot && byId.has(slot.userId)) {
-          slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+
+      for (const user of users) {
+        const formatted = formatJerseyNumber(user.jerseyNumber);
+        if (user.jerseyNumber !== formatted) {
+          user.jerseyNumber = formatted;
+          this.upsertUserInTx(user);
         }
       }
-      for (const extraTeam of room.extraTeams ?? []) {
-        for (const slot of extraTeam) {
+
+      const byId = new Map(users.map((u) => [u.id, u]));
+      for (const room of this.getActiveRooms()) {
+        let touched = false;
+        for (const slot of room.redTeam) {
           if (slot && byId.has(slot.userId)) {
             slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+            touched = true;
           }
         }
-      }
-      for (const sub of room.bench) {
-        if (byId.has(sub.userId)) {
-          sub.jerseyNumber = byId.get(sub.userId)!.jerseyNumber;
-        }
-      }
-      for (const inv of room.invites ?? []) {
-        if (byId.has(inv.inviteeId)) {
-          inv.inviteeJerseyNumber = byId.get(inv.inviteeId)!.jerseyNumber;
-        }
-      }
-    }
-
-    data.jerseySeedVersion = CURRENT_JERSEY_SEED_VERSION;
-    return true;
-  }
-
-  private backfillLegacyRoomMatchRatings(data: DatabaseSchema): boolean {
-    if (!Array.isArray(data.ratings) || data.ratings.length === 0) return false;
-    const candidateRooms = [
-      ...(Array.isArray(data.roomHistory) ? data.roomHistory : []),
-      ...(Array.isArray(data.rooms) ? data.rooms : []),
-    ].filter((room) => !isDiningRoom(room));
-    if (candidateRooms.length === 0) return false;
-
-    const getNextDateKey = (dateKey: string): string | null => {
-      const ms = Date.parse(`${dateKey}T12:00:00+08:00`);
-      if (!Number.isFinite(ms)) return null;
-      return getShanghaiDateKey(new Date(ms + 24 * 60 * 60 * 1000));
-    };
-
-    let changed = false;
-    for (const r of data.ratings) {
-      if (r.roomId) continue;
-      const ratingDate = getRatingDateKey(r);
-      let bestRoom: MatchRoom | null = null;
-      let bestPriority = 0; // 2 = exact date match, 1 = next-day match
-      let bestTimestamp = '';
-
-      for (const room of candidateRooms) {
-        if (room.matchRatings?.[r.authorId]?.[r.playerId] !== undefined) continue;
-        if (getMemberRoomTeam(room, r.authorId) === null) continue;
-        if (getMemberRoomTeam(room, r.playerId) === null) continue;
-        const matchDateKey = getRoomMatchDateKey(room, ratingDate);
-        const nextMatchDateKey = getNextDateKey(matchDateKey);
-        const priority =
-          matchDateKey === ratingDate ? 2 : nextMatchDateKey === ratingDate ? 1 : 0;
-        if (priority === 0) continue;
-        const roomTs = room.endedAt ?? room.startedAt ?? room.scheduledAt ?? room.createdAt;
-        if (
-          priority > bestPriority ||
-          (priority === bestPriority && roomTs > bestTimestamp)
-        ) {
-          bestRoom = room;
-          bestPriority = priority;
-          bestTimestamp = roomTs;
-        }
-      }
-
-      if (bestRoom) {
-        if (!bestRoom.matchRatings) {
-          bestRoom.matchRatings = {};
-        }
-        if (!bestRoom.matchRatings[r.authorId]) {
-          bestRoom.matchRatings[r.authorId] = {};
-        }
-        bestRoom.matchRatings[r.authorId][r.playerId] = {
-          stars: normalizeStars(r.stars),
-          updatedAt: r.updatedAt,
-        };
-        r.roomId = bestRoom.id;
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  private loadFromDisk(): DatabaseSchema {
-    try {
-      if (fs.existsSync(this.dbFile)) {
-        const raw = fs.readFileSync(this.dbFile, 'utf-8');
-        const parsed = JSON.parse(raw) as DatabaseSchema;
-        if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
-          if (!Array.isArray(parsed.roomHistory)) {
-            parsed.roomHistory = [];
+        for (const slot of room.blueTeam) {
+          if (slot && byId.has(slot.userId)) {
+            slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+            touched = true;
           }
-          let migrated = this.migrateJerseySeeds(parsed);
-          if (Array.isArray(parsed.ratings)) {
-            for (const r of parsed.ratings) {
-              const resolvedDate = getRatingDateKey(r);
-              if (r.ratingDate !== resolvedDate) {
-                r.ratingDate = resolvedDate;
-                migrated = true;
-              }
+        }
+        for (const extraTeam of room.extraTeams ?? []) {
+          for (const slot of extraTeam) {
+            if (slot && byId.has(slot.userId)) {
+              slot.jerseyNumber = byId.get(slot.userId)!.jerseyNumber;
+              touched = true;
             }
           }
-          if (this.backfillLegacyRoomMatchRatings(parsed)) {
-            migrated = true;
+        }
+        for (const sub of room.bench) {
+          if (byId.has(sub.userId)) {
+            sub.jerseyNumber = byId.get(sub.userId)!.jerseyNumber;
+            touched = true;
           }
-          if (migrated) {
-            this.saveToDisk(parsed);
+        }
+        for (const inv of room.invites ?? []) {
+          if (byId.has(inv.inviteeId)) {
+            inv.inviteeJerseyNumber = byId.get(inv.inviteeId)!.jerseyNumber;
+            touched = true;
           }
-          return parsed;
+        }
+        if (touched) {
+          this.saveRoomInTx(room);
         }
       }
-    } catch (err) {
-      console.error('[Store] Failed to load DB file, recreating initial seed:', err);
-    }
 
-    const fresh = createInitialDatabase();
-    this.saveToDisk(fresh);
-    return fresh;
+      setAppMeta(this.sqlite, 'jersey_seed_version', String(CURRENT_JERSEY_SEED_VERSION));
+    });
   }
 
-  private resolveSystemAdminAccount(preferred?: string): string {
+  private initializeDatabase(): void {
+    // Idempotently auto-migrate legacy park-hupu-db.json & archives/*.json if present
+    migrateMainJsonToSqlite(this.sqlite, this.dataDir);
+
+    const countRow = toPlainRow<{ cnt: number }>(
+      this.sqlite.prepare('SELECT COUNT(*) AS cnt FROM users').get(),
+    );
+    const userCount = Number(countRow?.cnt ?? 0);
+
+    if (userCount === 0) {
+      const fresh = createInitialDatabase();
+      withImmediateTransaction(this.sqlite, () => {
+        this.seedInitialDatabaseInTx(fresh);
+      });
+      return;
+    }
+
+    if (
+      !getAppMeta(this.sqlite, 'current_date') ||
+      getAppMeta(this.sqlite, 'migrated_main_json') !== '1' ||
+      getAppMeta(this.sqlite, 'migrated_archives_json') !== '1'
+    ) {
+      withImmediateTransaction(this.sqlite, () => {
+        if (!getAppMeta(this.sqlite, 'current_date')) {
+          setAppMeta(this.sqlite, 'current_date', getShanghaiDateKey());
+        }
+        setAppMeta(this.sqlite, 'migrated_main_json', '1');
+        setAppMeta(this.sqlite, 'migrated_archives_json', '1');
+      });
+    }
+    this.migrateJerseySeeds();
+  }
+
+  private resolveSystemAdminAccount(users: StoredUser[], preferred?: string): string {
     const candidates = [
       preferred ? normalizeAccount(preferred) : this.configuredAdminAccount,
       'YADMIN',
@@ -1812,17 +2353,17 @@ export class ParkHupuStore {
       'SUPER_ADMIN',
     ].filter((c) => /^[A-Za-z0-9_]{2,20}$/.test(c));
     for (const candidate of candidates) {
-      if (!this.db.users.some((u) => normalizeAccount(u.account) === candidate)) {
+      if (!users.some((u) => normalizeAccount(u.account) === candidate)) {
         return candidate;
       }
     }
     return `SYS_ADMIN_${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   }
 
-  private resolveSystemAdminNickname(): string {
+  private resolveSystemAdminNickname(users: StoredUser[]): string {
     const candidates = ['超级管理员', '系统超级管理员', '园区超管'];
     for (const nick of candidates) {
-      if (!this.db.users.some((u) => u.nickname.trim().toLowerCase() === nick.toLowerCase())) {
+      if (!users.some((u) => u.nickname.trim().toLowerCase() === nick.toLowerCase())) {
         return nick;
       }
     }
@@ -1830,129 +2371,93 @@ export class ParkHupuStore {
   }
 
   private ensureAdminInitialization(): void {
-    let changed = false;
-    const prevMigrationVersion = this.db.adminMigrationVersion ?? 0;
-
-    if (prevMigrationVersion < 1) {
-      for (const user of this.db.users) {
-        if (!user.role) {
-          user.role = 'player';
-        }
-        if (user.hiddenFromRoster === undefined) {
-          user.hiddenFromRoster = false;
-        }
-        user.isDefaultPassword = verifyPassword(
-          DEFAULT_INITIAL_PASSWORD,
-          user.passwordSalt,
-          user.passwordHash,
-        );
-      }
-      changed = true;
-    }
-
-    const existingSuperAdmin = this.db.users.find(
-      (u) => u.role === 'super_admin' && u.hiddenFromRoster,
+    const prevMigrationVersion = Number(getAppMeta(this.sqlite, 'admin_migration_version') ?? '0');
+    const existingSuperRow = toPlainRow<UserDbRow>(
+      this.sqlite
+        .prepare("SELECT * FROM users WHERE role = 'super_admin' AND hidden_from_roster = 1 LIMIT 1")
+        .get(),
     );
 
-    if (!existingSuperAdmin) {
-      const { salt, hash } = hashPassword(this.configuredAdminPassword);
-      const adminUser: StoredUser = {
-        id: 'system_super_admin',
-        account: this.resolveSystemAdminAccount(),
-        nickname: this.resolveSystemAdminNickname(),
-        jerseyNumber: '00',
-        avatarBg: '#C60100',
-        role: 'super_admin',
-        hiddenFromRoster: true,
-        isDefaultPassword: this.configuredAdminPassword === DEFAULT_INITIAL_PASSWORD,
-        tokenVersion: 0,
-        createdAt: new Date().toISOString(),
-        passwordSalt: salt,
-        passwordHash: hash,
-      };
-      this.db.users.unshift(adminUser);
-      changed = true;
-    } else if (prevMigrationVersion < CURRENT_ADMIN_MIGRATION_VERSION) {
-      // One-time v2 migration: switch legacy v1 ADMIN super_admin to configured yadmin / yqhp
-      const { salt, hash } = hashPassword(this.configuredAdminPassword);
-      const otherUsers = this.db.users.filter((u) => u.id !== existingSuperAdmin.id);
-      if (!otherUsers.some((u) => normalizeAccount(u.account) === this.configuredAdminAccount)) {
-        existingSuperAdmin.account = this.configuredAdminAccount;
-      }
-      existingSuperAdmin.passwordSalt = salt;
-      existingSuperAdmin.passwordHash = hash;
-      existingSuperAdmin.isDefaultPassword =
-        this.configuredAdminPassword === DEFAULT_INITIAL_PASSWORD;
-      existingSuperAdmin.tokenVersion = (existingSuperAdmin.tokenVersion ?? 0) + 1;
-      delete (existingSuperAdmin as StoredUser & { claimedViaSetup?: boolean }).claimedViaSetup;
-      changed = true;
-    }
-
-    if (this.db.adminMigrationVersion !== CURRENT_ADMIN_MIGRATION_VERSION) {
-      this.db.adminMigrationVersion = CURRENT_ADMIN_MIGRATION_VERSION;
-      changed = true;
-    }
-
-    if (changed) {
-      this.saveToDisk();
-    }
-  }
-
-  private writeSnapshotSync(data: DatabaseSchema = this.db): void {
-    if (!fs.existsSync(this.dataDir)) {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-    }
-    const tmpFile = `${this.dbFile}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data), 'utf-8');
-    fs.renameSync(tmpFile, this.dbFile);
-  }
-
-  private drainAsyncWrites(): void {
-    if (this.writeInFlight) return;
-    this.writeInFlight = true;
-    this.writeQueued = false;
-    const payload = JSON.stringify(this.db);
-    const tmpFile = `${this.dbFile}.${process.pid}.tmp`;
-    void fs.promises
-      .mkdir(this.dataDir, { recursive: true })
-      .then(() => fs.promises.writeFile(tmpFile, payload, 'utf-8'))
-      .then(() => fs.promises.rename(tmpFile, this.dbFile))
-      .catch((err) => {
-        console.error('Async DB persistence failed:', err);
-      })
-      .finally(() => {
-        this.writeInFlight = false;
-        if (this.writeQueued) {
-          this.drainAsyncWrites();
-        }
-      });
-  }
-
-  private saveToDisk(data?: DatabaseSchema): void {
-    if (!this.asyncPersistence || (data && data !== this.db)) {
-      this.writeSnapshotSync(data ?? this.db);
+    if (prevMigrationVersion === CURRENT_ADMIN_MIGRATION_VERSION && existingSuperRow) {
       return;
     }
-    this.writeQueued = true;
-    if (!this.writeInFlight) {
-      // Defer to next tick so HTTP response flushes before serialization/disk write
-      setImmediate(() => {
-        if (this.writeQueued && !this.writeInFlight) {
-          this.drainAsyncWrites();
+
+    withImmediateTransaction(this.sqlite, () => {
+      const users = this.getAllUsers();
+
+      if (prevMigrationVersion < 1) {
+        for (const user of users) {
+          if (!user.role) {
+            user.role = 'player';
+          }
+          if (user.hiddenFromRoster === undefined) {
+            user.hiddenFromRoster = false;
+          }
+          user.isDefaultPassword = verifyPassword(
+            DEFAULT_INITIAL_PASSWORD,
+            user.passwordSalt,
+            user.passwordHash,
+          );
+          this.upsertUserInTx(user);
         }
-      });
-    }
+      }
+
+      const existingSuperAdmin = users.find(
+        (u) => u.role === 'super_admin' && u.hiddenFromRoster,
+      );
+
+      if (!existingSuperAdmin) {
+        const { salt, hash } = hashPassword(this.configuredAdminPassword);
+        const adminUser: StoredUser = {
+          id: 'system_super_admin',
+          account: this.resolveSystemAdminAccount(users),
+          nickname: this.resolveSystemAdminNickname(users),
+          jerseyNumber: '00',
+          avatarBg: '#C60100',
+          role: 'super_admin',
+          hiddenFromRoster: true,
+          isDefaultPassword: this.configuredAdminPassword === DEFAULT_INITIAL_PASSWORD,
+          tokenVersion: 0,
+          createdAt: new Date().toISOString(),
+          passwordSalt: salt,
+          passwordHash: hash,
+        };
+        this.upsertUserInTx(adminUser);
+      } else if (prevMigrationVersion < CURRENT_ADMIN_MIGRATION_VERSION) {
+        const { salt, hash } = hashPassword(this.configuredAdminPassword);
+        const otherUsers = users.filter((u) => u.id !== existingSuperAdmin.id);
+        if (!otherUsers.some((u) => normalizeAccount(u.account) === this.configuredAdminAccount)) {
+          existingSuperAdmin.account = this.configuredAdminAccount;
+        }
+        existingSuperAdmin.passwordSalt = salt;
+        existingSuperAdmin.passwordHash = hash;
+        existingSuperAdmin.isDefaultPassword =
+          this.configuredAdminPassword === DEFAULT_INITIAL_PASSWORD;
+        existingSuperAdmin.tokenVersion = (existingSuperAdmin.tokenVersion ?? 0) + 1;
+        this.upsertUserInTx(existingSuperAdmin);
+      }
+
+      setAppMeta(this.sqlite, 'admin_migration_version', String(CURRENT_ADMIN_MIGRATION_VERSION));
+    });
   }
 
   public flushSync(): void {
-    if (this.writeQueued || this.writeInFlight) {
-      this.writeQueued = false;
-      this.writeSnapshotSync(this.db);
+    if (this.closed) return;
+    checkpointPassive(this.sqlite);
+  }
+
+  public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.backgroundTimer) {
+      clearInterval(this.backgroundTimer);
+      this.backgroundTimer = null;
     }
+    checkpointAndClose(this.sqlite);
   }
 
   private nextJerseyNumber(): string {
-    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
+    const rosterUsers = this.getAllUsers().filter((u) => isRosterUser(u));
     const occupied = new Set<string>();
     for (const u of rosterUsers) {
       const formatted = formatJerseyNumber(u.jerseyNumber);
@@ -1984,25 +2489,32 @@ export class ParkHupuStore {
     }
   }
 
-  private buildAndWriteWeeklyArchive(
+  private buildAndWriteWeeklyArchiveInTx(
     prevWeekKey: string,
+    prevDateKey: string,
   ): {
     archive: WeeklyArchive;
     settlementTargets: Array<{ playerId: string; playerNickname: string; rank: number; averageScore: number }>;
   } | null {
     if (!ARCHIVE_WEEK_KEY_RE.test(prevWeekKey)) return null;
-    if (this.db.ratings.length === 0 && this.db.comments.length === 0) return null;
 
-    const archiveFile = path.join(this.archivesDir, `${prevWeekKey}.json`);
-    if (fs.existsSync(archiveFile)) {
+    const existingArchive = this.sqlite
+      .prepare('SELECT 1 FROM weekly_archives WHERE week_key = ? LIMIT 1')
+      .get(prevWeekKey);
+    if (existingArchive) {
       return null;
     }
 
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
-    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
+    const prevRatings = this.getRatingsForWeek(prevWeekKey);
+    const prevComments = this.loadCommentsForWeek(prevWeekKey);
+    if (prevRatings.length === 0 && prevComments.length === 0) return null;
+
+    const allUsers = this.getAllUsers();
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
+    const rosterUsers = allUsers.filter((u) => isRosterUser(u));
     const ratingsByPlayer = new Map<string, PlayerRatingRecord[]>();
     const distinctRaters = new Set<string>();
-    for (const r of this.db.ratings) {
+    for (const r of prevRatings) {
       distinctRaters.add(r.authorId);
       const list = ratingsByPlayer.get(r.playerId) ?? [];
       list.push(r);
@@ -2014,7 +2526,7 @@ export class ParkHupuStore {
     for (const u of rosterUsers) {
       commentsByPlayer[u.id] = [];
     }
-    for (const c of this.db.comments) {
+    for (const c of prevComments) {
       const targetUser = usersById.get(c.playerId);
       if (!targetUser || !isRosterUser(targetUser)) continue;
       if (!commentsByPlayer[c.playerId]) {
@@ -2050,7 +2562,7 @@ export class ParkHupuStore {
         ratingsByPlayer.get(u.id) ?? [],
         commentsByPlayer[u.id] ?? [],
         null,
-        this.db.currentDate,
+        prevDateKey,
       ),
     );
     const rankedPlayers = sortLeaderboard(summaries, 'highest');
@@ -2062,24 +2574,31 @@ export class ParkHupuStore {
       })
       .slice(0, 10);
 
+    const range = getShanghaiWeekRange(prevWeekKey);
     const archive: WeeklyArchive = {
       weekKey: prevWeekKey,
-      range: getShanghaiWeekRange(prevWeekKey),
+      range,
       raterCount: distinctRaters.size,
-      ratingCount: this.db.ratings.length,
+      ratingCount: prevRatings.length,
       players: rankedPlayers,
       topComments,
     };
 
-    if (!fs.existsSync(this.archivesDir)) {
-      fs.mkdirSync(this.archivesDir, { recursive: true });
-    }
-    const tmpFile = `${archiveFile}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(archive), 'utf-8');
-    fs.renameSync(tmpFile, archiveFile);
-
-    this.archiveIndexCache = null;
-    this.cacheWeeklyArchive(archive);
+    this.sqlite
+      .prepare(
+        `INSERT OR IGNORE INTO weekly_archives (
+          week_key, range_start, range_end, rater_count, rating_count, archive_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        prevWeekKey,
+        range.start,
+        range.end,
+        archive.raterCount,
+        archive.ratingCount,
+        JSON.stringify(archive),
+        new Date().toISOString(),
+      );
 
     const settlementTargets: Array<{
       playerId: string;
@@ -2107,32 +2626,23 @@ export class ParkHupuStore {
     if (this.archiveIndexCache) {
       return [...this.archiveIndexCache];
     }
-    if (!fs.existsSync(this.archivesDir)) {
-      this.archiveIndexCache = [];
-      return [];
-    }
-    const entries = fs.readdirSync(this.archivesDir);
-    const items: WeeklyArchiveIndexItem[] = [];
-    for (const file of entries) {
-      if (!file.endsWith('.json')) continue;
-      const weekKey = file.slice(0, -5);
-      if (!ARCHIVE_WEEK_KEY_RE.test(weekKey)) continue;
-      try {
-        const raw = fs.readFileSync(path.join(this.archivesDir, file), 'utf-8');
-        const parsed = JSON.parse(raw) as Partial<WeeklyArchive>;
-        items.push({
-          weekKey,
-          range:
-            parsed.range && typeof parsed.range.start === 'string' && typeof parsed.range.end === 'string'
-              ? parsed.range
-              : getShanghaiWeekRange(weekKey),
-          ratingCount: typeof parsed.ratingCount === 'number' ? parsed.ratingCount : 0,
-        });
-      } catch {
-        // Ignore malformed archive files
-      }
-    }
-    items.sort((a, b) => b.weekKey.localeCompare(a.weekKey));
+    const rows = toPlainRows<{
+      week_key: string;
+      range_start: string;
+      range_end: string;
+      rating_count: number;
+    }>(
+      this.sqlite
+        .prepare(
+          'SELECT week_key, range_start, range_end, rating_count FROM weekly_archives ORDER BY week_key DESC',
+        )
+        .all(),
+    );
+    const items: WeeklyArchiveIndexItem[] = rows.map((row) => ({
+      weekKey: row.week_key,
+      range: { start: row.range_start, end: row.range_end },
+      ratingCount: Number(row.rating_count ?? 0),
+    }));
     this.archiveIndexCache = items;
     return [...items];
   }
@@ -2144,17 +2654,19 @@ export class ParkHupuStore {
     }
     const cached = this.archiveCache.get(cleanKey);
     if (cached) {
-      // Refresh LRU position
       this.cacheWeeklyArchive(cached);
       return cached;
     }
-    const archiveFile = path.join(this.archivesDir, `${cleanKey}.json`);
-    if (!fs.existsSync(archiveFile)) {
+    const row = toPlainRow<{ archive_json: string }>(
+      this.sqlite
+        .prepare('SELECT archive_json FROM weekly_archives WHERE week_key = ?')
+        .get(cleanKey),
+    );
+    if (!row?.archive_json) {
       return null;
     }
     try {
-      const raw = fs.readFileSync(archiveFile, 'utf-8');
-      const parsed = JSON.parse(raw) as WeeklyArchive;
+      const parsed = JSON.parse(row.archive_json) as WeeklyArchive;
       if (!parsed || parsed.weekKey !== cleanKey || !Array.isArray(parsed.players)) {
         return null;
       }
@@ -2166,97 +2678,111 @@ export class ParkHupuStore {
   }
 
   public ensureDailyFreshness(now: Date = new Date()): boolean {
-    let changed = false;
-
-    if (!Array.isArray(this.db.roomHistory)) {
-      this.db.roomHistory = [];
-    }
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-    }
-
     const todayKey = getShanghaiDateKey(now);
-    // 每周一 0 点先永久归档上周榜单快照，再清空评分、评论、回复、点赞与旧提醒，最后向达标球手推送周榜结算通知
-    if (shouldResetWeeklyData(this.db.currentDate, now)) {
-      const prevWeekKey = getShanghaiWeekKeyFromDateKey(this.db.currentDate);
-      const archivedResult = prevWeekKey ? this.buildAndWriteWeeklyArchive(prevWeekKey) : null;
+    const storedDateBefore = this.getCurrentDateKey();
+    const needsWeeklyReset = shouldResetWeeklyData(storedDateBefore, now);
+    const needsDateAdvance = !needsWeeklyReset && storedDateBefore !== todayKey;
 
-      const activeRoomIds = new Set(this.db.rooms.map((r) => r.id));
-      this.db.currentDate = todayKey;
-      this.db.ratings = [];
-      this.db.comments = [];
-      // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知
-      this.db.notifications = (this.db.notifications ?? []).filter(
-        (n) =>
-          (n.kind === 'room_invite' || n.kind === 'dining_application') &&
-          Boolean(n.roomId) &&
-          activeRoomIds.has(n.roomId!),
-      );
+    const activeRoomsProbe = this.getActiveRooms();
+    const expiredProbe = archiveExpiredRooms(activeRoomsProbe, now);
+    const hasAutoStart = expiredProbe.activeRooms.some((room) => shouldAutoStartRoom(room, now));
 
-      if (archivedResult && archivedResult.settlementTargets.length > 0) {
-        const nowIso = now.toISOString();
-        for (const target of archivedResult.settlementTargets) {
-          this.pushNotification({
-            recipientId: target.playerId,
-            kind: 'weekly_settlement',
-            actorId: 'system_settlement',
-            actorNickname: '周榜结算',
-            playerId: target.playerId,
-            playerNickname: target.playerNickname,
-            weekKey: prevWeekKey,
-            rank: target.rank,
-            averageScore: target.averageScore,
-            content: `上周你排第 ${target.rank}，均分 ${target.averageScore.toFixed(1)}`,
-            createdAt: nowIso,
-          });
+    if (!needsWeeklyReset && !needsDateAdvance && expiredProbe.archivedRooms.length === 0 && !hasAutoStart) {
+      return false;
+    }
+
+    let committedArchive: WeeklyArchive | null = null;
+    const txChanged = withImmediateTransaction(this.sqlite, () => {
+      let changed = false;
+      const storedCurrentDate = this.getCurrentDateKey();
+
+      // 每周一 0 点先永久归档上周榜单快照，保留原始 ratings/comments 永久入库（按 week_key 隔离），
+      // 仅更新 current_date、清理旧非活跃通知并向达标球手推送周榜结算通知
+      if (shouldResetWeeklyData(storedCurrentDate, now)) {
+        const prevWeekKey = getShanghaiWeekKeyFromDateKey(storedCurrentDate);
+        const archivedResult = prevWeekKey
+          ? this.buildAndWriteWeeklyArchiveInTx(prevWeekKey, storedCurrentDate)
+          : null;
+        if (archivedResult) {
+          committedArchive = archivedResult.archive;
         }
-      }
-      changed = true;
-    } else if (this.db.currentDate !== todayKey) {
-      this.db.currentDate = todayKey;
-      changed = true;
-    }
 
-    // 开打满 2 小时后自动结束并归档到约球记录，不再删除
-    const { activeRooms, archivedRooms } = archiveExpiredRooms(this.db.rooms, now);
-    if (archivedRooms.length > 0) {
-      this.db.rooms = activeRooms;
-      const existingIds = new Set(this.db.roomHistory.map((r) => r.id));
-      const merged = [
-        ...archivedRooms.filter((r) => !existingIds.has(r.id)),
-        ...this.db.roomHistory,
-      ];
-      merged.sort((a, b) =>
-        (b.endedAt ?? b.scheduledAt ?? b.createdAt).localeCompare(
-          a.endedAt ?? a.scheduledAt ?? a.createdAt,
-        ),
-      );
-      this.db.roomHistory = merged.slice(0, 80);
-      for (const archivedRoom of archivedRooms) {
-        this.removePendingRoomNotifications(archivedRoom.id);
-        this.pushPostMatchRateNotifications(
-          archivedRoom,
-          archivedRoom.endedAt ?? now.toISOString(),
-        );
-      }
-      changed = true;
-    }
+        setAppMeta(this.sqlite, 'current_date', todayKey);
 
-    // 到达预计开打时间后自动切换为进行中，锁定邀请并记录开打时间
-    for (const room of this.db.rooms) {
-      if (shouldAutoStartRoom(room, now)) {
-        room.status = 'playing';
-        room.startedAt = room.startedAt ?? room.scheduledAt ?? now.toISOString();
-        room.invites = [];
-        this.removePendingRoomNotifications(room.id);
+        // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知
+        this.sqlite
+          .prepare(
+            `DELETE FROM notifications
+             WHERE NOT (
+               kind IN ('room_invite', 'dining_application')
+               AND room_id IS NOT NULL
+               AND EXISTS (
+                 SELECT 1 FROM rooms r WHERE r.id = notifications.room_id AND r.status != 'ended'
+               )
+             )`,
+          )
+          .run();
+
+        if (archivedResult && archivedResult.settlementTargets.length > 0) {
+          const nowIso = now.toISOString();
+          for (const target of archivedResult.settlementTargets) {
+            this.pushNotification({
+              recipientId: target.playerId,
+              kind: 'weekly_settlement',
+              actorId: 'system_settlement',
+              actorNickname: '周榜结算',
+              playerId: target.playerId,
+              playerNickname: target.playerNickname,
+              weekKey: prevWeekKey,
+              rank: target.rank,
+              averageScore: target.averageScore,
+              content: `上周你排第 ${target.rank}，均分 ${target.averageScore.toFixed(1)}`,
+              createdAt: nowIso,
+            });
+          }
+        }
+        changed = true;
+      } else if (storedCurrentDate !== todayKey) {
+        setAppMeta(this.sqlite, 'current_date', todayKey);
         changed = true;
       }
+
+      // 开打满 2 小时后自动结束并归档到约球记录（全量永久留存，不再截断）
+      const activeRoomsNow = this.getActiveRooms();
+      const { activeRooms, archivedRooms } = archiveExpiredRooms(activeRoomsNow, now);
+      if (archivedRooms.length > 0) {
+        for (const archivedRoom of archivedRooms) {
+          this.saveRoomInTx(archivedRoom);
+          this.removePendingRoomNotifications(archivedRoom.id);
+          this.pushPostMatchRateNotifications(
+            archivedRoom,
+            archivedRoom.endedAt ?? now.toISOString(),
+          );
+        }
+        changed = true;
+      }
+
+      // 到达预计开打时间后自动切换为进行中，锁定邀请并记录开打时间
+      for (const room of activeRooms) {
+        if (shouldAutoStartRoom(room, now)) {
+          room.status = 'playing';
+          room.startedAt = room.startedAt ?? room.scheduledAt ?? now.toISOString();
+          room.invites = [];
+          this.saveRoomInTx(room);
+          this.removePendingRoomNotifications(room.id);
+          changed = true;
+        }
+      }
+
+      return changed;
+    });
+
+    if (committedArchive) {
+      this.archiveIndexCache = null;
+      this.cacheWeeklyArchive(committedArchive);
     }
 
-    if (changed) {
-      this.saveToDisk();
-    }
-    return changed;
+    return txChanged;
   }
 
   public resolveSession(
@@ -2266,8 +2792,11 @@ export class ParkHupuStore {
     if (!token) return null;
     const payload = verifySignedSessionToken(token, nowMs);
     if (!payload) return null;
-    if (this.revokedSessions.has(payload.jti)) return null;
-    const user = this.db.users.find((u) => u.id === payload.uid);
+    const revoked = this.sqlite
+      .prepare('SELECT 1 FROM revoked_sessions WHERE jti = ? AND exp_ms > ? LIMIT 1')
+      .get(payload.jti, nowMs);
+    if (revoked) return null;
+    const user = this.getUserById(payload.uid);
     if (!user) return null;
     if ((payload.tv ?? 0) !== (user.tokenVersion ?? 0)) return null;
     const refreshedToken = shouldRefreshSession(payload, nowMs)
@@ -2293,8 +2822,12 @@ export class ParkHupuStore {
     if (!token) return;
     const payload = verifySignedSessionToken(token, nowMs);
     if (payload) {
-      const existingExp = this.revokedSessions.get(payload.jti) ?? 0;
-      this.revokedSessions.set(payload.jti, Math.max(existingExp, payload.exp));
+      this.sqlite
+        .prepare(
+          `INSERT INTO revoked_sessions (jti, exp_ms) VALUES (?, ?)
+           ON CONFLICT(jti) DO UPDATE SET exp_ms = MAX(revoked_sessions.exp_ms, excluded.exp_ms)`,
+        )
+        .run(payload.jti, payload.exp);
     }
   }
 
@@ -2309,7 +2842,7 @@ export class ParkHupuStore {
       return { ok: false, error: '请输入账号和密码' };
     }
 
-    const user = this.db.users.find((u) => normalizeAccount(u.account) === cleanAccount);
+    const user = this.getUserByAccount(cleanAccount);
     if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
       return { ok: false, error: '账号或密码不正确' };
     }
@@ -2329,16 +2862,17 @@ export class ParkHupuStore {
     }
     this.ensureDailyFreshness();
 
+    const users = this.getAllUsers();
     const user =
       target === 'super_admin'
-        ? this.db.users.find((u) => u.role === 'super_admin')
-        : this.db.users.find(
+        ? users.find((u) => u.role === 'super_admin')
+        : users.find(
             (u) =>
               normalizeAccount(u.account) === 'YY01' &&
               (u.role ?? 'player') === 'player' &&
               !u.hiddenFromRoster,
           ) ??
-          this.db.users.find(
+          users.find(
             (u) => (u.role ?? 'player') === 'player' && !u.hiddenFromRoster,
           );
 
@@ -2362,7 +2896,8 @@ export class ParkHupuStore {
     avatarPreset?: string;
   }): { ok: true; token: string; user: PublicPlayer } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    const check = validateRegistrationInput(input, this.db.users);
+    const existingUsers = this.getAllUsers();
+    const check = validateRegistrationInput(input, existingUsers);
     if (!check.valid) {
       return { ok: false, error: check.error ?? '注册信息有误' };
     }
@@ -2407,8 +2942,9 @@ export class ParkHupuStore {
       tokenVersion: 0,
     };
 
-    this.db.users.push(newUser);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.upsertUserInTx(newUser);
+    });
 
     const token = this.createSession(newUser.id, newUser.tokenVersion ?? 0);
     return { ok: true, token, user: toPublicPlayer(newUser, { includeSelfMeta: true }) };
@@ -2418,7 +2954,7 @@ export class ParkHupuStore {
     user: PublicPlayer,
   ): { ok: true; user: PublicPlayer } | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
-    const stored = this.db.users.find((u) => u.id === user.id);
+    const stored = this.getUserById(user.id);
     if (!stored) {
       return { ok: false, status: 404, error: '用户不存在' };
     }
@@ -2431,8 +2967,11 @@ export class ParkHupuStore {
     stored.avatarPreset = isUploadedAvatarPreset(stored.avatarPreset)
       ? normalizeUploadedAvatarPreset(stored.avatarPreset)
       : undefined;
-    this.syncUserDisplayReferences(stored);
-    this.saveToDisk();
+
+    withImmediateTransaction(this.sqlite, () => {
+      this.upsertUserInTx(stored);
+      this.syncUserDisplayReferences(stored);
+    });
     return { ok: true, user: toPublicPlayer(stored, { includeSelfMeta: true }) };
   }
 
@@ -2441,24 +2980,34 @@ export class ParkHupuStore {
     const resolvedRole: UserRole = stored.role ?? 'player';
 
     // Sync nickname inside non-anonymous comments and replies
-    for (const comment of this.db.comments) {
-      if (comment.authorId === stored.id && !comment.anonymous) {
-        comment.authorNickname = stored.nickname;
-      }
-      for (const reply of comment.replies) {
-        if (reply.authorId === stored.id && !reply.anonymous) {
-          reply.authorNickname = stored.nickname;
-        }
-        if (reply.replyToUserId === stored.id) {
-          reply.replyToNickname = stored.nickname;
-        }
-      }
-    }
+    this.sqlite
+      .prepare('UPDATE comments SET author_nickname = ? WHERE author_id = ? AND anonymous = 0')
+      .run(stored.nickname, stored.id);
+    this.sqlite
+      .prepare('UPDATE replies SET author_nickname = ? WHERE author_id = ? AND anonymous = 0')
+      .run(stored.nickname, stored.id);
+    this.sqlite
+      .prepare('UPDATE replies SET reply_to_nickname = ? WHERE reply_to_user_id = ?')
+      .run(stored.nickname, stored.id);
 
-    // Sync nickname, jerseyNumber, avatarBg, avatarPreset, and role inside active rooms and archived room history
-    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
+    // Sync nickname, jerseyNumber, avatarBg, avatarPreset, and role inside active rooms and archived rooms involving this user
+    const candidateRows = toPlainRows<{ payload_json: string }>(
+      this.sqlite
+        .prepare(
+          `SELECT payload_json FROM rooms
+           WHERE status != 'ended'
+              OR id IN (SELECT room_id FROM room_participants WHERE user_id = ?)`,
+        )
+        .all(stored.id),
+    );
+
+    for (const row of candidateRows) {
+      const room = JSON.parse(row.payload_json) as MatchRoom;
+      let touched = false;
+
       if (room.creatorId === stored.id) {
         room.creatorNickname = stored.nickname;
+        touched = true;
       }
       for (const slot of room.redTeam) {
         if (slot && slot.userId === stored.id) {
@@ -2466,6 +3015,7 @@ export class ParkHupuStore {
           slot.jerseyNumber = stored.jerseyNumber;
           slot.avatarBg = stored.avatarBg;
           slot.avatarPreset = resolvedPreset;
+          touched = true;
         }
       }
       for (const slot of room.blueTeam) {
@@ -2474,6 +3024,7 @@ export class ParkHupuStore {
           slot.jerseyNumber = stored.jerseyNumber;
           slot.avatarBg = stored.avatarBg;
           slot.avatarPreset = resolvedPreset;
+          touched = true;
         }
       }
       for (const extraTeam of room.extraTeams ?? []) {
@@ -2483,6 +3034,7 @@ export class ParkHupuStore {
             slot.jerseyNumber = stored.jerseyNumber;
             slot.avatarBg = stored.avatarBg;
             slot.avatarPreset = resolvedPreset;
+            touched = true;
           }
         }
       }
@@ -2492,6 +3044,7 @@ export class ParkHupuStore {
           sub.jerseyNumber = stored.jerseyNumber;
           sub.avatarBg = stored.avatarBg;
           sub.avatarPreset = resolvedPreset;
+          touched = true;
         }
       }
       for (const member of room.diningMembers ?? []) {
@@ -2501,6 +3054,7 @@ export class ParkHupuStore {
           member.avatarBg = stored.avatarBg;
           member.avatarPreset = resolvedPreset;
           member.role = resolvedRole;
+          touched = true;
         }
       }
       for (const req of room.joinRequests ?? []) {
@@ -2510,16 +3064,23 @@ export class ParkHupuStore {
           req.avatarBg = stored.avatarBg;
           req.avatarPreset = resolvedPreset;
           req.role = resolvedRole;
+          touched = true;
         }
       }
       for (const inv of room.invites ?? []) {
         if (inv.inviterId === stored.id) {
           inv.inviterNickname = stored.nickname;
+          touched = true;
         }
         if (inv.inviteeId === stored.id) {
           inv.inviteeNickname = stored.nickname;
           inv.inviteeJerseyNumber = stored.jerseyNumber;
+          touched = true;
         }
+      }
+
+      if (touched) {
+        this.saveRoomInTx(room);
       }
     }
   }
@@ -2527,8 +3088,11 @@ export class ParkHupuStore {
   private cleanupUnusedUploadedAvatar(previousPreset?: string): void {
     const normalized = normalizeUploadedAvatarPreset(previousPreset);
     if (!normalized) return;
-    const stillReferenced = this.db.users.some(
-      (u) => normalizeUploadedAvatarPreset(u.avatarPreset) === normalized,
+    const rows = toPlainRows<{ avatar_preset: string | null }>(
+      this.sqlite.prepare('SELECT avatar_preset FROM users WHERE avatar_preset IS NOT NULL').all(),
+    );
+    const stillReferenced = rows.some(
+      (r) => normalizeUploadedAvatarPreset(r.avatar_preset ?? undefined) === normalized,
     );
     if (!stillReferenced) {
       this.avatarFiles.remove(normalized);
@@ -2546,7 +3110,7 @@ export class ParkHupuStore {
     | { ok: true; user: PublicPlayer; avatar: StoredAvatarResult }
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
-    const stored = this.db.users.find((u) => u.id === user.id);
+    const stored = this.getUserById(user.id);
     if (!stored) {
       return { ok: false, status: 404, error: '用户不存在' };
     }
@@ -2561,8 +3125,15 @@ export class ParkHupuStore {
 
     const previousPreset = stored.avatarPreset;
     stored.avatarPreset = saved.avatar.preset;
-    this.syncUserDisplayReferences(stored);
-    this.saveToDisk();
+    try {
+      withImmediateTransaction(this.sqlite, () => {
+        this.upsertUserInTx(stored);
+        this.syncUserDisplayReferences(stored);
+      });
+    } catch (err) {
+      this.avatarFiles.remove(saved.avatar.preset);
+      throw err;
+    }
     this.cleanupUnusedUploadedAvatar(previousPreset);
 
     return {
@@ -2585,7 +3156,8 @@ export class ParkHupuStore {
     },
   ): { ok: true; user: PublicPlayer; token?: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    const stored = this.db.users.find((u) => u.id === user.id);
+    const allUsers = this.getAllUsers();
+    const stored = allUsers.find((u) => u.id === user.id);
     if (!stored) {
       return { ok: false, error: '用户不存在' };
     }
@@ -2606,7 +3178,7 @@ export class ParkHupuStore {
 
     const check = validateProfileUpdateInput(
       keepingOwnUploadedAvatar ? { ...input, avatarPreset: undefined } : input,
-      this.db.users,
+      allUsers,
       stored.id,
     );
     if (!check.valid) {
@@ -2659,9 +3231,11 @@ export class ParkHupuStore {
       }
     }
 
-    this.syncUserDisplayReferences(stored);
+    withImmediateTransaction(this.sqlite, () => {
+      this.upsertUserInTx(stored);
+      this.syncUserDisplayReferences(stored);
+    });
 
-    this.saveToDisk();
     if (previousAvatarPreset !== stored.avatarPreset) {
       this.cleanupUnusedUploadedAvatar(previousAvatarPreset);
     }
@@ -2674,14 +3248,16 @@ export class ParkHupuStore {
   ): BootstrapResponse {
     this.ensureDailyFreshness(now);
     const todayKey = getShanghaiDateKey(now);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(todayKey);
     const currentUserId = currentUser?.id ?? null;
-    const latestCurrentUser = currentUserId
-      ? this.db.users.find((u) => u.id === currentUserId) ?? null
-      : null;
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
 
+    const allUsers = this.getAllUsers();
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
+    const latestCurrentUser = currentUserId ? usersById.get(currentUserId) ?? null : null;
+
+    const weekRatings = this.getRatingsForWeek(currentWeekKey);
     const ratingsByPlayer = new Map<string, PlayerRatingRecord[]>();
-    for (const r of this.db.ratings) {
+    for (const r of weekRatings) {
       const list = ratingsByPlayer.get(r.playerId) ?? [];
       list.push(r);
       ratingsByPlayer.set(r.playerId, list);
@@ -2734,15 +3310,16 @@ export class ParkHupuStore {
       };
     };
 
-    const rosterUsers = this.db.users.filter((u) => isRosterUser(u));
-    const spectators = this.db.users
+    const rosterUsers = allUsers.filter((u) => isRosterUser(u));
+    const spectators = allUsers
       .filter((u) => u.role === 'spectator' && !u.hiddenFromRoster)
       .map((u) => toPublicPlayer(u));
     const commentsByPlayer: Record<string, CommentRecord[]> = {};
     for (const u of rosterUsers) {
       commentsByPlayer[u.id] = [];
     }
-    for (const c of this.db.comments) {
+    const weekComments = this.loadCommentsForWeek(currentWeekKey);
+    for (const c of weekComments) {
       const targetUser = usersById.get(c.playerId);
       if (!targetUser || !isRosterUser(targetUser)) continue;
       if (!commentsByPlayer[c.playerId]) {
@@ -2751,15 +3328,35 @@ export class ParkHupuStore {
       commentsByPlayer[c.playerId].push(enrichCommentForClient(c));
     }
 
-    const players = rosterUsers.map((u) =>
-      computePlayerSummary(
-        toPublicPlayer(u),
-        ratingsByPlayer.get(u.id) ?? [],
-        commentsByPlayer[u.id] ?? [],
-        currentUserId,
-        todayKey,
-      ),
-    );
+    const attachTopCommentMyLiked = (
+      summary: PlayerSummary,
+      comments: CommentRecord[],
+    ): PlayerSummary => {
+      if (!summary.topComment) return summary;
+      const matched = comments.find((c) => c.id === summary.topComment!.id);
+      const myLiked = Boolean(currentUserId && matched && matched.likedBy.includes(currentUserId));
+      return {
+        ...summary,
+        topComment: {
+          ...summary.topComment,
+          myLiked,
+        },
+      };
+    };
+
+    const players = rosterUsers.map((u) => {
+      const playerComments = commentsByPlayer[u.id] ?? [];
+      return attachTopCommentMyLiked(
+        computePlayerSummary(
+          toPublicPlayer(u),
+          ratingsByPlayer.get(u.id) ?? [],
+          playerComments,
+          currentUserId,
+          todayKey,
+        ),
+        playerComments,
+      );
+    });
 
     const enrichSlot = (slot: MatchRoom['redTeam'][number]) => {
       if (!slot) return null;
@@ -2885,60 +3482,63 @@ export class ParkHupuStore {
       };
     };
 
-    const myNotifications: UserNotification[] = latestCurrentUser
-      ? (this.db.notifications ?? [])
-          .filter((n) => n.recipientId === latestCurrentUser.id)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .slice(0, 60)
-          .map((n) => {
-            const { likedActorIds: _strippedLikedActorIds, ...safeNotif } = n;
-            const latestTarget = usersById.get(safeNotif.playerId);
-            if (safeNotif.anonymous || safeNotif.actorId === 'anonymous') {
-              return {
-                ...safeNotif,
-                actorId: 'anonymous',
-                actorNickname: ANONYMOUS_DISPLAY_NAME,
-                actorJerseyNumber: undefined,
-                actorAvatarBg: undefined,
-                actorAvatarPreset: undefined,
-                actorRole: undefined,
-                actorHiddenFromRoster: undefined,
-                anonymous: true,
-                playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
-              };
-            }
-            if (
-              safeNotif.kind === 'weekly_settlement' ||
-              safeNotif.kind === 'post_match_rate'
-            ) {
-              return {
-                ...safeNotif,
-                playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
-              };
-            }
-            const latestActor = usersById.get(safeNotif.actorId);
-            return {
-              ...safeNotif,
-              actorNickname: latestActor?.nickname ?? safeNotif.actorNickname,
-              actorJerseyNumber: latestActor
-                ? formatJerseyNumber(latestActor.jerseyNumber)
-                : safeNotif.actorJerseyNumber,
-              actorAvatarBg: latestActor?.avatarBg ?? safeNotif.actorAvatarBg,
-              actorAvatarPreset: latestActor
-                ? resolveUserAvatarPreset(latestActor)
-                : safeNotif.actorAvatarPreset,
-              actorRole: latestActor?.role ?? safeNotif.actorRole,
-              actorHiddenFromRoster: latestActor
-                ? Boolean(latestActor.hiddenFromRoster)
-                : safeNotif.actorHiddenFromRoster,
-              playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
-            };
-          })
+    const myNotificationRows = latestCurrentUser
+      ? toPlainRows<{ read: number; payload_json: string }>(
+          this.sqlite
+            .prepare(
+              'SELECT read, payload_json FROM notifications WHERE recipient_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 60',
+            )
+            .all(latestCurrentUser.id),
+        )
       : [];
+
+    const myNotifications: UserNotification[] = myNotificationRows.map((row) => {
+      const n = this.parseNotificationRow(row);
+      const { likedActorIds: _strippedLikedActorIds, ...safeNotif } = n;
+      const latestTarget = usersById.get(safeNotif.playerId);
+      if (safeNotif.anonymous || safeNotif.actorId === 'anonymous') {
+        return {
+          ...safeNotif,
+          actorId: 'anonymous',
+          actorNickname: ANONYMOUS_DISPLAY_NAME,
+          actorJerseyNumber: undefined,
+          actorAvatarBg: undefined,
+          actorAvatarPreset: undefined,
+          actorRole: undefined,
+          actorHiddenFromRoster: undefined,
+          anonymous: true,
+          playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
+        };
+      }
+      if (
+        safeNotif.kind === 'weekly_settlement' ||
+        safeNotif.kind === 'post_match_rate'
+      ) {
+        return {
+          ...safeNotif,
+          playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
+        };
+      }
+      const latestActor = usersById.get(safeNotif.actorId);
+      return {
+        ...safeNotif,
+        actorNickname: latestActor?.nickname ?? safeNotif.actorNickname,
+        actorJerseyNumber: latestActor
+          ? formatJerseyNumber(latestActor.jerseyNumber)
+          : safeNotif.actorJerseyNumber,
+        actorAvatarBg: latestActor?.avatarBg ?? safeNotif.actorAvatarBg,
+        actorAvatarPreset: latestActor
+          ? resolveUserAvatarPreset(latestActor)
+          : safeNotif.actorAvatarPreset,
+        actorRole: latestActor?.role ?? safeNotif.actorRole,
+        actorHiddenFromRoster: latestActor
+          ? Boolean(latestActor.hiddenFromRoster)
+          : safeNotif.actorHiddenFromRoster,
+        playerNickname: latestTarget?.nickname ?? safeNotif.playerNickname,
+      };
+    });
     const unreadNotificationCount = latestCurrentUser
-      ? (this.db.notifications ?? []).filter(
-          (n) => n.recipientId === latestCurrentUser.id && !n.read,
-        ).length
+      ? this.countUnreadNotifications(latestCurrentUser.id)
       : 0;
 
     const resetAtDate = getShanghaiNextMondayMidnight(now);
@@ -2956,8 +3556,8 @@ export class ParkHupuStore {
       players,
       spectators,
       commentsByPlayer,
-      rooms: sortActiveRoomsBySchedule(this.db.rooms.map(enrichRoom)),
-      roomHistory: [...(this.db.roomHistory ?? [])]
+      rooms: sortActiveRoomsBySchedule(this.getActiveRooms().map(enrichRoom)),
+      roomHistory: this.getHistoryRooms(BOOTSTRAP_ROOM_HISTORY_LIMIT)
         .map(enrichRoom)
         .sort((a, b) =>
           (b.endedAt ?? b.scheduledAt ?? b.createdAt).localeCompare(
@@ -2970,6 +3570,7 @@ export class ParkHupuStore {
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
       trackingEnabled: this.analyticsStoreRef.isTrackingEnabled(),
       installBannerEnabled: this.isInstallBannerEnabled(),
+      featureFlags: this.getFeatureFlags(),
     };
   }
 
@@ -2978,25 +3579,27 @@ export class ParkHupuStore {
     playerId: string,
     now: Date = new Date(),
   ): PlayerPatchResponse | null {
-    const targetUser = this.db.users.find((u) => u.id === playerId && isRosterUser(u));
-    if (!targetUser) return null;
+    const targetUser = this.getUserById(playerId);
+    if (!targetUser || !isRosterUser(targetUser)) return null;
     const todayKey = getShanghaiDateKey(now);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(todayKey);
     const currentUserId = currentUser?.id ?? null;
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+
+    const allUsers = this.getAllUsers();
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
 
     const latestCurrentUser = currentUserId ? usersById.get(currentUserId) ?? null : null;
     const isSuperAdminViewer = Boolean(
       latestCurrentUser && isSuperAdminRole(latestCurrentUser.role),
     );
-    const playerRatings = this.db.ratings.filter((r) => r.playerId === playerId);
-    const playerComments: CommentRecord[] = [];
-    for (const c of this.db.comments) {
-      if (c.playerId !== playerId) continue;
+    const playerRatings = this.getPlayerRatingsForWeek(currentWeekKey, playerId);
+    const rawComments = this.loadCommentsForWeek(currentWeekKey, playerId);
+    const playerComments: CommentRecord[] = rawComments.map((c) => {
       const commentAuthor = !c.anonymous ? usersById.get(c.authorId) : undefined;
       const canDeleteComment = Boolean(
         currentUserId && (c.authorId === currentUserId || isSuperAdminViewer),
       );
-      playerComments.push({
+      return {
         ...c,
         authorId: c.anonymous ? 'anonymous' : c.authorId,
         authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : commentAuthor?.nickname ?? c.authorNickname,
@@ -3032,16 +3635,30 @@ export class ParkHupuStore {
             ...(canDeleteReply ? { canDelete: true } : { canDelete: undefined }),
           };
         }),
-      });
-    }
+      };
+    });
 
-    const player = computePlayerSummary(
+    const basePlayer = computePlayerSummary(
       toPublicPlayer(targetUser),
       playerRatings,
       playerComments,
       currentUserId,
       todayKey,
     );
+    const player: PlayerSummary = basePlayer.topComment
+      ? {
+          ...basePlayer,
+          topComment: {
+            ...basePlayer.topComment,
+            myLiked: Boolean(
+              currentUserId &&
+                playerComments
+                  .find((c) => c.id === basePlayer.topComment!.id)
+                  ?.likedBy.includes(currentUserId),
+            ),
+          },
+        }
+      : basePlayer;
 
     return {
       patch: true,
@@ -3050,31 +3667,9 @@ export class ParkHupuStore {
     };
   }
 
-  private pruneNotificationsCap(): void {
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-      return;
-    }
-    // Cap per recipient (100) and total (800) to avoid unbounded disk growth
-    const perRecipientCount = new Map<string, number>();
-    const pruned: UserNotification[] = [];
-    for (const item of this.db.notifications) {
-      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
-      if (cnt < 100) {
-        perRecipientCount.set(item.recipientId, cnt + 1);
-        pruned.push(item);
-      }
-      if (pruned.length >= 800) break;
-    }
-    this.db.notifications = pruned;
-  }
-
   private pushNotification(input: Omit<UserNotification, 'id' | 'read'>): void {
     if (!input.recipientId || (!input.anonymous && input.recipientId === input.actorId)) {
       return;
-    }
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
     }
     const sanitized: UserNotification = {
       ...input,
@@ -3086,8 +3681,8 @@ export class ParkHupuStore {
       anonymous: input.anonymous ? true : undefined,
       read: false,
     };
-    this.db.notifications.unshift(sanitized);
-    this.pruneNotificationsCap();
+    this.upsertNotificationRowInTx(sanitized);
+    this.pruneRecipientNotificationsInTx(sanitized.recipientId);
   }
 
   private syncLikeNotification(params: {
@@ -3117,23 +3712,33 @@ export class ParkHupuStore {
     if (!recipientId || recipientId === 'anonymous' || recipientId === actor.id) {
       return;
     }
-    if (!this.db.users.some((u) => u.id === recipientId)) {
+    if (!this.getUserById(recipientId)) {
       return;
     }
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-    }
 
-    const existingIdx = this.db.notifications.findIndex(
-      (n) =>
-        n.kind === 'like' &&
-        n.recipientId === recipientId &&
-        n.commentId === commentId &&
-        (targetType === 'reply' ? n.replyId === replyId : !n.replyId),
-    );
+    const existingRow =
+      targetType === 'reply'
+        ? toPlainRow<{ read: number; payload_json: string }>(
+            this.sqlite
+              .prepare(
+                `SELECT read, payload_json FROM notifications
+                 WHERE recipient_id = ? AND kind = 'like' AND comment_id = ? AND reply_id = ?
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+              )
+              .get(recipientId, commentId, replyId ?? ''),
+          )
+        : toPlainRow<{ read: number; payload_json: string }>(
+            this.sqlite
+              .prepare(
+                `SELECT read, payload_json FROM notifications
+                 WHERE recipient_id = ? AND kind = 'like' AND comment_id = ? AND reply_id IS NULL
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+              )
+              .get(recipientId, commentId),
+          );
 
     if (liked) {
-      const storedActor = this.db.users.find((u) => u.id === actor.id);
+      const storedActor = this.getUserById(actor.id);
       const actorNickname = storedActor?.nickname ?? actor.nickname;
       const actorJerseyNumber = storedActor
         ? formatJerseyNumber(storedActor.jerseyNumber)
@@ -3147,8 +3752,8 @@ export class ParkHupuStore {
         ? Boolean(storedActor.hiddenFromRoster)
         : actor.hiddenFromRoster;
 
-      if (existingIdx >= 0) {
-        const existing = this.db.notifications[existingIdx];
+      if (existingRow) {
+        const existing = this.parseNotificationRow(existingRow);
         const prevIds = Array.isArray(existing.likedActorIds)
           ? existing.likedActorIds
           : existing.actorId
@@ -3175,8 +3780,9 @@ export class ParkHupuStore {
           read: false,
           createdAt: nowIso,
         };
-        this.db.notifications.splice(existingIdx, 1);
-        this.db.notifications.unshift(updated);
+        // Delete & re-insert so rowid advances to match legacy splice+unshift ordering on equal timestamps
+        this.sqlite.prepare('DELETE FROM notifications WHERE id = ?').run(existing.id);
+        this.upsertNotificationRowInTx(updated);
       } else {
         const created: UserNotification = {
           id: `ntf_${crypto.randomUUID().slice(0, 10)}`,
@@ -3200,14 +3806,14 @@ export class ParkHupuStore {
           read: false,
           createdAt: nowIso,
         };
-        this.db.notifications.unshift(created);
-        this.pruneNotificationsCap();
+        this.upsertNotificationRowInTx(created);
+        this.pruneRecipientNotificationsInTx(recipientId);
       }
       return;
     }
 
-    if (existingIdx < 0) return;
-    const existing = this.db.notifications[existingIdx];
+    if (!existingRow) return;
+    const existing = this.parseNotificationRow(existingRow);
     const prevIds = Array.isArray(existing.likedActorIds)
       ? existing.likedActorIds
       : existing.actorId
@@ -3218,14 +3824,14 @@ export class ParkHupuStore {
     const nextCount = Array.isArray(existing.likedActorIds) ? nextIds.length : fallbackCount;
 
     if (nextCount <= 0) {
-      this.db.notifications.splice(existingIdx, 1);
+      this.sqlite.prepare('DELETE FROM notifications WHERE id = ?').run(existing.id);
       return;
     }
 
     existing.likedActorIds = nextIds;
     existing.likeCount = nextCount;
     if (existing.actorId === actor.id && nextIds.length > 0) {
-      const nextActor = this.db.users.find((u) => u.id === nextIds[0]);
+      const nextActor = this.getUserById(nextIds[0]);
       existing.actorId = nextIds[0];
       if (nextActor) {
         existing.actorNickname = nextActor.nickname;
@@ -3236,32 +3842,41 @@ export class ParkHupuStore {
         existing.actorHiddenFromRoster = Boolean(nextActor.hiddenFromRoster);
       }
     }
+    this.upsertNotificationRowInTx(existing);
   }
 
   private removePendingRoomNotifications(
     roomId: string,
     options?: { inviteId?: string; applicantUserId?: string },
   ): void {
-    if (!Array.isArray(this.db.notifications) || this.db.notifications.length === 0) return;
-    this.db.notifications = this.db.notifications.filter((n) => {
-      if (n.roomId !== roomId) return true;
+    const rows = toPlainRows<{ id: string; read: number; payload_json: string }>(
+      this.sqlite
+        .prepare('SELECT id, read, payload_json FROM notifications WHERE room_id = ? AND read = 0')
+        .all(roomId),
+    );
+    if (rows.length === 0) return;
+
+    const deleteStmt = this.sqlite.prepare('DELETE FROM notifications WHERE id = ?');
+    for (const row of rows) {
+      const n = this.parseNotificationRow(row);
+      let shouldDelete = false;
       if (options?.inviteId) {
-        return !(n.kind === 'room_invite' && n.inviteId === options.inviteId && !n.read);
-      }
-      if (options?.applicantUserId) {
-        return !(
+        shouldDelete = n.kind === 'room_invite' && n.inviteId === options.inviteId && !n.read;
+      } else if (options?.applicantUserId) {
+        shouldDelete =
           n.kind === 'dining_application' &&
           n.applicationStatus === 'pending' &&
           n.actorId === options.applicantUserId &&
-          !n.read
-        );
+          !n.read;
+      } else {
+        shouldDelete =
+          (n.kind === 'room_invite' && !n.read) ||
+          (n.kind === 'dining_application' && n.applicationStatus === 'pending' && !n.read);
       }
-      if (n.kind === 'room_invite' && !n.read) return false;
-      if (n.kind === 'dining_application' && n.applicationStatus === 'pending' && !n.read) {
-        return false;
+      if (shouldDelete) {
+        deleteStmt.run(row.id);
       }
-      return true;
-    });
+    }
   }
 
   private markRoomInviteNotificationsRead(
@@ -3269,15 +3884,19 @@ export class ParkHupuStore {
     roomId: string,
     inviteId?: string,
   ): void {
-    if (!Array.isArray(this.db.notifications)) return;
-    for (const n of this.db.notifications) {
-      if (
-        n.kind === 'room_invite' &&
-        n.recipientId === recipientId &&
-        n.roomId === roomId &&
-        (!inviteId || n.inviteId === inviteId)
-      ) {
+    const rows = toPlainRows<{ read: number; payload_json: string }>(
+      this.sqlite
+        .prepare(
+          `SELECT read, payload_json FROM notifications
+           WHERE kind = 'room_invite' AND recipient_id = ? AND room_id = ? AND read = 0`,
+        )
+        .all(recipientId, roomId),
+    );
+    for (const row of rows) {
+      const n = this.parseNotificationRow(row);
+      if (!inviteId || n.inviteId === inviteId) {
         n.read = true;
+        this.upsertNotificationRowInTx(n);
       }
     }
   }
@@ -3287,15 +3906,22 @@ export class ParkHupuStore {
     requestId: string,
     applicantUserId: string,
   ): void {
-    if (!Array.isArray(this.db.notifications)) return;
-    for (const n of this.db.notifications) {
+    const rows = toPlainRows<{ read: number; payload_json: string }>(
+      this.sqlite
+        .prepare(
+          `SELECT read, payload_json FROM notifications
+           WHERE kind = 'dining_application' AND room_id = ? AND read = 0`,
+        )
+        .all(roomId),
+    );
+    for (const row of rows) {
+      const n = this.parseNotificationRow(row);
       if (
-        n.kind === 'dining_application' &&
         n.applicationStatus === 'pending' &&
-        n.roomId === roomId &&
         (n.requestId === requestId || n.actorId === applicantUserId)
       ) {
         n.read = true;
+        this.upsertNotificationRowInTx(n);
       }
     }
   }
@@ -3318,7 +3944,7 @@ export class ParkHupuStore {
       if (sub?.userId) participantIdSet.add(sub.userId);
     }
 
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+    const usersById = new Map(this.getAllUsers().map((u) => [u.id, u]));
     const rosterParticipants: StoredUser[] = [];
     for (const id of participantIdSet) {
       const user = usersById.get(id);
@@ -3328,9 +3954,10 @@ export class ParkHupuStore {
     }
     if (rosterParticipants.length < 2) return;
 
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-    }
+    const existsStmt = this.sqlite.prepare(
+      `SELECT 1 FROM notifications
+       WHERE kind = 'post_match_rate' AND recipient_id = ? AND room_id = ? LIMIT 1`,
+    );
 
     for (const participant of rosterParticipants) {
       const teammates = rosterParticipants.filter((u) => u.id !== participant.id);
@@ -3341,13 +3968,7 @@ export class ParkHupuStore {
       }).length;
       if (unratedCount === 0) continue;
 
-      const alreadySent = this.db.notifications.some(
-        (n) =>
-          n.kind === 'post_match_rate' &&
-          n.recipientId === participant.id &&
-          n.roomId === room.id,
-      );
-      if (alreadySent) continue;
+      if (existsStmt.get(participant.id, room.id)) continue;
 
       this.pushNotification({
         recipientId: participant.id,
@@ -3372,32 +3993,27 @@ export class ParkHupuStore {
     | { ok: true; markedCount: number; markedIds: string[]; unreadNotificationCount: number }
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-    }
-    const notificationsList = this.db.notifications;
-    const countActorUnread = (): number => {
-      let unread = 0;
-      for (const n of notificationsList) {
-        if (n.recipientId === actor.id && !n.read) unread += 1;
-      }
-      return unread;
-    };
 
     const markedIds: string[] = [];
     if (options.all) {
-      for (const n of this.db.notifications) {
-        if (n.recipientId === actor.id && !n.read) {
+      withImmediateTransaction(this.sqlite, () => {
+        const unreadRows = toPlainRows<{ read: number; payload_json: string }>(
+          this.sqlite
+            .prepare('SELECT read, payload_json FROM notifications WHERE recipient_id = ? AND read = 0')
+            .all(actor.id),
+        );
+        for (const row of unreadRows) {
+          const n = this.parseNotificationRow(row);
           n.read = true;
+          this.upsertNotificationRowInTx(n);
           markedIds.push(n.id);
         }
-      }
-      if (markedIds.length > 0) this.saveToDisk();
+      });
       return {
         ok: true,
         markedCount: markedIds.length,
         markedIds,
-        unreadNotificationCount: countActorUnread(),
+        unreadNotificationCount: this.countUnreadNotifications(actor.id),
       };
     }
 
@@ -3414,21 +4030,30 @@ export class ParkHupuStore {
           ok: true,
           markedCount: 0,
           markedIds: [],
-          unreadNotificationCount: countActorUnread(),
+          unreadNotificationCount: this.countUnreadNotifications(actor.id),
         };
       }
-      for (const n of this.db.notifications) {
-        if (idSet.has(n.id) && n.recipientId === actor.id && !n.read) {
-          n.read = true;
-          markedIds.push(n.id);
+      withImmediateTransaction(this.sqlite, () => {
+        const selectStmt = this.sqlite.prepare(
+          'SELECT read, payload_json FROM notifications WHERE id = ? AND recipient_id = ? AND read = 0',
+        );
+        for (const id of idSet) {
+          const row = toPlainRow<{ read: number; payload_json: string }>(
+            selectStmt.get(id, actor.id),
+          );
+          if (row) {
+            const n = this.parseNotificationRow(row);
+            n.read = true;
+            this.upsertNotificationRowInTx(n);
+            markedIds.push(n.id);
+          }
         }
-      }
-      if (markedIds.length > 0) this.saveToDisk();
+      });
       return {
         ok: true,
         markedCount: markedIds.length,
         markedIds,
-        unreadNotificationCount: countActorUnread(),
+        unreadNotificationCount: this.countUnreadNotifications(actor.id),
       };
     }
 
@@ -3436,23 +4061,30 @@ export class ParkHupuStore {
     if (!cleanId) {
       return { ok: false, status: 400, error: '请指定要标记的消息' };
     }
-    const target = this.db.notifications.find((n) => n.id === cleanId);
-    if (!target) {
+    const row = toPlainRow<{ recipient_id: string; read: number; payload_json: string }>(
+      this.sqlite
+        .prepare('SELECT recipient_id, read, payload_json FROM notifications WHERE id = ?')
+        .get(cleanId),
+    );
+    if (!row) {
       return { ok: false, status: 404, error: '消息不存在' };
     }
-    if (target.recipientId !== actor.id) {
+    if (row.recipient_id !== actor.id) {
       return { ok: false, status: 403, error: '无权操作他人的消息提醒' };
     }
-    if (!target.read) {
-      target.read = true;
-      markedIds.push(target.id);
-      this.saveToDisk();
+    if (!row.read) {
+      withImmediateTransaction(this.sqlite, () => {
+        const n = this.parseNotificationRow(row);
+        n.read = true;
+        this.upsertNotificationRowInTx(n);
+        markedIds.push(n.id);
+      });
     }
     return {
       ok: true,
       markedCount: markedIds.length,
       markedIds,
-      unreadNotificationCount: countActorUnread(),
+      unreadNotificationCount: this.countUnreadNotifications(actor.id),
     };
   }
 
@@ -3467,11 +4099,8 @@ export class ParkHupuStore {
       return { ok: false, error: '生产环境禁止模拟消息' };
     }
     this.ensureDailyFreshness();
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-    }
 
-    const visiblePlayers = this.db.users.filter(
+    const visiblePlayers = this.getAllUsers().filter(
       (u) => !u.hiddenFromRoster && u.role !== 'spectator',
     );
     const selfOnRoster = visiblePlayers.find((u) => u.id === actor.id);
@@ -3594,21 +4223,12 @@ export class ParkHupuStore {
       },
     ];
 
-    this.db.notifications = [...mockItems, ...this.db.notifications];
-
-    // Enforce existing recipient/global cap to keep storage bounded
-    const perRecipientCount = new Map<string, number>();
-    const pruned: UserNotification[] = [];
-    for (const item of this.db.notifications) {
-      const cnt = perRecipientCount.get(item.recipientId) ?? 0;
-      if (cnt < 100) {
-        perRecipientCount.set(item.recipientId, cnt + 1);
-        pruned.push(item);
+    withImmediateTransaction(this.sqlite, () => {
+      for (let i = mockItems.length - 1; i >= 0; i -= 1) {
+        this.upsertNotificationRowInTx(mockItems[i]);
       }
-      if (pruned.length >= 800) break;
-    }
-    this.db.notifications = pruned;
-    this.saveToDisk();
+      this.pruneRecipientNotificationsInTx(actor.id);
+    });
 
     return { ok: true, createdCount: mockItems.length };
   }
@@ -3621,31 +4241,22 @@ export class ParkHupuStore {
     removedCount: number;
   } {
     this.ensureDailyFreshness();
-    if (!Array.isArray(this.db.notifications)) {
-      this.db.notifications = [];
-      return { ok: true, removedCount: 0 };
-    }
-    const before = this.db.notifications.length;
-    this.db.notifications = this.db.notifications.filter(
-      (n) => !(n.recipientId === actor.id && n.isMock),
-    );
-    const removedCount = before - this.db.notifications.length;
-    if (removedCount > 0) {
-      this.saveToDisk();
-    }
-    return { ok: true, removedCount };
+    const res = this.sqlite
+      .prepare('DELETE FROM notifications WHERE recipient_id = ? AND is_mock = 1')
+      .run(actor.id);
+    return { ok: true, removedCount: Number(res.changes ?? 0) };
   }
 
   public getUserPublicById(userId: string): PublicPlayer | null {
-    const found = this.db.users.find((u) => u.id === userId);
+    const found = this.getUserById(userId);
     return found ? toPublicPlayer(found) : null;
   }
 
   private findRoomById(roomId: string): MatchRoom | undefined {
-    return (
-      this.db.rooms.find((r) => r.id === roomId) ??
-      (this.db.roomHistory ?? []).find((r) => r.id === roomId)
+    const row = toPlainRow<{ payload_json: string }>(
+      this.sqlite.prepare('SELECT payload_json FROM rooms WHERE id = ?').get(roomId),
     );
+    return row ? (JSON.parse(row.payload_json) as MatchRoom) : undefined;
   }
 
   public ratePlayer(
@@ -3661,7 +4272,7 @@ export class ParkHupuStore {
     if (author.id === playerId) {
       return { ok: false, error: '不能给自己打分' };
     }
-    const target = this.db.users.find((u) => u.id === playerId);
+    const target = this.getUserById(playerId);
     if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
@@ -3690,172 +4301,230 @@ export class ParkHupuStore {
     }
 
     const todayKey = getShanghaiDateKey(now);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(todayKey);
     const nowIso = now.toISOString();
     const normalizedStars = normalizeStars(stars);
 
     let countedInWeekly = true;
     let syncTodayComments = true;
 
-    if (targetRoom) {
-      if (!targetRoom.matchRatings) {
-        targetRoom.matchRatings = {};
-      }
-      if (!targetRoom.matchRatings[author.id]) {
-        targetRoom.matchRatings[author.id] = {};
-      }
-      targetRoom.matchRatings[author.id][playerId] = {
-        stars: normalizedStars,
-        updatedAt: nowIso,
-      };
+    withImmediateTransaction(this.sqlite, () => {
+      if (targetRoom) {
+        if (!targetRoom.matchRatings) {
+          targetRoom.matchRatings = {};
+        }
+        if (!targetRoom.matchRatings[author.id]) {
+          targetRoom.matchRatings[author.id] = {};
+        }
+        targetRoom.matchRatings[author.id][playerId] = {
+          stars: normalizedStars,
+          updatedAt: nowIso,
+        };
+        this.saveRoomInTx(targetRoom);
 
-      const matchDateKey = getRoomMatchDateKey(targetRoom, todayKey);
-      const isCurrentWeekMatch =
-        getShanghaiWeekKeyFromDateKey(matchDateKey) === getShanghaiWeekKeyFromDateKey(todayKey);
+        const matchDateKey = getRoomMatchDateKey(targetRoom, todayKey);
+        const isCurrentWeekMatch =
+          getShanghaiWeekKeyFromDateKey(matchDateKey) === currentWeekKey;
 
-      if (isCurrentWeekMatch) {
-        const existing =
-          this.db.ratings.find(
-            (r) =>
-              r.playerId === playerId && r.authorId === author.id && r.roomId === targetRoom!.id,
-          ) ??
-          this.db.ratings.find(
-            (r) =>
-              r.playerId === playerId &&
-              r.authorId === author.id &&
-              !r.roomId &&
-              getRatingDateKey(r) === matchDateKey,
+        if (isCurrentWeekMatch) {
+          const existingByRoom = toPlainRow<RatingDbRow>(
+            this.sqlite
+              .prepare(
+                `SELECT * FROM ratings
+                 WHERE week_key = ? AND player_id = ? AND author_id = ? AND room_id = ?
+                 ORDER BY rowid ASC LIMIT 1`,
+              )
+              .get(currentWeekKey, playerId, author.id, targetRoom.id),
           );
-        if (existing) {
-          existing.stars = normalizedStars;
-          existing.anonymous = false;
-          existing.ratingDate = matchDateKey;
-          existing.roomId = targetRoom.id;
-          existing.updatedAt = nowIso;
+          const existingRow =
+            existingByRoom ??
+            toPlainRow<RatingDbRow>(
+              this.sqlite
+                .prepare(
+                  `SELECT * FROM ratings
+                   WHERE week_key = ? AND player_id = ? AND author_id = ? AND room_id IS NULL AND rating_date = ?
+                   ORDER BY rowid ASC LIMIT 1`,
+                )
+                .get(currentWeekKey, playerId, author.id, matchDateKey),
+            );
+          if (existingRow) {
+            const updated: PlayerRatingRecord = {
+              id: existingRow.id,
+              playerId,
+              authorId: author.id,
+              stars: normalizedStars,
+              anonymous: false,
+              ratingDate: matchDateKey,
+              roomId: targetRoom.id,
+              updatedAt: nowIso,
+            };
+            this.upsertRatingInTx(updated, currentWeekKey);
+          } else {
+            this.upsertRatingInTx(
+              {
+                id: `rat_${crypto.randomUUID().slice(0, 10)}`,
+                playerId,
+                authorId: author.id,
+                stars: normalizedStars,
+                anonymous: false,
+                ratingDate: matchDateKey,
+                roomId: targetRoom.id,
+                updatedAt: nowIso,
+              },
+              currentWeekKey,
+            );
+          }
+          syncTodayComments = matchDateKey === todayKey;
         } else {
-          this.db.ratings.push({
-            id: `rat_${crypto.randomUUID().slice(0, 10)}`,
-            playerId,
-            authorId: author.id,
+          countedInWeekly = false;
+          syncTodayComments = false;
+        }
+      } else {
+        const existingRow = toPlainRow<RatingDbRow>(
+          this.sqlite
+            .prepare(
+              `SELECT * FROM ratings
+               WHERE week_key = ? AND player_id = ? AND author_id = ? AND rating_date = ?
+               ORDER BY rowid ASC LIMIT 1`,
+            )
+            .get(currentWeekKey, playerId, author.id, todayKey),
+        );
+        if (existingRow) {
+          this.upsertRatingInTx(
+            {
+              id: existingRow.id,
+              playerId,
+              authorId: author.id,
+              stars: normalizedStars,
+              anonymous: false,
+              ratingDate: todayKey,
+              ...(existingRow.room_id ? { roomId: existingRow.room_id } : {}),
+              updatedAt: nowIso,
+            },
+            currentWeekKey,
+          );
+        } else {
+          this.upsertRatingInTx(
+            {
+              id: `rat_${crypto.randomUUID().slice(0, 10)}`,
+              playerId,
+              authorId: author.id,
+              stars: normalizedStars,
+              anonymous: false,
+              ratingDate: todayKey,
+              updatedAt: nowIso,
+            },
+            currentWeekKey,
+          );
+        }
+      }
+
+      // Only sync authorStars on non-anonymous comments posted on the same Beijing calendar day
+      if (syncTodayComments) {
+        const candidateComments = toPlainRows<{ id: string; created_at: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT id, created_at FROM comments
+               WHERE week_key = ? AND player_id = ? AND author_id = ? AND anonymous = 0`,
+            )
+            .all(currentWeekKey, playerId, author.id),
+        );
+        const updateCommentStars = this.sqlite.prepare(
+          'UPDATE comments SET author_stars = ? WHERE id = ?',
+        );
+        for (const c of candidateComments) {
+          if (getShanghaiDateKey(new Date(c.created_at)) === todayKey) {
+            updateCommentStars.run(normalizedStars, c.id);
+          }
+        }
+      }
+
+      // Notify target player about today's/current-week rating (update existing unread rating notification from same author today to avoid duplicates)
+      if (countedInWeekly && author.id !== target.id) {
+        const storedAuthor = this.getUserById(author.id);
+        const unreadRatingRows = toPlainRows<{ read: number; payload_json: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT read, payload_json FROM notifications
+               WHERE recipient_id = ? AND kind = 'rating' AND actor_id = ? AND read = 0
+               ORDER BY created_at DESC, rowid DESC`,
+            )
+            .all(target.id, author.id),
+        );
+        let existingUnreadRatingNotif: UserNotification | null = null;
+        for (const row of unreadRatingRows) {
+          const parsed = this.parseNotificationRow(row);
+          if (getShanghaiDateKey(new Date(parsed.createdAt)) === todayKey) {
+            existingUnreadRatingNotif = parsed;
+            break;
+          }
+        }
+        if (existingUnreadRatingNotif) {
+          existingUnreadRatingNotif.stars = normalizedStars;
+          existingUnreadRatingNotif.createdAt = nowIso;
+          this.upsertNotificationRowInTx(existingUnreadRatingNotif);
+        } else {
+          this.pushNotification({
+            recipientId: target.id,
+            kind: 'rating',
+            actorId: author.id,
+            actorNickname: storedAuthor?.nickname ?? author.nickname,
+            actorJerseyNumber: storedAuthor
+              ? formatJerseyNumber(storedAuthor.jerseyNumber)
+              : formatJerseyNumber(author.jerseyNumber),
+            actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+            playerId: target.id,
+            playerNickname: target.nickname,
             stars: normalizedStars,
-            anonymous: false,
-            ratingDate: matchDateKey,
-            roomId: targetRoom.id,
-            updatedAt: nowIso,
+            createdAt: nowIso,
           });
         }
-        syncTodayComments = matchDateKey === todayKey;
-      } else {
-        countedInWeekly = false;
-        syncTodayComments = false;
       }
-    } else {
-      const existing = this.db.ratings.find(
-        (r) => r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey,
-      );
-      if (existing) {
-        existing.stars = normalizedStars;
-        existing.anonymous = false;
-        existing.ratingDate = todayKey;
-        existing.updatedAt = nowIso;
-      } else {
-        this.db.ratings.push({
-          id: `rat_${crypto.randomUUID().slice(0, 10)}`,
-          playerId,
-          authorId: author.id,
-          stars: normalizedStars,
-          anonymous: false,
-          ratingDate: todayKey,
-          updatedAt: nowIso,
-        });
-      }
-    }
 
-    // Only sync authorStars on non-anonymous comments posted on the same Beijing calendar day
-    if (syncTodayComments) {
-      for (const c of this.db.comments) {
-        if (
-          c.playerId === playerId &&
-          c.authorId === author.id &&
-          !c.anonymous &&
-          getShanghaiDateKey(new Date(c.createdAt)) === todayKey
-        ) {
-          c.authorStars = normalizedStars;
+      if (trimmedComment.length > 0) {
+        const commentId = `cmt_${crypto.randomUUID().slice(0, 10)}`;
+        const authorNickname = anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname;
+        const authorStars = anonymous ? null : normalizedStars;
+        this.sqlite
+          .prepare(
+            `INSERT INTO comments (
+              id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            commentId,
+            currentWeekKey,
+            playerId,
+            author.id,
+            authorNickname,
+            anonymous ? 1 : 0,
+            authorStars,
+            trimmedComment,
+            nowIso,
+          );
+
+        if (author.id !== target.id) {
+          const storedAuthor = this.getUserById(author.id);
+          this.pushNotification({
+            recipientId: target.id,
+            kind: 'comment',
+            actorId: author.id,
+            actorNickname: storedAuthor?.nickname ?? author.nickname,
+            actorJerseyNumber: storedAuthor
+              ? formatJerseyNumber(storedAuthor.jerseyNumber)
+              : formatJerseyNumber(author.jerseyNumber),
+            actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+            anonymous: Boolean(anonymous),
+            playerId: target.id,
+            playerNickname: target.nickname,
+            commentId,
+            content: trimmedComment,
+            createdAt: nowIso,
+          });
         }
       }
-    }
+    });
 
-    // Notify target player about today's/current-week rating (update existing unread rating notification from same author today to avoid duplicates)
-    if (countedInWeekly && author.id !== target.id) {
-      const storedAuthor = this.db.users.find((u) => u.id === author.id);
-      if (!Array.isArray(this.db.notifications)) {
-        this.db.notifications = [];
-      }
-      const existingUnreadRatingNotif = this.db.notifications.find(
-        (n) =>
-          n.recipientId === target.id &&
-          n.kind === 'rating' &&
-          n.actorId === author.id &&
-          !n.read &&
-          getShanghaiDateKey(new Date(n.createdAt)) === todayKey,
-      );
-      if (existingUnreadRatingNotif) {
-        existingUnreadRatingNotif.stars = normalizedStars;
-        existingUnreadRatingNotif.createdAt = nowIso;
-      } else {
-        this.pushNotification({
-          recipientId: target.id,
-          kind: 'rating',
-          actorId: author.id,
-          actorNickname: storedAuthor?.nickname ?? author.nickname,
-          actorJerseyNumber: storedAuthor
-            ? formatJerseyNumber(storedAuthor.jerseyNumber)
-            : formatJerseyNumber(author.jerseyNumber),
-          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
-          playerId: target.id,
-          playerNickname: target.nickname,
-          stars: normalizedStars,
-          createdAt: nowIso,
-        });
-      }
-    }
-
-    if (trimmedComment.length > 0) {
-      const createdComment: CommentRecord = {
-        id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
-        playerId,
-        authorId: author.id,
-        authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
-        anonymous: Boolean(anonymous),
-        authorStars: anonymous ? null : normalizedStars,
-        content: trimmedComment,
-        likedBy: [],
-        replies: [],
-        createdAt: nowIso,
-      };
-      this.db.comments.unshift(createdComment);
-
-      if (author.id !== target.id) {
-        const storedAuthor = this.db.users.find((u) => u.id === author.id);
-        this.pushNotification({
-          recipientId: target.id,
-          kind: 'comment',
-          actorId: author.id,
-          actorNickname: storedAuthor?.nickname ?? author.nickname,
-          actorJerseyNumber: storedAuthor
-            ? formatJerseyNumber(storedAuthor.jerseyNumber)
-            : formatJerseyNumber(author.jerseyNumber),
-          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
-          anonymous: Boolean(anonymous),
-          playerId: target.id,
-          playerNickname: target.nickname,
-          commentId: createdComment.id,
-          content: trimmedComment,
-          createdAt: nowIso,
-        });
-      }
-    }
-
-    this.saveToDisk();
     return { ok: true, countedInWeekly };
   }
 
@@ -3869,80 +4538,103 @@ export class ParkHupuStore {
     if (author.id === playerId) {
       return { ok: false, error: '不能操作自己的评分' };
     }
-    const target = this.db.users.find((u) => u.id === playerId);
+    const target = this.getUserById(playerId);
     if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
 
     const todayKey = getShanghaiDateKey(now);
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(todayKey);
     const cleanRoomId = typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined;
-    let deletedFromRoom = false;
-    let deletedTodayRating = false;
-    let deletedAnyRating = false;
 
-    if (cleanRoomId) {
-      const targetRoom = this.findRoomById(cleanRoomId);
-      if (targetRoom?.matchRatings?.[author.id]?.[playerId] !== undefined) {
-        delete targetRoom.matchRatings[author.id][playerId];
-        if (Object.keys(targetRoom.matchRatings[author.id]).length === 0) {
-          delete targetRoom.matchRatings[author.id];
+    const deleted = withImmediateTransaction(this.sqlite, () => {
+      let deletedFromRoom = false;
+      let deletedTodayRating = false;
+      let deletedAnyRating = false;
+
+      if (cleanRoomId) {
+        const targetRoom = this.findRoomById(cleanRoomId);
+        if (targetRoom?.matchRatings?.[author.id]?.[playerId] !== undefined) {
+          delete targetRoom.matchRatings[author.id][playerId];
+          if (Object.keys(targetRoom.matchRatings[author.id]).length === 0) {
+            delete targetRoom.matchRatings[author.id];
+          }
+          if (Object.keys(targetRoom.matchRatings).length === 0) {
+            delete targetRoom.matchRatings;
+          }
+          this.saveRoomInTx(targetRoom);
+          deletedFromRoom = true;
         }
-        if (Object.keys(targetRoom.matchRatings).length === 0) {
-          delete targetRoom.matchRatings;
+
+        const matchedRatings = toPlainRows<{ id: string; rating_date: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT id, rating_date FROM ratings
+               WHERE week_key = ? AND player_id = ? AND author_id = ? AND room_id = ?`,
+            )
+            .all(currentWeekKey, playerId, author.id, cleanRoomId),
+        );
+        if (matchedRatings.length > 0) {
+          for (const row of matchedRatings) {
+            if (row.rating_date === todayKey) {
+              deletedTodayRating = true;
+            }
+          }
+          this.sqlite
+            .prepare(
+              `DELETE FROM ratings
+               WHERE week_key = ? AND player_id = ? AND author_id = ? AND room_id = ?`,
+            )
+            .run(currentWeekKey, playerId, author.id, cleanRoomId);
+          deletedAnyRating = true;
         }
-        deletedFromRoom = true;
+      } else {
+        const res = this.sqlite
+          .prepare(
+            `DELETE FROM ratings
+             WHERE week_key = ? AND player_id = ? AND author_id = ? AND rating_date = ?`,
+          )
+          .run(currentWeekKey, playerId, author.id, todayKey);
+        deletedAnyRating = Number(res.changes ?? 0) > 0;
+        deletedTodayRating = deletedAnyRating;
       }
 
-      const prevLength = this.db.ratings.length;
-      this.db.ratings = this.db.ratings.filter((r) => {
-        const isMatch =
-          r.playerId === playerId && r.authorId === author.id && r.roomId === cleanRoomId;
-        if (isMatch && getRatingDateKey(r) === todayKey) {
-          deletedTodayRating = true;
-        }
-        return !isMatch;
-      });
-      deletedAnyRating = this.db.ratings.length < prevLength;
-    } else {
-      const prevLength = this.db.ratings.length;
-      this.db.ratings = this.db.ratings.filter(
-        (r) => !(r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey),
-      );
-      deletedAnyRating = this.db.ratings.length < prevLength;
-      deletedTodayRating = deletedAnyRating;
-    }
-
-    const deleted = deletedFromRoom || deletedAnyRating;
-
-    if (deleted) {
-      if (deletedTodayRating) {
-        for (const c of this.db.comments) {
-          if (
-            c.playerId === playerId &&
-            c.authorId === author.id &&
-            !c.anonymous &&
-            getShanghaiDateKey(new Date(c.createdAt)) === todayKey
-          ) {
-            c.authorStars = null;
+      const anyDeleted = deletedFromRoom || deletedAnyRating;
+      if (anyDeleted && deletedTodayRating) {
+        const candidateComments = toPlainRows<{ id: string; created_at: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT id, created_at FROM comments
+               WHERE week_key = ? AND player_id = ? AND author_id = ? AND anonymous = 0`,
+            )
+            .all(currentWeekKey, playerId, author.id),
+        );
+        const clearStars = this.sqlite.prepare(
+          'UPDATE comments SET author_stars = NULL WHERE id = ?',
+        );
+        for (const c of candidateComments) {
+          if (getShanghaiDateKey(new Date(c.created_at)) === todayKey) {
+            clearStars.run(c.id);
           }
         }
 
-        if (Array.isArray(this.db.notifications)) {
-          this.db.notifications = this.db.notifications.filter(
-            (n) =>
-              !(
-                n.recipientId === target.id &&
-                n.kind === 'rating' &&
-                n.actorId === author.id &&
-                !n.read &&
-                getShanghaiDateKey(new Date(n.createdAt)) === todayKey
-              ),
-          );
+        const unreadRatingRows = toPlainRows<{ id: string; created_at: string }>(
+          this.sqlite
+            .prepare(
+              `SELECT id, created_at FROM notifications
+               WHERE recipient_id = ? AND kind = 'rating' AND actor_id = ? AND read = 0`,
+            )
+            .all(target.id, author.id),
+        );
+        const delNotif = this.sqlite.prepare('DELETE FROM notifications WHERE id = ?');
+        for (const n of unreadRatingRows) {
+          if (getShanghaiDateKey(new Date(n.created_at)) === todayKey) {
+            delNotif.run(n.id);
+          }
         }
       }
-
-      this.saveToDisk();
-    }
+      return anyDeleted;
+    });
 
     return { ok: true, deleted };
   }
@@ -3955,7 +4647,7 @@ export class ParkHupuStore {
     now: Date = new Date(),
   ): { ok: true; comment: CommentRecord } | { ok: false; error: string } {
     this.ensureDailyFreshness(now);
-    const target = this.db.users.find((u) => u.id === playerId);
+    const target = this.getUserById(playerId);
     if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
@@ -3965,46 +4657,73 @@ export class ParkHupuStore {
     }
 
     const todayKey = getShanghaiDateKey(now);
-    const authorRating = this.db.ratings.find(
-      (r) => r.playerId === playerId && r.authorId === author.id && getRatingDateKey(r) === todayKey,
-    );
+    const currentWeekKey = getShanghaiWeekKeyFromDateKey(todayKey);
 
-    const comment: CommentRecord = {
-      id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
-      playerId,
-      authorId: author.id,
-      authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
-      anonymous: Boolean(anonymous),
-      authorStars: anonymous ? null : authorRating ? authorRating.stars : null,
-      content,
-      likedBy: [],
-      replies: [],
-      createdAt: now.toISOString(),
-    };
+    const comment = withImmediateTransaction(this.sqlite, () => {
+      const authorRatingRow = toPlainRow<{ stars: number }>(
+        this.sqlite
+          .prepare(
+            `SELECT stars FROM ratings
+             WHERE week_key = ? AND player_id = ? AND author_id = ? AND rating_date = ?
+             ORDER BY rowid ASC LIMIT 1`,
+          )
+          .get(currentWeekKey, playerId, author.id, todayKey),
+      );
 
-    this.db.comments.unshift(comment);
-
-    if (author.id !== target.id) {
-      const storedAuthor = this.db.users.find((u) => u.id === author.id);
-      this.pushNotification({
-        recipientId: target.id,
-        kind: 'comment',
-        actorId: author.id,
-        actorNickname: storedAuthor?.nickname ?? author.nickname,
-        actorJerseyNumber: storedAuthor
-          ? formatJerseyNumber(storedAuthor.jerseyNumber)
-          : formatJerseyNumber(author.jerseyNumber),
-        actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+      const created: CommentRecord = {
+        id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
+        playerId,
+        authorId: author.id,
+        authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
         anonymous: Boolean(anonymous),
-        playerId: target.id,
-        playerNickname: target.nickname,
-        commentId: comment.id,
+        authorStars: anonymous ? null : authorRatingRow ? Number(authorRatingRow.stars) : null,
         content,
-        createdAt: comment.createdAt,
-      });
-    }
+        likedBy: [],
+        replies: [],
+        createdAt: now.toISOString(),
+      };
 
-    this.saveToDisk();
+      this.sqlite
+        .prepare(
+          `INSERT INTO comments (
+            id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          created.id,
+          currentWeekKey,
+          created.playerId,
+          created.authorId,
+          created.authorNickname,
+          created.anonymous ? 1 : 0,
+          created.authorStars,
+          created.content,
+          created.createdAt,
+        );
+
+      if (author.id !== target.id) {
+        const storedAuthor = this.getUserById(author.id);
+        this.pushNotification({
+          recipientId: target.id,
+          kind: 'comment',
+          actorId: author.id,
+          actorNickname: storedAuthor?.nickname ?? author.nickname,
+          actorJerseyNumber: storedAuthor
+            ? formatJerseyNumber(storedAuthor.jerseyNumber)
+            : formatJerseyNumber(author.jerseyNumber),
+          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+          anonymous: Boolean(anonymous),
+          playerId: target.id,
+          playerNickname: target.nickname,
+          commentId: created.id,
+          content,
+          createdAt: created.createdAt,
+        });
+      }
+
+      return created;
+    });
+
     return { ok: true, comment };
   }
 
@@ -4013,36 +4732,58 @@ export class ParkHupuStore {
     commentId: string,
   ): { ok: true; liked: boolean; count: number; playerId: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    const comment = this.db.comments.find((c) => c.id === commentId);
-    if (!comment) {
-      return { ok: false, error: '评论不存在或已于周一0点重置' };
-    }
+    const currentWeekKey = this.getCurrentWeekKey();
 
-    const idx = comment.likedBy.indexOf(author.id);
-    let liked = false;
-    if (idx >= 0) {
-      comment.likedBy.splice(idx, 1);
-      liked = false;
-    } else {
-      comment.likedBy.push(author.id);
-      liked = true;
-    }
+    return withImmediateTransaction(this.sqlite, () => {
+      const comment = toPlainRow<CommentDbRow>(
+        this.sqlite
+          .prepare('SELECT * FROM comments WHERE id = ? AND week_key = ?')
+          .get(commentId, currentWeekKey),
+      );
+      if (!comment) {
+        return { ok: false as const, error: '评论不存在或已于周一0点重置' };
+      }
 
-    const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
-    this.syncLikeNotification({
-      recipientId: comment.authorId,
-      actor: author,
-      playerId: comment.playerId,
-      playerNickname: targetPlayer?.nickname ?? '球手',
-      commentId: comment.id,
-      targetType: 'comment',
-      quoteContent: comment.content,
-      liked,
-      nowIso: new Date().toISOString(),
+      const existing = this.sqlite
+        .prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ? LIMIT 1')
+        .get(commentId, author.id);
+
+      let liked = false;
+      const nowIso = new Date().toISOString();
+      if (existing) {
+        this.sqlite
+          .prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')
+          .run(commentId, author.id);
+        liked = false;
+      } else {
+        this.sqlite
+          .prepare('INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)')
+          .run(commentId, author.id, nowIso);
+        liked = true;
+      }
+
+      const countRow = toPlainRow<{ cnt: number }>(
+        this.sqlite
+          .prepare('SELECT COUNT(*) AS cnt FROM comment_likes WHERE comment_id = ?')
+          .get(commentId),
+      );
+      const count = Number(countRow?.cnt ?? 0);
+
+      const targetPlayer = this.getUserById(comment.player_id);
+      this.syncLikeNotification({
+        recipientId: comment.author_id,
+        actor: author,
+        playerId: comment.player_id,
+        playerNickname: targetPlayer?.nickname ?? '球手',
+        commentId: comment.id,
+        targetType: 'comment',
+        quoteContent: comment.content,
+        liked,
+        nowIso,
+      });
+
+      return { ok: true as const, liked, count, playerId: comment.player_id };
     });
-
-    this.saveToDisk();
-    return { ok: true, liked, count: comment.likedBy.length, playerId: comment.playerId };
   }
 
   public addReply(
@@ -4054,72 +4795,97 @@ export class ParkHupuStore {
     anonymous = false,
   ): { ok: true; reply: ReplyRecord } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    const comment = this.db.comments.find((c) => c.id === commentId);
-    if (!comment) {
-      return { ok: false, error: '原评论不存在或已于周一0点重置' };
-    }
+    const currentWeekKey = this.getCurrentWeekKey();
     const content = contentInput.trim();
     if (content.length < 1 || content.length > 200) {
       return { ok: false, error: '回复需为 1-200 字' };
     }
 
-    const reply: ReplyRecord = {
-      id: `rep_${crypto.randomUUID().slice(0, 10)}`,
-      commentId: comment.id,
-      playerId: comment.playerId,
-      authorId: author.id,
-      authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
-      anonymous: Boolean(anonymous),
-      replyToUserId: replyToUserId?.trim() || undefined,
-      replyToNickname: replyToNickname?.trim() || undefined,
-      content,
-      likedBy: [],
-      createdAt: new Date().toISOString(),
-    };
+    return withImmediateTransaction(this.sqlite, () => {
+      const comment = toPlainRow<CommentDbRow>(
+        this.sqlite
+          .prepare('SELECT * FROM comments WHERE id = ? AND week_key = ?')
+          .get(commentId, currentWeekKey),
+      );
+      if (!comment) {
+        return { ok: false as const, error: '原评论不存在或已于周一0点重置' };
+      }
 
-    comment.replies.push(reply);
-
-    const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
-    const storedAuthor = this.db.users.find((u) => u.id === author.id);
-    const directRecipientId =
-      reply.replyToUserId && reply.replyToUserId !== 'anonymous'
-        ? reply.replyToUserId
-        : comment.authorId;
-    const notifiedIds = new Set<string>();
-
-    const notifyReplyRecipient = (recipientId: string, quoteText: string) => {
-      if (!recipientId || recipientId === 'anonymous' || recipientId === author.id) return;
-      if (notifiedIds.has(recipientId)) return;
-      const recipientExists = this.db.users.some((u) => u.id === recipientId);
-      if (!recipientExists) return;
-      notifiedIds.add(recipientId);
-      this.pushNotification({
-        recipientId,
-        kind: 'reply',
-        actorId: author.id,
-        actorNickname: storedAuthor?.nickname ?? author.nickname,
-        actorJerseyNumber: storedAuthor
-          ? formatJerseyNumber(storedAuthor.jerseyNumber)
-          : formatJerseyNumber(author.jerseyNumber),
-        actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
-        anonymous: Boolean(anonymous),
-        playerId: comment.playerId,
-        playerNickname: targetPlayer?.nickname ?? '球手',
+      const reply: ReplyRecord = {
+        id: `rep_${crypto.randomUUID().slice(0, 10)}`,
         commentId: comment.id,
-        replyId: reply.id,
+        playerId: comment.player_id,
+        authorId: author.id,
+        authorNickname: anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname,
+        anonymous: Boolean(anonymous),
+        replyToUserId: replyToUserId?.trim() || undefined,
+        replyToNickname: replyToNickname?.trim() || undefined,
         content,
-        quoteContent: quoteText.slice(0, 60),
-        createdAt: reply.createdAt,
-      });
-    };
+        likedBy: [],
+        createdAt: new Date().toISOString(),
+      };
 
-    notifyReplyRecipient(directRecipientId, comment.content);
-    if (comment.playerId !== directRecipientId) {
-      notifyReplyRecipient(comment.playerId, comment.content);
-    }
+      this.sqlite
+        .prepare(
+          `INSERT INTO replies (
+            id, comment_id, week_key, player_id, author_id, author_nickname, anonymous,
+            reply_to_user_id, reply_to_nickname, content, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          reply.id,
+          reply.commentId,
+          comment.week_key,
+          reply.playerId,
+          reply.authorId,
+          reply.authorNickname,
+          reply.anonymous ? 1 : 0,
+          reply.replyToUserId ?? null,
+          reply.replyToNickname ?? null,
+          reply.content,
+          reply.createdAt,
+        );
 
-    this.saveToDisk();
-    return { ok: true, reply };
+      const targetPlayer = this.getUserById(comment.player_id);
+      const storedAuthor = this.getUserById(author.id);
+      const directRecipientId =
+        reply.replyToUserId && reply.replyToUserId !== 'anonymous'
+          ? reply.replyToUserId
+          : comment.author_id;
+      const notifiedIds = new Set<string>();
+
+      const notifyReplyRecipient = (recipientId: string, quoteText: string) => {
+        if (!recipientId || recipientId === 'anonymous' || recipientId === author.id) return;
+        if (notifiedIds.has(recipientId)) return;
+        if (!this.getUserById(recipientId)) return;
+        notifiedIds.add(recipientId);
+        this.pushNotification({
+          recipientId,
+          kind: 'reply',
+          actorId: author.id,
+          actorNickname: storedAuthor?.nickname ?? author.nickname,
+          actorJerseyNumber: storedAuthor
+            ? formatJerseyNumber(storedAuthor.jerseyNumber)
+            : formatJerseyNumber(author.jerseyNumber),
+          actorAvatarBg: storedAuthor?.avatarBg ?? author.avatarBg,
+          anonymous: Boolean(anonymous),
+          playerId: comment.player_id,
+          playerNickname: targetPlayer?.nickname ?? '球手',
+          commentId: comment.id,
+          replyId: reply.id,
+          content,
+          quoteContent: quoteText.slice(0, 60),
+          createdAt: reply.createdAt,
+        });
+      };
+
+      notifyReplyRecipient(directRecipientId, comment.content);
+      if (comment.player_id !== directRecipientId) {
+        notifyReplyRecipient(comment.player_id, comment.content);
+      }
+
+      return { ok: true as const, reply };
+    });
   }
 
   public toggleReplyLike(
@@ -4127,36 +4893,59 @@ export class ParkHupuStore {
     replyId: string,
   ): { ok: true; liked: boolean; count: number; playerId: string } | { ok: false; error: string } {
     this.ensureDailyFreshness();
-    for (const comment of this.db.comments) {
-      const reply = comment.replies.find((r) => r.id === replyId);
-      if (reply) {
-        const idx = reply.likedBy.indexOf(author.id);
-        let liked = false;
-        if (idx >= 0) {
-          reply.likedBy.splice(idx, 1);
-          liked = false;
-        } else {
-          reply.likedBy.push(author.id);
-          liked = true;
-        }
-        const targetPlayer = this.db.users.find((u) => u.id === comment.playerId);
-        this.syncLikeNotification({
-          recipientId: reply.authorId,
-          actor: author,
-          playerId: comment.playerId,
-          playerNickname: targetPlayer?.nickname ?? '球手',
-          commentId: comment.id,
-          replyId: reply.id,
-          targetType: 'reply',
-          quoteContent: reply.content,
-          liked,
-          nowIso: new Date().toISOString(),
-        });
-        this.saveToDisk();
-        return { ok: true, liked, count: reply.likedBy.length, playerId: comment.playerId };
+    const currentWeekKey = this.getCurrentWeekKey();
+
+    return withImmediateTransaction(this.sqlite, () => {
+      const reply = toPlainRow<ReplyDbRow>(
+        this.sqlite
+          .prepare('SELECT * FROM replies WHERE id = ? AND week_key = ?')
+          .get(replyId, currentWeekKey),
+      );
+      if (!reply) {
+        return { ok: false as const, error: '回复不存在或已于周一0点重置' };
       }
-    }
-    return { ok: false, error: '回复不存在或已于周一0点重置' };
+
+      const existing = this.sqlite
+        .prepare('SELECT 1 FROM reply_likes WHERE reply_id = ? AND user_id = ? LIMIT 1')
+        .get(replyId, author.id);
+
+      let liked = false;
+      const nowIso = new Date().toISOString();
+      if (existing) {
+        this.sqlite
+          .prepare('DELETE FROM reply_likes WHERE reply_id = ? AND user_id = ?')
+          .run(replyId, author.id);
+        liked = false;
+      } else {
+        this.sqlite
+          .prepare('INSERT INTO reply_likes (reply_id, user_id, created_at) VALUES (?, ?, ?)')
+          .run(replyId, author.id, nowIso);
+        liked = true;
+      }
+
+      const countRow = toPlainRow<{ cnt: number }>(
+        this.sqlite
+          .prepare('SELECT COUNT(*) AS cnt FROM reply_likes WHERE reply_id = ?')
+          .get(replyId),
+      );
+      const count = Number(countRow?.cnt ?? 0);
+
+      const targetPlayer = this.getUserById(reply.player_id);
+      this.syncLikeNotification({
+        recipientId: reply.author_id,
+        actor: author,
+        playerId: reply.player_id,
+        playerNickname: targetPlayer?.nickname ?? '球手',
+        commentId: reply.comment_id,
+        replyId: reply.id,
+        targetType: 'reply',
+        quoteContent: reply.content,
+        liked,
+        nowIso,
+      });
+
+      return { ok: true as const, liked, count, playerId: reply.player_id };
+    });
   }
 
   public deleteComment(
@@ -4166,7 +4955,7 @@ export class ParkHupuStore {
     | { ok: true; deletedCommentId: string; playerId: string }
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
-    const storedActor = this.db.users.find((u) => u.id === actor.id);
+    const storedActor = this.getUserById(actor.id);
     if (!storedActor) {
       return { ok: false, status: 403, error: '账号无效或已失效' };
     }
@@ -4174,21 +4963,28 @@ export class ParkHupuStore {
     if (!cleanId) {
       return { ok: false, status: 400, error: '无效的评论编号' };
     }
-    const idx = this.db.comments.findIndex((c) => c.id === cleanId);
-    if (idx < 0) {
-      return { ok: false, status: 404, error: '评论不存在或已被删除' };
-    }
-    const target = this.db.comments[idx];
-    if (target.authorId !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
-      return { ok: false, status: 403, error: '仅评论作者本人或系统超级管理员可删除评论' };
-    }
-    const playerId = target.playerId;
-    this.db.comments.splice(idx, 1);
-    if (Array.isArray(this.db.notifications)) {
-      this.db.notifications = this.db.notifications.filter((n) => n.commentId !== cleanId);
-    }
-    this.saveToDisk();
-    return { ok: true, deletedCommentId: cleanId, playerId };
+    const currentWeekKey = this.getCurrentWeekKey();
+
+    return withImmediateTransaction(this.sqlite, () => {
+      const target = toPlainRow<CommentDbRow>(
+        this.sqlite
+          .prepare('SELECT * FROM comments WHERE id = ? AND week_key = ?')
+          .get(cleanId, currentWeekKey),
+      );
+      if (!target) {
+        return { ok: false as const, status: 404, error: '评论不存在或已被删除' };
+      }
+      if (target.author_id !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
+        return {
+          ok: false as const,
+          status: 403,
+          error: '仅评论作者本人或系统超级管理员可删除评论',
+        };
+      }
+      this.sqlite.prepare('DELETE FROM comments WHERE id = ?').run(cleanId);
+      this.sqlite.prepare('DELETE FROM notifications WHERE comment_id = ?').run(cleanId);
+      return { ok: true as const, deletedCommentId: cleanId, playerId: target.player_id };
+    });
   }
 
   public deleteReply(
@@ -4198,7 +4994,7 @@ export class ParkHupuStore {
     | { ok: true; deletedReplyId: string; playerId: string }
     | { ok: false; status: number; error: string } {
     this.ensureDailyFreshness();
-    const storedActor = this.db.users.find((u) => u.id === actor.id);
+    const storedActor = this.getUserById(actor.id);
     if (!storedActor) {
       return { ok: false, status: 403, error: '账号无效或已失效' };
     }
@@ -4206,22 +5002,28 @@ export class ParkHupuStore {
     if (!cleanId) {
       return { ok: false, status: 400, error: '无效的回复编号' };
     }
-    for (const comment of this.db.comments) {
-      const idx = comment.replies.findIndex((r) => r.id === cleanId);
-      if (idx >= 0) {
-        const targetReply = comment.replies[idx];
-        if (targetReply.authorId !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
-          return { ok: false, status: 403, error: '仅回复作者本人或系统超级管理员可删除回复' };
-        }
-        comment.replies.splice(idx, 1);
-        if (Array.isArray(this.db.notifications)) {
-          this.db.notifications = this.db.notifications.filter((n) => n.replyId !== cleanId);
-        }
-        this.saveToDisk();
-        return { ok: true, deletedReplyId: cleanId, playerId: comment.playerId };
+    const currentWeekKey = this.getCurrentWeekKey();
+
+    return withImmediateTransaction(this.sqlite, () => {
+      const targetReply = toPlainRow<ReplyDbRow>(
+        this.sqlite
+          .prepare('SELECT * FROM replies WHERE id = ? AND week_key = ?')
+          .get(cleanId, currentWeekKey),
+      );
+      if (!targetReply) {
+        return { ok: false as const, status: 404, error: '回复不存在或已被删除' };
       }
-    }
-    return { ok: false, status: 404, error: '回复不存在或已被删除' };
+      if (targetReply.author_id !== storedActor.id && !isSuperAdminRole(storedActor.role)) {
+        return {
+          ok: false as const,
+          status: 403,
+          error: '仅回复作者本人或系统超级管理员可删除回复',
+        };
+      }
+      this.sqlite.prepare('DELETE FROM replies WHERE id = ?').run(cleanId);
+      this.sqlite.prepare('DELETE FROM notifications WHERE reply_id = ?').run(cleanId);
+      return { ok: true as const, deletedReplyId: cleanId, playerId: targetReply.player_id };
+    });
   }
 
   public createRoom(
@@ -4244,7 +5046,7 @@ export class ParkHupuStore {
     }
 
     const isDining = input.mode === 'dining';
-    const liveCreator = this.db.users.find((u) => u.id === creator.id);
+    const liveCreator = this.getUserById(creator.id) ?? undefined;
     if (isDining) {
       if (!canCreateDiningRoom(liveCreator)) {
         return {
@@ -4342,8 +5144,9 @@ export class ParkHupuStore {
         createdAt: nowIso,
       };
 
-      this.db.rooms.unshift(room);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(room);
+      });
       return { ok: true, room };
     }
 
@@ -4401,8 +5204,9 @@ export class ParkHupuStore {
       createdAt: nowIso,
     };
 
-    this.db.rooms.unshift(room);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(room);
+    });
     return { ok: true, room };
   }
 
@@ -4413,18 +5217,18 @@ export class ParkHupuStore {
     slotIndex?: number,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    if (isDiningRoom(this.db.rooms[idx])) {
+    if (isDiningRoom(room)) {
       return {
         ok: false,
         error: '约饭局不可直接加入，请向房主提交入局申请或使用本人专属邀请链接',
         status: 403,
       };
     }
-    const liveUser = this.db.users.find((u) => u.id === user.id);
+    const liveUser = this.getUserById(user.id);
     if (liveUser?.role === 'spectator' || user.role === 'spectator') {
       return {
         ok: false,
@@ -4432,7 +5236,7 @@ export class ParkHupuStore {
         status: 403,
       };
     }
-    if (isRoomStarted(this.db.rooms[idx])) {
+    if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持加入或换位', status: 400 };
     }
     if (!isStarterTeamSlot(team) && !isBenchTeamSlot(team)) {
@@ -4440,7 +5244,7 @@ export class ParkHupuStore {
     }
 
     const result = joinRoomSlot(
-      this.db.rooms[idx],
+      room,
       {
         userId: user.id,
         nickname: user.nickname,
@@ -4456,8 +5260,9 @@ export class ParkHupuStore {
       return { ok: false, error: result.error, status: 400 };
     }
 
-    this.db.rooms[idx] = result.room;
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(result.room);
+    });
     return { ok: true, room: result.room };
   }
 
@@ -4473,11 +5278,10 @@ export class ParkHupuStore {
       }
     | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    const room = this.db.rooms[idx];
 
     if (isDiningRoom(room)) {
       if (isRoomStarted(room)) {
@@ -4501,8 +5305,9 @@ export class ParkHupuStore {
         ...room,
         diningMembers: getDiningMembers(room).filter((m) => m.userId !== user.id),
       };
-      this.db.rooms[idx] = nextRoom;
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(nextRoom);
+      });
       return { ok: true, dissolved: false, room: nextRoom };
     }
 
@@ -4512,13 +5317,15 @@ export class ParkHupuStore {
 
     const result = leaveRoomWithHostTransfer(room, user.id);
     if (result.dissolved || !result.room) {
-      this.db.rooms.splice(idx, 1);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.deleteRoomRowInTx(room.id);
+      });
       return { ok: true, dissolved: true };
     }
 
-    this.db.rooms[idx] = result.room;
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(result.room!);
+    });
     return {
       ok: true,
       dissolved: false,
@@ -4528,7 +5335,7 @@ export class ParkHupuStore {
   }
 
   private resolveRoomActor(actor: PublicPlayer): PublicPlayer {
-    const stored = this.db.users.find((u) => u.id === actor.id);
+    const stored = this.getUserById(actor.id);
     if (!stored) {
       return { ...actor, role: 'player' };
     }
@@ -4551,11 +5358,10 @@ export class ParkHupuStore {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(actor);
     const cleanTargetId = targetUserId.trim();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 404 };
     }
-    const room = this.db.rooms[idx];
 
     if (isDiningRoom(room)) {
       if (!canManageRoom(liveActor, room)) {
@@ -4588,8 +5394,9 @@ export class ParkHupuStore {
         invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== cleanTargetId),
         joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== cleanTargetId),
       };
-      this.db.rooms[idx] = cleanedRoom;
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(cleanedRoom);
+      });
       return {
         ok: true,
         dissolved: false,
@@ -4625,8 +5432,9 @@ export class ParkHupuStore {
 
     const result = leaveRoomWithHostTransfer(room, cleanTargetId);
     if (result.dissolved || !result.room) {
-      this.db.rooms.splice(idx, 1);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.deleteRoomRowInTx(room.id);
+      });
       return { ok: true, dissolved: true, kickedMember };
     }
 
@@ -4634,8 +5442,9 @@ export class ParkHupuStore {
       ...result.room,
       invites: (result.room.invites ?? []).filter((inv) => inv.inviteeId !== cleanTargetId),
     };
-    this.db.rooms[idx] = cleanedRoom;
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(cleanedRoom);
+    });
     return {
       ok: true,
       dissolved: false,
@@ -4655,11 +5464,10 @@ export class ParkHupuStore {
     | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(actor);
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 404 };
     }
-    const room = this.db.rooms[idx];
     if (isDiningRoom(room)) {
       return { ok: false, error: '约饭局不支持设置队长', status: 400 };
     }
@@ -4675,8 +5483,9 @@ export class ParkHupuStore {
       return { ok: false, error: result.error, status: 400 };
     }
 
-    this.db.rooms[idx] = result.room;
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(result.room);
+    });
     return { ok: true, room: result.room, assignedUserId: result.assignedUserId };
   }
 
@@ -4697,11 +5506,10 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
-    const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (roomIdx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    const room = this.db.rooms[roomIdx];
 
     if (isDiningRoom(room)) {
       if (!canManageRoom(liveActor, room)) {
@@ -4802,8 +5610,9 @@ export class ParkHupuStore {
         diningCostMode: nextCostMode,
         diningJoinLocked: nextJoinLocked,
       };
-      this.db.rooms[roomIdx] = updatedRoom;
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updatedRoom);
+      });
       return { ok: true, room: updatedRoom };
     }
 
@@ -4868,11 +5677,12 @@ export class ParkHupuStore {
       invites: nextStatus === 'playing' ? [] : modeResult.room.invites,
     };
 
-    this.db.rooms[roomIdx] = updatedRoom;
-    if (nextStatus === 'playing') {
-      this.removePendingRoomNotifications(updatedRoom.id);
-    }
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updatedRoom);
+      if (nextStatus === 'playing') {
+        this.removePendingRoomNotifications(updatedRoom.id);
+      }
+    });
     return { ok: true, room: updatedRoom };
   }
 
@@ -4884,11 +5694,10 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
-    const roomIdx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (roomIdx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在', status: 400 };
     }
-    const room = this.db.rooms[roomIdx];
 
     if (isDiningRoom(room)) {
       if (!canManageRoom(liveActor, room)) {
@@ -4908,10 +5717,10 @@ export class ParkHupuStore {
           invites: [],
           joinRequests: [],
         };
-        this.db.rooms.splice(roomIdx, 1);
-        this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
-        this.removePendingRoomNotifications(room.id);
-        this.saveToDisk();
+        withImmediateTransaction(this.sqlite, () => {
+          this.saveRoomInTx(archived);
+          this.removePendingRoomNotifications(room.id);
+        });
         return { ok: true, room: archived };
       }
       if (status === 'playing') {
@@ -4922,8 +5731,10 @@ export class ParkHupuStore {
         room.startedAt = new Date().toISOString();
         room.invites = [];
         room.joinRequests = [];
-        this.removePendingRoomNotifications(room.id);
-        this.saveToDisk();
+        withImmediateTransaction(this.sqlite, () => {
+          this.saveRoomInTx(room);
+          this.removePendingRoomNotifications(room.id);
+        });
         return { ok: true, room };
       }
       return { ok: false, error: '不支持的约饭状态变更', status: 400 };
@@ -4967,11 +5778,11 @@ export class ParkHupuStore {
         endedAt: nowIso,
         invites: [],
       };
-      this.db.rooms.splice(roomIdx, 1);
-      this.db.roomHistory = [archived, ...(this.db.roomHistory ?? [])].slice(0, 60);
-      this.removePendingRoomNotifications(room.id);
-      this.pushPostMatchRateNotifications(archived, nowIso);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(archived);
+        this.removePendingRoomNotifications(room.id);
+        this.pushPostMatchRateNotifications(archived, nowIso);
+      });
       return { ok: true, room: archived };
     }
     if (isRoomStarted(room)) {
@@ -4983,8 +5794,10 @@ export class ParkHupuStore {
     room.status = 'playing';
     room.startedAt = new Date().toISOString();
     room.invites = [];
-    this.removePendingRoomNotifications(room.id);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(room);
+      this.removePendingRoomNotifications(room.id);
+    });
     return { ok: true, room };
   }
 
@@ -4996,11 +5809,7 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
-    const activeRoom = this.db.rooms.find((r) => r.id === roomId);
-    const historyRoom = !activeRoom
-      ? (this.db.roomHistory ?? []).find((r) => r.id === roomId)
-      : undefined;
-    const room = activeRoom ?? historyRoom;
+    const room = this.findRoomById(roomId);
     if (!room) {
       return { ok: false, error: '房间不存在', status: 404 };
     }
@@ -5025,7 +5834,9 @@ export class ParkHupuStore {
       room.scoreRed = parsed.scoreRed;
       room.scoreBlue = parsed.scoreBlue;
     }
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(room);
+    });
     return { ok: true, room };
   }
 
@@ -5035,11 +5846,10 @@ export class ParkHupuStore {
   ): { ok: true } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在', status: 400 };
     }
-    const room = this.db.rooms[idx];
     if (isDiningRoom(room)) {
       if (!canManageRoom(liveActor, room)) {
         return { ok: false, error: '仅房主或超级管理员可解散该约饭局', status: 403 };
@@ -5047,9 +5857,10 @@ export class ParkHupuStore {
       if (isRoomStarted(room)) {
         return { ok: false, error: '已开饭的约饭局不能解散，请先结束饭局', status: 400 };
       }
-      this.db.rooms.splice(idx, 1);
-      this.removePendingRoomNotifications(room.id);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.deleteRoomRowInTx(room.id);
+        this.removePendingRoomNotifications(room.id);
+      });
       return { ok: true };
     }
     if (!canManageRoom(liveActor, room)) {
@@ -5058,9 +5869,10 @@ export class ParkHupuStore {
     if (isRoomStarted(room)) {
       return { ok: false, error: '进行中的球局不能删除，请先结束球局', status: 400 };
     }
-    this.db.rooms.splice(idx, 1);
-    this.removePendingRoomNotifications(room.id);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.deleteRoomRowInTx(room.id);
+      this.removePendingRoomNotifications(room.id);
+    });
     return { ok: true };
   }
 
@@ -5077,14 +5889,13 @@ export class ParkHupuStore {
     if (!cleanId) {
       return { ok: false, error: '无效的历史记录编号', status: 400 };
     }
-    const history = this.db.roomHistory ?? [];
-    const idx = history.findIndex((r) => r.id === cleanId);
-    if (idx === -1) {
+    const ended = this.getEndedRoomById(cleanId);
+    if (!ended) {
       return { ok: false, error: '历史记录不存在或已被删除', status: 404 };
     }
-    history.splice(idx, 1);
-    this.db.roomHistory = history;
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.deleteRoomRowInTx(cleanId);
+    });
     return { ok: true, deletedRoomId: cleanId };
   }
 
@@ -5099,12 +5910,11 @@ export class ParkHupuStore {
     if (liveInviter.role === 'spectator') {
       return { ok: false, error: '游客身份无权发送房间邀请', status: 403 };
     }
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
-    const room = this.db.rooms[idx];
-    const targetUser = this.db.users.find((u) => u.id === targetPlayerId);
+    const targetUser = this.getUserById(targetPlayerId);
     if (!targetUser || targetUser.hiddenFromRoster) {
       return { ok: false, error: '目标球手不存在', status: 400 };
     }
@@ -5140,7 +5950,9 @@ export class ParkHupuStore {
       if (existing) {
         if (!existing.secretToken) {
           existing.secretToken = generateDiningInviteToken();
-          this.saveToDisk();
+          withImmediateTransaction(this.sqlite, () => {
+            this.saveRoomInTx(room);
+          });
         }
         return { ok: true, room, inviteId: existing.id };
       }
@@ -5161,24 +5973,25 @@ export class ParkHupuStore {
         ...room,
         invites: [invite, ...(room.invites ?? [])],
       };
-      this.db.rooms[idx] = updatedRoom;
-      this.pushNotification({
-        recipientId: targetUser.id,
-        kind: 'room_invite',
-        actorId: liveInviter.id,
-        actorNickname: liveInviter.nickname,
-        actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
-        actorAvatarBg: liveInviter.avatarBg,
-        playerId: targetUser.id,
-        playerNickname: targetUser.nickname,
-        roomId: updatedRoom.id,
-        roomTitle: updatedRoom.title,
-        roomKind: 'dining',
-        inviteId: invite.id,
-        content: `邀请你加入约饭局「${updatedRoom.title}」`,
-        createdAt: nowIso,
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updatedRoom);
+        this.pushNotification({
+          recipientId: targetUser.id,
+          kind: 'room_invite',
+          actorId: liveInviter.id,
+          actorNickname: liveInviter.nickname,
+          actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
+          actorAvatarBg: liveInviter.avatarBg,
+          playerId: targetUser.id,
+          playerNickname: targetUser.nickname,
+          roomId: updatedRoom.id,
+          roomTitle: updatedRoom.title,
+          roomKind: 'dining',
+          inviteId: invite.id,
+          content: `邀请你加入约饭局「${updatedRoom.title}」`,
+          createdAt: nowIso,
+        });
       });
-      this.saveToDisk();
       return { ok: true, room: updatedRoom, inviteId: invite.id };
     }
 
@@ -5207,24 +6020,25 @@ export class ParkHupuStore {
       return { ok: false, error: result.error, status: 400 };
     }
 
-    this.db.rooms[idx] = result.room;
-    this.pushNotification({
-      recipientId: targetUser.id,
-      kind: 'room_invite',
-      actorId: liveInviter.id,
-      actorNickname: liveInviter.nickname,
-      actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
-      actorAvatarBg: liveInviter.avatarBg,
-      playerId: targetUser.id,
-      playerNickname: targetUser.nickname,
-      roomId: result.room.id,
-      roomTitle: result.room.title,
-      roomKind: 'basketball',
-      inviteId: invite.id,
-      content: `邀请你加入球局「${result.room.title}」`,
-      createdAt: nowIso,
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(result.room);
+      this.pushNotification({
+        recipientId: targetUser.id,
+        kind: 'room_invite',
+        actorId: liveInviter.id,
+        actorNickname: liveInviter.nickname,
+        actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
+        actorAvatarBg: liveInviter.avatarBg,
+        playerId: targetUser.id,
+        playerNickname: targetUser.nickname,
+        roomId: result.room.id,
+        roomTitle: result.room.title,
+        roomKind: 'basketball',
+        inviteId: invite.id,
+        content: `邀请你加入球局「${result.room.title}」`,
+        createdAt: nowIso,
+      });
     });
-    this.saveToDisk();
     return { ok: true, room: result.room, inviteId: invite.id };
   }
 
@@ -5240,7 +6054,7 @@ export class ParkHupuStore {
     if (liveActor.role === 'spectator') {
       return { ok: false, error: '游客身份无权生成或复制房间邀请链接', status: 403 };
     }
-    const room = this.db.rooms.find((r) => r.id === roomId);
+    const room = this.getActiveRoomById(roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
@@ -5263,7 +6077,9 @@ export class ParkHupuStore {
     }
     if (!invite.secretToken) {
       invite.secretToken = generateDiningInviteToken();
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(room);
+      });
     }
     const { secretToken: _stripped, ...publicInvite } = invite;
     return { ok: true, token: invite.secretToken, invite: publicInvite, room };
@@ -5280,7 +6096,7 @@ export class ParkHupuStore {
     if (liveActor.role === 'spectator') {
       return { ok: false, error: '游客身份无权生成或复制房间邀请链接', status: 403 };
     }
-    const room = this.db.rooms.find((r) => r.id === roomId);
+    const room = this.getActiveRoomById(roomId);
     if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
@@ -5299,7 +6115,9 @@ export class ParkHupuStore {
     }
     if (!room.diningOpenInviteToken) {
       room.diningOpenInviteToken = generateDiningInviteToken();
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(room);
+      });
     }
     return { ok: true, token: room.diningOpenInviteToken, room };
   }
@@ -5310,11 +6128,10 @@ export class ParkHupuStore {
     note?: string,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
-    const room = this.db.rooms[idx];
     if (!isDiningRoom(room)) {
       return { ok: false, error: '该房间不是约饭局', status: 400 };
     }
@@ -5353,28 +6170,29 @@ export class ParkHupuStore {
       ...room,
       joinRequests: [request, ...(room.joinRequests ?? [])],
     };
-    this.db.rooms[idx] = updated;
-    const storedApplicant = this.db.users.find((u) => u.id === user.id);
-    this.pushNotification({
-      recipientId: room.creatorId,
-      kind: 'dining_application',
-      actorId: user.id,
-      actorNickname: storedApplicant?.nickname ?? user.nickname,
-      actorJerseyNumber: storedApplicant
-        ? formatJerseyNumber(storedApplicant.jerseyNumber)
-        : formatJerseyNumber(user.jerseyNumber),
-      actorAvatarBg: storedApplicant?.avatarBg ?? user.avatarBg,
-      playerId: room.creatorId,
-      playerNickname: room.creatorNickname,
-      roomId: updated.id,
-      roomTitle: updated.title,
-      roomKind: 'dining',
-      requestId: request.id,
-      applicationStatus: 'pending',
-      content: cleanNote || `申请加入约饭局「${updated.title}」`,
-      createdAt: request.createdAt,
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updated);
+      const storedApplicant = this.getUserById(user.id);
+      this.pushNotification({
+        recipientId: room.creatorId,
+        kind: 'dining_application',
+        actorId: user.id,
+        actorNickname: storedApplicant?.nickname ?? user.nickname,
+        actorJerseyNumber: storedApplicant
+          ? formatJerseyNumber(storedApplicant.jerseyNumber)
+          : formatJerseyNumber(user.jerseyNumber),
+        actorAvatarBg: storedApplicant?.avatarBg ?? user.avatarBg,
+        playerId: room.creatorId,
+        playerNickname: room.creatorNickname,
+        roomId: updated.id,
+        roomTitle: updated.title,
+        roomKind: 'dining',
+        requestId: request.id,
+        applicationStatus: 'pending',
+        content: cleanNote || `申请加入约饭局「${updated.title}」`,
+        createdAt: request.createdAt,
+      });
     });
-    this.saveToDisk();
     return { ok: true, room: updated };
   }
 
@@ -5383,11 +6201,10 @@ export class ParkHupuStore {
     roomId: string,
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 404 } {
     this.ensureDailyFreshness();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
-    const room = this.db.rooms[idx];
     if (!isDiningRoom(room)) {
       return { ok: false, error: '该房间不是约饭局', status: 400 };
     }
@@ -5399,9 +6216,10 @@ export class ParkHupuStore {
       ...room,
       joinRequests: prev.filter((req) => req.userId !== user.id),
     };
-    this.db.rooms[idx] = updated;
-    this.removePendingRoomNotifications(room.id, { applicantUserId: user.id });
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updated);
+      this.removePendingRoomNotifications(room.id, { applicantUserId: user.id });
+    });
     return { ok: true, room: updated };
   }
 
@@ -5413,11 +6231,10 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom; applicantNickname: string } | { ok: false; error: string; status?: 400 | 403 | 404 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(actor);
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '约饭局不存在或已解散', status: 404 };
     }
-    const room = this.db.rooms[idx];
     if (!isDiningRoom(room)) {
       return { ok: false, error: '该房间不是约饭局', status: 400 };
     }
@@ -5434,26 +6251,27 @@ export class ParkHupuStore {
         ...room,
         joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
       };
-      this.db.rooms[idx] = updated;
-      this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
-      this.pushNotification({
-        recipientId: req.userId,
-        kind: 'dining_application',
-        actorId: liveActor.id,
-        actorNickname: liveActor.nickname,
-        actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
-        actorAvatarBg: liveActor.avatarBg,
-        playerId: req.userId,
-        playerNickname: req.nickname,
-        roomId: updated.id,
-        roomTitle: updated.title,
-        roomKind: 'dining',
-        requestId,
-        applicationStatus: 'rejected',
-        content: `婉拒了你的约饭局「${updated.title}」入局申请`,
-        createdAt: new Date().toISOString(),
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
+        this.pushNotification({
+          recipientId: req.userId,
+          kind: 'dining_application',
+          actorId: liveActor.id,
+          actorNickname: liveActor.nickname,
+          actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
+          actorAvatarBg: liveActor.avatarBg,
+          playerId: req.userId,
+          playerNickname: req.nickname,
+          roomId: updated.id,
+          roomTitle: updated.title,
+          roomKind: 'dining',
+          requestId,
+          applicationStatus: 'rejected',
+          content: `婉拒了你的约饭局「${updated.title}」入局申请`,
+          createdAt: new Date().toISOString(),
+        });
       });
-      this.saveToDisk();
       return { ok: true, room: updated, applicantNickname: req.nickname };
     }
 
@@ -5470,16 +6288,17 @@ export class ParkHupuStore {
         ...room,
         joinRequests: (room.joinRequests ?? []).filter((r) => r.id !== requestId),
       };
-      this.db.rooms[idx] = updated;
-      this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markDiningApplicationPendingRead(room.id, requestId, req.userId);
+      });
       return { ok: true, room: updated, applicantNickname: req.nickname };
     }
     if (members.length >= getDiningCapacity(room)) {
       return { ok: false, error: '当前席位已满，请先提高人数上限或请离成员', status: 400 };
     }
 
-    const latestUser = this.db.users.find((u) => u.id === req.userId);
+    const latestUser = this.getUserById(req.userId);
     if (!latestUser || latestUser.hiddenFromRoster) {
       return { ok: false, error: '申请账号已注销或无效', status: 400 };
     }
@@ -5500,40 +6319,39 @@ export class ParkHupuStore {
       joinRequests: (room.joinRequests ?? []).filter((r) => r.userId !== latestUser.id),
       invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== latestUser.id),
     };
-    this.db.rooms[idx] = updated;
-    this.markDiningApplicationPendingRead(room.id, requestId, latestUser.id);
-    this.markRoomInviteNotificationsRead(latestUser.id, room.id);
-    this.pushNotification({
-      recipientId: latestUser.id,
-      kind: 'dining_application',
-      actorId: liveActor.id,
-      actorNickname: liveActor.nickname,
-      actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
-      actorAvatarBg: liveActor.avatarBg,
-      playerId: latestUser.id,
-      playerNickname: latestUser.nickname,
-      roomId: updated.id,
-      roomTitle: updated.title,
-      roomKind: 'dining',
-      requestId,
-      applicationStatus: 'approved',
-      content: `已通过你的约饭局「${updated.title}」入局申请`,
-      createdAt: nowIso,
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updated);
+      this.markDiningApplicationPendingRead(room.id, requestId, latestUser.id);
+      this.markRoomInviteNotificationsRead(latestUser.id, room.id);
+      this.pushNotification({
+        recipientId: latestUser.id,
+        kind: 'dining_application',
+        actorId: liveActor.id,
+        actorNickname: liveActor.nickname,
+        actorJerseyNumber: formatJerseyNumber(liveActor.jerseyNumber),
+        actorAvatarBg: liveActor.avatarBg,
+        playerId: latestUser.id,
+        playerNickname: latestUser.nickname,
+        roomId: updated.id,
+        roomTitle: updated.title,
+        roomKind: 'dining',
+        requestId,
+        applicationStatus: 'approved',
+        content: `已通过你的约饭局「${updated.title}」入局申请`,
+        createdAt: nowIso,
+      });
     });
-    this.saveToDisk();
     return { ok: true, room: updated, applicantNickname: latestUser.nickname };
   }
 
   private findDiningInviteByToken(rawToken: string):
     | {
         kind: 'personal';
-        roomIdx: number;
         room: MatchRoom;
         invite: RoomInviteRecord;
       }
     | {
         kind: 'open';
-        roomIdx: number;
         room: MatchRoom;
       }
     | null {
@@ -5541,28 +6359,33 @@ export class ParkHupuStore {
     if (!/^[A-Za-z0-9_-]{16,96}$/.test(cleanToken)) {
       return null;
     }
+    const diningRows = toPlainRows<{ payload_json: string }>(
+      this.sqlite
+        .prepare(
+          "SELECT payload_json FROM rooms WHERE status != 'ended' AND room_kind = 'dining' ORDER BY rowid DESC",
+        )
+        .all(),
+    );
     let matched:
       | {
           kind: 'personal';
-          roomIdx: number;
           room: MatchRoom;
           invite: RoomInviteRecord;
         }
       | {
           kind: 'open';
-          roomIdx: number;
           room: MatchRoom;
         }
       | null = null;
-    for (let i = 0; i < this.db.rooms.length; i++) {
-      const room = this.db.rooms[i];
+    for (const row of diningRows) {
+      const room = JSON.parse(row.payload_json) as MatchRoom;
       if (!isDiningRoom(room)) continue;
       if (room.diningOpenInviteToken && timingSafeTokenEquals(room.diningOpenInviteToken, cleanToken)) {
-        matched = { kind: 'open', roomIdx: i, room };
+        matched = { kind: 'open', room };
       }
       for (const inv of room.invites ?? []) {
         if (inv.secretToken && timingSafeTokenEquals(inv.secretToken, cleanToken)) {
-          matched = { kind: 'personal', roomIdx: i, room, invite: inv };
+          matched = { kind: 'personal', room, invite: inv };
         }
       }
     }
@@ -5682,7 +6505,7 @@ export class ParkHupuStore {
     }
 
     if (found.kind === 'open') {
-      const { roomIdx, room } = found;
+      const { room } = found;
       if (action === 'decline') {
         return { ok: true, room };
       }
@@ -5716,13 +6539,14 @@ export class ParkHupuStore {
         invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== user.id),
         joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
       };
-      this.db.rooms[roomIdx] = updated;
-      this.markRoomInviteNotificationsRead(user.id, room.id);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markRoomInviteNotificationsRead(user.id, room.id);
+      });
       return { ok: true, room: updated };
     }
 
-    const { roomIdx, room, invite } = found;
+    const { room, invite } = found;
     if (invite.inviteeId !== user.id) {
       return {
         ok: false,
@@ -5733,9 +6557,10 @@ export class ParkHupuStore {
 
     if (action === 'decline') {
       const updated = removeRoomInvite(room, invite.id);
-      this.db.rooms[roomIdx] = updated;
-      this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
+      });
       return { ok: true, room: updated };
     }
 
@@ -5750,9 +6575,10 @@ export class ParkHupuStore {
     const members = getDiningMembers(room);
     if (members.some((m) => m.userId === user.id)) {
       const cleaned = removeRoomInvite(room, invite.id);
-      this.db.rooms[roomIdx] = cleaned;
-      this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(cleaned);
+        this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
+      });
       return { ok: true, room: cleaned };
     }
     if (members.length >= getDiningCapacity(room)) {
@@ -5774,9 +6600,10 @@ export class ParkHupuStore {
       invites: (room.invites ?? []).filter((inv) => inv.id !== invite.id && inv.inviteeId !== user.id),
       joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
     };
-    this.db.rooms[roomIdx] = updated;
-    this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updated);
+      this.markRoomInviteNotificationsRead(user.id, room.id, invite.id);
+    });
     return { ok: true, room: updated };
   }
 
@@ -5787,12 +6614,11 @@ export class ParkHupuStore {
     action: 'accept' | 'decline',
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
 
-    const room = this.db.rooms[idx];
     const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
     if (!invite) {
       return { ok: false, error: '邀请已失效或被撤回', status: 400 };
@@ -5802,12 +6628,13 @@ export class ParkHupuStore {
     }
 
     if (action === 'decline') {
-      this.db.rooms[idx] = removeRoomInvite(room, inviteId);
-      this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
-      this.saveToDisk();
-      return { ok: true, room: this.db.rooms[idx] };
+      const updated = removeRoomInvite(room, inviteId);
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
+      });
+      return { ok: true, room: updated };
     }
-
 
     if (isDiningRoom(room)) {
       if (isRoomStarted(room)) {
@@ -5842,13 +6669,14 @@ export class ParkHupuStore {
         invites: (room.invites ?? []).filter((inv) => inv.id !== inviteId && inv.inviteeId !== user.id),
         joinRequests: (room.joinRequests ?? []).filter((req) => req.userId !== user.id),
       };
-      this.db.rooms[idx] = updated;
-      this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
-      this.saveToDisk();
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updated);
+        this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
+      });
       return { ok: true, room: updated };
     }
 
-    const liveResponder = this.db.users.find((u) => u.id === user.id);
+    const liveResponder = this.getUserById(user.id);
     if (liveResponder?.role === 'spectator' || user.role === 'spectator') {
       return {
         ok: false,
@@ -5872,9 +6700,10 @@ export class ParkHupuStore {
       return { ok: false, error: accepted.error, status: 400 };
     }
 
-    this.db.rooms[idx] = accepted.room;
-    this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(accepted.room);
+      this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
+    });
     return { ok: true, room: accepted.room };
   }
 
@@ -5885,12 +6714,11 @@ export class ParkHupuStore {
   ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 } {
     this.ensureDailyFreshness();
     const liveActor = this.resolveRoomActor(user);
-    const idx = this.db.rooms.findIndex((r) => r.id === roomId);
-    if (idx === -1) {
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
       return { ok: false, error: '房间不存在或已解散', status: 400 };
     }
 
-    const room = this.db.rooms[idx];
     const invite = (room.invites ?? []).find((inv) => inv.id === inviteId);
     if (!invite) {
       return { ok: false, error: '邀请不存在或已处理', status: 400 };
@@ -5907,10 +6735,12 @@ export class ParkHupuStore {
       return { ok: false, error: '无权撤回该邀请', status: 403 };
     }
 
-    this.db.rooms[idx] = removeRoomInvite(room, inviteId);
-    this.removePendingRoomNotifications(room.id, { inviteId });
-    this.saveToDisk();
-    return { ok: true, room: this.db.rooms[idx] };
+    const updated = removeRoomInvite(room, inviteId);
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(updated);
+      this.removePendingRoomNotifications(room.id, { inviteId });
+    });
+    return { ok: true, room: updated };
   }
 
   public listUsersForAdmin(
@@ -5924,21 +6754,35 @@ export class ParkHupuStore {
     // Prune stale presence before checking online flags
     this.getOnlineCount();
 
+    const currentWeekKey = this.getCurrentWeekKey();
+
     const receivedRatingsMap = new Map<string, number>();
-    for (const r of this.db.ratings) {
-      receivedRatingsMap.set(r.playerId, (receivedRatingsMap.get(r.playerId) ?? 0) + 1);
+    for (const row of toPlainRows<{ player_id: string; cnt: number }>(
+      this.sqlite
+        .prepare('SELECT player_id, COUNT(*) AS cnt FROM ratings WHERE week_key = ? GROUP BY player_id')
+        .all(currentWeekKey),
+    )) {
+      receivedRatingsMap.set(row.player_id, Number(row.cnt ?? 0));
     }
 
     const authoredCommentsMap = new Map<string, number>();
-    for (const c of this.db.comments) {
-      authoredCommentsMap.set(c.authorId, (authoredCommentsMap.get(c.authorId) ?? 0) + 1);
-      for (const rep of c.replies) {
-        authoredCommentsMap.set(rep.authorId, (authoredCommentsMap.get(rep.authorId) ?? 0) + 1);
-      }
+    for (const row of toPlainRows<{ author_id: string; cnt: number }>(
+      this.sqlite
+        .prepare('SELECT author_id, COUNT(*) AS cnt FROM comments WHERE week_key = ? GROUP BY author_id')
+        .all(currentWeekKey),
+    )) {
+      authoredCommentsMap.set(row.author_id, (authoredCommentsMap.get(row.author_id) ?? 0) + Number(row.cnt ?? 0));
+    }
+    for (const row of toPlainRows<{ author_id: string; cnt: number }>(
+      this.sqlite
+        .prepare('SELECT author_id, COUNT(*) AS cnt FROM replies WHERE week_key = ? GROUP BY author_id')
+        .all(currentWeekKey),
+    )) {
+      authoredCommentsMap.set(row.author_id, (authoredCommentsMap.get(row.author_id) ?? 0) + Number(row.cnt ?? 0));
     }
 
     const joinedRoomsMap = new Map<string, number>();
-    for (const room of this.db.rooms) {
+    for (const room of this.getActiveRooms()) {
       const participants = new Set<string>();
       for (const slot of getRoomAllStarterMembers(room)) {
         participants.add(slot.userId);
@@ -5961,7 +6805,7 @@ export class ParkHupuStore {
       spectator: 3,
     };
 
-    const users: AdminUserAccount[] = this.db.users
+    const users: AdminUserAccount[] = this.getAllUsers()
       .map((u) => {
         const pub = toPublicPlayer(u);
         const role: UserRole = pub.role ?? 'player';
@@ -6008,7 +6852,10 @@ export class ParkHupuStore {
       return { ok: false, status: 404, error: '目标账号不存在' };
     }
 
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+    const currentDate = this.getCurrentDateKey();
+    const currentWeekKey = this.getCurrentWeekKey(currentDate);
+    const allUsers = this.getAllUsers();
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
     const resolvePlayerInfo = (uid: string) => {
       const found = usersById.get(uid);
       return {
@@ -6017,9 +6864,17 @@ export class ParkHupuStore {
       };
     };
 
+    const userRatingRows = toPlainRows<RatingDbRow>(
+      this.sqlite
+        .prepare(
+          'SELECT * FROM ratings WHERE week_key = ? AND (author_id = ? OR player_id = ?) ORDER BY rowid ASC',
+        )
+        .all(currentWeekKey, targetUserId, targetUserId),
+    );
     const givenRatings: AdminActivityRatingItem[] = [];
     const receivedRatings: AdminActivityRatingItem[] = [];
-    for (const r of this.db.ratings) {
+    for (const row of userRatingRows) {
+      const r = this.mapRatingRow(row);
       const ratingDate = getRatingDateKey(r);
       if (r.authorId === targetUserId) {
         const info = resolvePlayerInfo(r.playerId);
@@ -6053,7 +6908,7 @@ export class ParkHupuStore {
 
     const authoredComments: AdminActivityCommentItem[] = [];
     const receivedComments: AdminActivityCommentItem[] = [];
-    for (const c of this.db.comments) {
+    for (const c of this.loadCommentsForWeek(currentWeekKey)) {
       const targetInfo = resolvePlayerInfo(c.playerId);
       if (c.authorId === targetUserId) {
         authoredComments.push({
@@ -6104,37 +6959,45 @@ export class ParkHupuStore {
     authoredComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     receivedComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-    const joinedRooms: AdminActivityRoomItem[] = [];
-    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
-      const memberTeam = getMemberRoomTeam(room, targetUserId);
-      const isHost = room.creatorId === targetUserId;
-      if (memberTeam !== null || isHost) {
-        const roleLabel = isDiningRoom(room)
-          ? isHost
-            ? '约饭房主'
-            : '约饭入席'
-          : memberTeam !== null
-            ? getRoomTeamLabel(memberTeam, getRoomTeamCount(room))
-            : '房主';
-        joinedRooms.push({
-          roomId: room.id,
-          title: room.title,
-          courtNote: room.courtNote,
-          mode: room.mode,
-          status: room.status,
-          scheduledAt: room.scheduledAt ?? room.createdAt,
-          roleLabel,
-          isHost,
-        });
-      }
-    }
-    joinedRooms.sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
+    const joinedRoomRows = toPlainRows<{
+      id: string;
+      title: string;
+      court_note: string;
+      mode: string;
+      status: string;
+      scheduled_at: string | null;
+      created_at: string;
+      role_label: string;
+      is_host: number;
+    }>(
+      this.sqlite
+        .prepare(
+          `SELECT r.id, r.title, r.court_note, r.mode, r.status, r.scheduled_at, r.created_at,
+                  rp.role_label, rp.is_host
+           FROM room_participants rp
+           JOIN rooms r ON r.id = rp.room_id
+           WHERE rp.user_id = ?`,
+        )
+        .all(targetUserId),
+    );
+    const joinedRooms: AdminActivityRoomItem[] = joinedRoomRows
+      .map((r) => ({
+        roomId: r.id,
+        title: r.title,
+        courtNote: r.court_note,
+        mode: r.mode as RoomMode,
+        status: r.status as RoomStatus,
+        scheduledAt: r.scheduled_at ?? r.created_at,
+        roleLabel: r.role_label,
+        isHost: Boolean(r.is_host),
+      }))
+      .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
 
     return {
       ok: true,
       activity: {
         user: targetAccount,
-        currentDate: this.db.currentDate,
+        currentDate,
         givenRatings,
         receivedRatings,
         authoredComments,
@@ -6146,16 +7009,20 @@ export class ParkHupuStore {
 
   public getPublicPlayerActivity(
     targetUserId: string,
+    now: Date = new Date(),
   ):
     | { ok: true; activity: PublicUserActivityResponse }
     | { ok: false; status: number; error: string } {
-    this.ensureDailyFreshness();
-    const target = this.db.users.find((u) => u.id === targetUserId);
+    this.ensureDailyFreshness(now);
+    const target = this.getUserById(targetUserId);
     if (!target || target.hiddenFromRoster) {
       return { ok: false, status: 404, error: '用户不存在' };
     }
 
-    const usersById = new Map(this.db.users.map((u) => [u.id, u]));
+    const currentDate = this.getCurrentDateKey();
+    const currentWeekKey = this.getCurrentWeekKey(currentDate);
+    const allUsers = this.getAllUsers();
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
     const resolvePlayerInfo = (uid: string) => {
       const found = usersById.get(uid);
       return {
@@ -6164,9 +7031,17 @@ export class ParkHupuStore {
       };
     };
 
+    const userRatingRows = toPlainRows<RatingDbRow>(
+      this.sqlite
+        .prepare(
+          'SELECT * FROM ratings WHERE week_key = ? AND (author_id = ? OR player_id = ?) ORDER BY rowid ASC',
+        )
+        .all(currentWeekKey, targetUserId, targetUserId),
+    );
     const givenRatings: AdminActivityRatingItem[] = [];
     const receivedRatings: AdminActivityRatingItem[] = [];
-    for (const r of this.db.ratings) {
+    for (const row of userRatingRows) {
+      const r = this.mapRatingRow(row);
       const ratingDate = getRatingDateKey(r);
       if (r.authorId === targetUserId) {
         const targetPlayer = usersById.get(r.playerId);
@@ -6203,7 +7078,7 @@ export class ParkHupuStore {
     // Strictly hide anonymous comments/replies authored by targetUser to prevent de-anonymization
     const authoredComments: AdminActivityCommentItem[] = [];
     const receivedComments: AdminActivityCommentItem[] = [];
-    for (const c of this.db.comments) {
+    for (const c of this.loadCommentsForWeek(currentWeekKey)) {
       const pagePlayer = usersById.get(c.playerId);
       if (!pagePlayer || !isRosterUser(pagePlayer)) continue;
       const targetInfo = resolvePlayerInfo(c.playerId);
@@ -6257,31 +7132,39 @@ export class ParkHupuStore {
     authoredComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     receivedComments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-    const joinedRooms: AdminActivityRoomItem[] = [];
-    for (const room of [...this.db.rooms, ...(this.db.roomHistory ?? [])]) {
-      const memberTeam = getMemberRoomTeam(room, targetUserId);
-      const isHost = room.creatorId === targetUserId;
-      if (memberTeam !== null || isHost) {
-        const roleLabel = isDiningRoom(room)
-          ? isHost
-            ? '约饭房主'
-            : '约饭入席'
-          : memberTeam !== null
-            ? getRoomTeamLabel(memberTeam, getRoomTeamCount(room))
-            : '房主';
-        joinedRooms.push({
-          roomId: room.id,
-          title: room.title,
-          courtNote: room.courtNote,
-          mode: room.mode,
-          status: room.status,
-          scheduledAt: room.scheduledAt ?? room.createdAt,
-          roleLabel,
-          isHost,
-        });
-      }
-    }
-    joinedRooms.sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
+    const joinedRoomRows = toPlainRows<{
+      id: string;
+      title: string;
+      court_note: string;
+      mode: string;
+      status: string;
+      scheduled_at: string | null;
+      created_at: string;
+      role_label: string;
+      is_host: number;
+    }>(
+      this.sqlite
+        .prepare(
+          `SELECT r.id, r.title, r.court_note, r.mode, r.status, r.scheduled_at, r.created_at,
+                  rp.role_label, rp.is_host
+           FROM room_participants rp
+           JOIN rooms r ON r.id = rp.room_id
+           WHERE rp.user_id = ?`,
+        )
+        .all(targetUserId),
+    );
+    const joinedRooms: AdminActivityRoomItem[] = joinedRoomRows
+      .map((r) => ({
+        roomId: r.id,
+        title: r.title,
+        courtNote: r.court_note,
+        mode: r.mode as RoomMode,
+        status: r.status as RoomStatus,
+        scheduledAt: r.scheduled_at ?? r.created_at,
+        roleLabel: r.role_label,
+        isHost: Boolean(r.is_host),
+      }))
+      .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
 
     return {
       ok: true,
@@ -6298,7 +7181,7 @@ export class ParkHupuStore {
               }
             : {}),
         },
-        currentDate: this.db.currentDate,
+        currentDate,
         givenRatings,
         receivedRatings,
         authoredComments,
@@ -6343,12 +7226,13 @@ export class ParkHupuStore {
       return { ok: false, status: 400, error: '游客身份不可开通约饭发起权限' };
     }
 
+    const existingUsers = this.getAllUsers();
     const check = validateAdminCreateUserInput(
       {
         ...input,
         jerseyNumber: requestedRole === 'spectator' ? undefined : input.jerseyNumber,
       },
-      this.db.users,
+      existingUsers,
     );
     if (!check.valid) {
       return { ok: false, status: 400, error: check.error ?? '账号信息有误' };
@@ -6394,8 +7278,9 @@ export class ParkHupuStore {
       tokenVersion: 0,
     };
 
-    this.db.users.push(newUser);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      this.upsertUserInTx(newUser);
+    });
     return { ok: true, user: toPublicPlayer(newUser) };
   }
 
@@ -6420,7 +7305,8 @@ export class ParkHupuStore {
       return { ok: false, status: 403, error: '仅管理员可修改账号信息' };
     }
 
-    const target = this.db.users.find((u) => u.id === targetUserId);
+    const allUsers = this.getAllUsers();
+    const target = allUsers.find((u) => u.id === targetUserId);
     if (!target) {
       return { ok: false, status: 404, error: '目标账号不存在' };
     }
@@ -6488,7 +7374,7 @@ export class ParkHupuStore {
     };
 
     // Atomic validation before mutating any field
-    const check = validateProfileUpdateInput(validationInput, this.db.users, target.id);
+    const check = validateProfileUpdateInput(validationInput, allUsers, target.id);
     if (!check.valid) {
       return { ok: false, status: 400, error: check.error ?? '资料格式有误' };
     }
@@ -6517,36 +7403,6 @@ export class ParkHupuStore {
             : normalizeAnyAvatarPreset(input.avatarPreset);
       } else if (!isUploadedAvatarPreset(target.avatarPreset) && !normalizeAnyAvatarPreset(target.avatarPreset)) {
         target.avatarPreset = getDefaultSpectatorAvatarPreset(target.id || target.nickname);
-      }
-
-      // When downgraded to spectator, remove from active basketball room seats & pending basketball invites
-      if (changingRole) {
-        const nextRooms: MatchRoom[] = [];
-        for (const room of this.db.rooms) {
-          if (isDiningRoom(room)) {
-            nextRooms.push(room);
-            continue;
-          }
-          const cleanedInvites = (room.invites ?? []).filter(
-            (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
-          );
-          const roomWithCleanInvites: MatchRoom = {
-            ...room,
-            invites: cleanedInvites,
-          };
-          const isInRoom =
-            roomWithCleanInvites.creatorId === target.id ||
-            getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
-          if (isInRoom) {
-            const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
-            if (!transfer.dissolved && transfer.room) {
-              nextRooms.push(transfer.room);
-            }
-          } else {
-            nextRooms.push(roomWithCleanInvites);
-          }
-        }
-        this.db.rooms = nextRooms;
       }
     } else {
       if (input.avatarPreset !== undefined && !keepingTargetUploadedAvatar) {
@@ -6580,8 +7436,38 @@ export class ParkHupuStore {
       }
     }
 
-    this.syncUserDisplayReferences(target);
-    this.saveToDisk();
+    withImmediateTransaction(this.sqlite, () => {
+      if (effectiveNextRole === 'spectator' && changingRole) {
+        // When downgraded to spectator, remove from active basketball room seats & pending basketball invites
+        for (const room of this.getActiveRooms()) {
+          if (isDiningRoom(room)) continue;
+          const cleanedInvites = (room.invites ?? []).filter(
+            (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
+          );
+          const roomWithCleanInvites: MatchRoom = {
+            ...room,
+            invites: cleanedInvites,
+          };
+          const isInRoom =
+            roomWithCleanInvites.creatorId === target.id ||
+            getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
+          if (isInRoom) {
+            const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
+            if (transfer.dissolved || !transfer.room) {
+              this.deleteRoomRowInTx(room.id);
+            } else {
+              this.saveRoomInTx(transfer.room);
+            }
+          } else if (cleanedInvites.length !== (room.invites ?? []).length) {
+            this.saveRoomInTx(roomWithCleanInvites);
+          }
+        }
+      }
+
+      this.upsertUserInTx(target);
+      this.syncUserDisplayReferences(target);
+    });
+
     if (previousAvatarPreset !== target.avatarPreset) {
       this.cleanupUnusedUploadedAvatar(previousAvatarPreset);
     }
@@ -6605,11 +7491,10 @@ export class ParkHupuStore {
       return { ok: false, status: 403, error: '仅管理员可删除账号' };
     }
 
-    const targetIdx = this.db.users.findIndex((u) => u.id === targetUserId);
-    if (targetIdx === -1) {
+    const target = this.getUserById(targetUserId);
+    if (!target) {
       return { ok: false, status: 404, error: '目标账号不存在' };
     }
-    const target = this.db.users[targetIdx];
 
     const deletePermission = canManageTargetAccount(actor, target, 'delete');
     if (!deletePermission.allowed) {
@@ -6617,170 +7502,186 @@ export class ParkHupuStore {
       return { ok: false, status, error: deletePermission.reason ?? '无权删除该账号' };
     }
 
-    // 1. Clean room invites, join requests & remove user from all match/dining rooms
-    const nextRooms: MatchRoom[] = [];
-    for (const room of this.db.rooms) {
-      const cleanedInvites = (room.invites ?? []).filter(
-        (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
-      );
-      const cleanedJoinRequests = (room.joinRequests ?? []).filter(
-        (req) => req.userId !== target.id,
-      );
-      const roomWithCleanInvites: MatchRoom = {
-        ...room,
-        invites: cleanedInvites,
-        ...(isDiningRoom(room) ? { joinRequests: cleanedJoinRequests } : {}),
-      };
+    withImmediateTransaction(this.sqlite, () => {
+      // 1. Clean room invites, join requests & remove user from all active match/dining rooms
+      for (const room of this.getActiveRooms()) {
+        const cleanedInvites = (room.invites ?? []).filter(
+          (inv) => inv.inviterId !== target.id && inv.inviteeId !== target.id,
+        );
+        const cleanedJoinRequests = (room.joinRequests ?? []).filter(
+          (req) => req.userId !== target.id,
+        );
+        const roomWithCleanInvites: MatchRoom = {
+          ...room,
+          invites: cleanedInvites,
+          ...(isDiningRoom(room) ? { joinRequests: cleanedJoinRequests } : {}),
+        };
 
-      const isInRoom =
-        roomWithCleanInvites.creatorId === target.id ||
-        getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
+        const isInRoom =
+          roomWithCleanInvites.creatorId === target.id ||
+          getMemberRoomTeam(roomWithCleanInvites, target.id) !== null;
 
-      if (isInRoom) {
-        const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
-        if (!transfer.dissolved && transfer.room) {
-          nextRooms.push(transfer.room);
+        if (isInRoom) {
+          const transfer = leaveRoomWithHostTransfer(roomWithCleanInvites, target.id);
+          if (transfer.dissolved || !transfer.room) {
+            this.deleteRoomRowInTx(room.id);
+          } else {
+            this.saveRoomInTx(transfer.room);
+          }
+        } else if (
+          cleanedInvites.length !== (room.invites ?? []).length ||
+          cleanedJoinRequests.length !== (room.joinRequests ?? []).length
+        ) {
+          this.saveRoomInTx(roomWithCleanInvites);
         }
-      } else {
-        nextRooms.push(roomWithCleanInvites);
       }
-    }
-    this.db.rooms = nextRooms;
 
-    // 1b. Anonymize deleted user inside historical archived rooms without deleting match/dining history
-    if (Array.isArray(this.db.roomHistory)) {
-      this.db.roomHistory = this.db.roomHistory.map((room) => ({
-        ...room,
-        creatorId: room.creatorId === target.id ? 'deleted' : room.creatorId,
-        creatorNickname:
-          room.creatorId === target.id ? DELETED_PLAYER_DISPLAY_NAME : room.creatorNickname,
-        redTeam: room.redTeam.map((slot) =>
-          slot && slot.userId === target.id
-            ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
-            : slot,
-        ),
-        blueTeam: room.blueTeam.map((slot) =>
-          slot && slot.userId === target.id
-            ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
-            : slot,
-        ),
-        ...(Array.isArray(room.extraTeams)
-          ? {
-              extraTeams: room.extraTeams.map((team) =>
-                team.map((slot) =>
-                  slot && slot.userId === target.id
-                    ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
-                    : slot,
+      // 1b. Anonymize deleted user inside historical archived rooms without deleting match/dining history
+      const affectedHistoryRows = toPlainRows<{ payload_json: string }>(
+        this.sqlite
+          .prepare(
+            `SELECT payload_json FROM rooms
+             WHERE status = 'ended'
+               AND (
+                 id IN (SELECT room_id FROM room_participants WHERE user_id = ?)
+                 OR instr(payload_json, ?) > 0
+               )`,
+          )
+          .all(target.id, target.id),
+      );
+      for (const row of affectedHistoryRows) {
+        const room = JSON.parse(row.payload_json) as MatchRoom;
+        const anonymized: MatchRoom = {
+          ...room,
+          creatorId: room.creatorId === target.id ? 'deleted' : room.creatorId,
+          creatorNickname:
+            room.creatorId === target.id ? DELETED_PLAYER_DISPLAY_NAME : room.creatorNickname,
+          redTeam: room.redTeam.map((slot) =>
+            slot && slot.userId === target.id
+              ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+              : slot,
+          ),
+          blueTeam: room.blueTeam.map((slot) =>
+            slot && slot.userId === target.id
+              ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+              : slot,
+          ),
+          ...(Array.isArray(room.extraTeams)
+            ? {
+                extraTeams: room.extraTeams.map((team) =>
+                  team.map((slot) =>
+                    slot && slot.userId === target.id
+                      ? { ...slot, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+                      : slot,
+                  ),
                 ),
-              ),
-            }
-          : {}),
-        bench: room.bench.map((sub) =>
-          sub.userId === target.id
-            ? { ...sub, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
-            : sub,
-        ),
-        ...(Array.isArray(room.diningMembers)
-          ? {
-              diningMembers: room.diningMembers.map((member) =>
-                member.userId === target.id
-                  ? {
-                      ...member,
-                      userId: 'deleted',
-                      nickname: DELETED_PLAYER_DISPLAY_NAME,
-                      avatarBg: undefined,
-                      avatarPreset: undefined,
-                      role: undefined,
-                      isSystemAdmin: undefined,
+              }
+            : {}),
+          bench: room.bench.map((sub) =>
+            sub.userId === target.id
+              ? { ...sub, userId: 'deleted', nickname: DELETED_PLAYER_DISPLAY_NAME }
+              : sub,
+          ),
+          ...(Array.isArray(room.diningMembers)
+            ? {
+                diningMembers: room.diningMembers.map((member) =>
+                  member.userId === target.id
+                    ? {
+                        ...member,
+                        userId: 'deleted',
+                        nickname: DELETED_PLAYER_DISPLAY_NAME,
+                        avatarBg: undefined,
+                        avatarPreset: undefined,
+                        role: undefined,
+                        isSystemAdmin: undefined,
+                      }
+                    : member,
+                ),
+              }
+            : {}),
+          ...(room.matchRatings
+            ? (() => {
+                const cleaned: NonNullable<MatchRoom['matchRatings']> = {};
+                for (const [raterId, targets] of Object.entries(room.matchRatings)) {
+                  if (raterId === target.id) continue;
+                  const filteredTargets: Record<string, { stars: number; updatedAt: string }> = {};
+                  for (const [tId, entry] of Object.entries(targets)) {
+                    if (tId !== target.id) {
+                      filteredTargets[tId] = entry;
                     }
-                  : member,
-              ),
-            }
-          : {}),
-        ...(room.matchRatings
-          ? (() => {
-              const cleaned: NonNullable<MatchRoom['matchRatings']> = {};
-              for (const [raterId, targets] of Object.entries(room.matchRatings)) {
-                if (raterId === target.id) continue;
-                const filteredTargets: Record<string, { stars: number; updatedAt: string }> = {};
-                for (const [tId, entry] of Object.entries(targets)) {
-                  if (tId !== target.id) {
-                    filteredTargets[tId] = entry;
+                  }
+                  if (Object.keys(filteredTargets).length > 0) {
+                    cleaned[raterId] = filteredTargets;
                   }
                 }
-                if (Object.keys(filteredTargets).length > 0) {
-                  cleaned[raterId] = filteredTargets;
-                }
-              }
-              return Object.keys(cleaned).length > 0 ? { matchRatings: cleaned } : { matchRatings: undefined };
-            })()
-          : {}),
-      }));
-    }
+                return Object.keys(cleaned).length > 0
+                  ? { matchRatings: cleaned }
+                  : { matchRatings: undefined };
+              })()
+            : {}),
+        };
+        this.saveRoomInTx(anonymized);
+      }
 
-    // 2. Delete ratings received on target user's own page (preserve ratings target gave to others)
-    this.db.ratings = this.db.ratings.filter((r) => r.playerId !== target.id);
+      // 2. Delete ratings received on target user's own page (preserve ratings target gave to others)
+      this.sqlite.prepare('DELETE FROM ratings WHERE player_id = ?').run(target.id);
 
-    // 3. Delete comments on target's own page; preserve & anonymize comments/replies on others' pages
-    this.db.comments = this.db.comments
-      .filter((c) => c.playerId !== target.id)
-      .map((c) => {
-        const nextComment: CommentRecord =
-          c.authorId === target.id
-            ? {
-                ...c,
-                authorId: 'deleted',
-                authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : DELETED_PLAYER_DISPLAY_NAME,
-              }
-            : { ...c };
+      // 3. Delete comments on target's own page (cascades likes/replies); anonymize comments/replies on others' pages
+      this.sqlite.prepare('DELETE FROM comments WHERE player_id = ?').run(target.id);
+      this.sqlite
+        .prepare(
+          `UPDATE comments
+           SET author_id = 'deleted',
+               author_nickname = CASE WHEN anonymous = 1 THEN ? ELSE ? END
+           WHERE author_id = ?`,
+        )
+        .run(ANONYMOUS_DISPLAY_NAME, DELETED_PLAYER_DISPLAY_NAME, target.id);
+      this.sqlite
+        .prepare(
+          `UPDATE replies
+           SET author_id = 'deleted',
+               author_nickname = CASE WHEN anonymous = 1 THEN ? ELSE ? END
+           WHERE author_id = ?`,
+        )
+        .run(ANONYMOUS_DISPLAY_NAME, DELETED_PLAYER_DISPLAY_NAME, target.id);
+      this.sqlite
+        .prepare(
+          `UPDATE replies
+           SET reply_to_user_id = 'deleted',
+               reply_to_nickname = ?
+           WHERE reply_to_user_id = ?`,
+        )
+        .run(DELETED_PLAYER_DISPLAY_NAME, target.id);
 
-        nextComment.replies = c.replies.map((rep) => {
-          let updated = rep;
-          if (rep.authorId === target.id) {
-            updated = {
-              ...updated,
-              authorId: 'deleted',
-              authorNickname: rep.anonymous ? ANONYMOUS_DISPLAY_NAME : DELETED_PLAYER_DISPLAY_NAME,
-            };
-          }
-          if (rep.replyToUserId === target.id) {
-            updated = {
-              ...updated,
-              replyToUserId: 'deleted',
-              replyToNickname: DELETED_PLAYER_DISPLAY_NAME,
-            };
-          }
-          return updated;
-        });
+      // 3b. Clean notifications targeting or received by deleted user; anonymize notifications authored by deleted user
+      this.sqlite
+        .prepare('DELETE FROM notifications WHERE recipient_id = ? OR player_id = ?')
+        .run(target.id, target.id);
+      const actorNotifRows = toPlainRows<{ read: number; payload_json: string }>(
+        this.sqlite
+          .prepare('SELECT read, payload_json FROM notifications WHERE actor_id = ?')
+          .all(target.id),
+      );
+      for (const row of actorNotifRows) {
+        const n = this.parseNotificationRow(row);
+        const anonymizedNotif: UserNotification = {
+          ...n,
+          actorId: 'deleted',
+          actorNickname: n.anonymous ? ANONYMOUS_DISPLAY_NAME : DELETED_PLAYER_DISPLAY_NAME,
+          actorJerseyNumber: undefined,
+          actorAvatarBg: undefined,
+          actorAvatarPreset: undefined,
+          actorRole: undefined,
+          actorHiddenFromRoster: undefined,
+        };
+        this.upsertNotificationRowInTx(anonymizedNotif);
+      }
 
-        return nextComment;
-      });
+      // 4. Remove user (all old session tokens immediately fail getUserByToken)
+      this.sqlite.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+    });
 
-    // 3b. Clean notifications targeting or received by deleted user; anonymize notifications authored by deleted user
-    if (Array.isArray(this.db.notifications)) {
-      this.db.notifications = this.db.notifications
-        .filter((n) => n.recipientId !== target.id && n.playerId !== target.id)
-        .map((n) =>
-          n.actorId === target.id
-            ? {
-                ...n,
-                actorId: 'deleted',
-                actorNickname: n.anonymous ? ANONYMOUS_DISPLAY_NAME : DELETED_PLAYER_DISPLAY_NAME,
-                actorJerseyNumber: undefined,
-                actorAvatarBg: undefined,
-                actorAvatarPreset: undefined,
-                actorRole: undefined,
-                actorHiddenFromRoster: undefined,
-              }
-            : n,
-        );
-    }
-
-    // 4. Remove user & presence (all old session tokens immediately fail getUserByToken)
-    this.db.users.splice(targetIdx, 1);
     this.onlinePresence.delete(`user:${target.id}`);
-
-    this.saveToDisk();
     this.cleanupUnusedUploadedAvatar(target.avatarPreset);
     return {
       ok: true,
@@ -6789,8 +7690,71 @@ export class ParkHupuStore {
     };
   }
 
+  private static readonly FEATURE_FLAG_META_KEYS: Record<SiteFeatureFlagKey, string> = {
+    aiHeaderRatings: 'flag_ai_header_ratings',
+    aiHeaderLeaderboard: 'flag_ai_header_leaderboard',
+    aiHeaderRooms: 'flag_ai_header_rooms',
+    aiHeaderProfile: 'flag_ai_header_profile',
+    aiPlayerDetailScout: 'flag_ai_player_detail_scout',
+    aiCommentAssist: 'flag_ai_comment_assist',
+    aiLeaderboardDigest: 'flag_ai_leaderboard_digest',
+    leaderboardAwards: 'flag_leaderboard_awards',
+    installBannerEnabled: 'install_banner_enabled',
+  };
+
+  public getFeatureFlags(): SiteFeatureFlags {
+    const keys = ParkHupuStore.FEATURE_FLAG_META_KEYS;
+    return {
+      aiHeaderRatings: getAppMeta(this.sqlite, keys.aiHeaderRatings) !== '0',
+      aiHeaderLeaderboard: getAppMeta(this.sqlite, keys.aiHeaderLeaderboard) !== '0',
+      aiHeaderRooms: getAppMeta(this.sqlite, keys.aiHeaderRooms) !== '0',
+      aiHeaderProfile: getAppMeta(this.sqlite, keys.aiHeaderProfile) !== '0',
+      aiPlayerDetailScout: getAppMeta(this.sqlite, keys.aiPlayerDetailScout) !== '0',
+      aiCommentAssist: getAppMeta(this.sqlite, keys.aiCommentAssist) !== '0',
+      aiLeaderboardDigest: getAppMeta(this.sqlite, keys.aiLeaderboardDigest) !== '0',
+      leaderboardAwards: getAppMeta(this.sqlite, keys.leaderboardAwards) !== '0',
+      installBannerEnabled: getAppMeta(this.sqlite, keys.installBannerEnabled) !== '0',
+    };
+  }
+
+  public updateFeatureFlags(
+    actor: PublicPlayer,
+    patch: Partial<SiteFeatureFlags>,
+  ):
+    | { ok: true; installBannerEnabled: boolean; featureFlags: SiteFeatureFlags }
+    | { ok: false; status: number; error: string } {
+    const liveActor = this.getUserById(actor.id);
+    if (!liveActor || !isSuperAdminRole(liveActor.role)) {
+      return { ok: false, status: 403, error: '仅系统超级管理员可执行此操作' };
+    }
+    const entries: Array<[SiteFeatureFlagKey, boolean]> = [];
+    for (const [rawKey, value] of Object.entries(patch)) {
+      if (!Object.prototype.hasOwnProperty.call(ParkHupuStore.FEATURE_FLAG_META_KEYS, rawKey)) {
+        continue;
+      }
+      if (typeof value !== 'boolean') {
+        return { ok: false, status: 400, error: `${rawKey} 必须为布尔值` };
+      }
+      entries.push([rawKey as SiteFeatureFlagKey, value]);
+    }
+    if (entries.length === 0) {
+      return { ok: false, status: 400, error: '未提供有效的功能开关配置项' };
+    }
+    withImmediateTransaction(this.sqlite, () => {
+      for (const [key, value] of entries) {
+        setAppMeta(this.sqlite, ParkHupuStore.FEATURE_FLAG_META_KEYS[key], value ? '1' : '0');
+      }
+    });
+    const featureFlags = this.getFeatureFlags();
+    return {
+      ok: true,
+      installBannerEnabled: featureFlags.installBannerEnabled,
+      featureFlags,
+    };
+  }
+
   public isInstallBannerEnabled(): boolean {
-    return this.db.installBannerEnabled !== false;
+    return getAppMeta(this.sqlite, 'install_banner_enabled') !== '0';
   }
 
   public setInstallBannerEnabled(
@@ -6799,15 +7763,11 @@ export class ParkHupuStore {
   ):
     | { ok: true; installBannerEnabled: boolean }
     | { ok: false; status: number; error: string } {
-    const liveActor = this.db.users.find((u) => u.id === actor.id);
-    if (!liveActor || !isSuperAdminRole(liveActor.role)) {
-      return { ok: false, status: 403, error: '仅系统超级管理员可执行此操作' };
-    }
-    this.db.installBannerEnabled = Boolean(enabled);
-    this.saveToDisk();
+    const res = this.updateFeatureFlags(actor, { installBannerEnabled: enabled });
+    if (!res.ok) return res;
     return {
       ok: true,
-      installBannerEnabled: this.isInstallBannerEnabled(),
+      installBannerEnabled: res.installBannerEnabled,
     };
   }
 }

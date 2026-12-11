@@ -5,6 +5,8 @@ import {
   ExternalLink,
   EyeOff,
   Lightbulb,
+  RefreshCw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -14,8 +16,6 @@ import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
 import {
-  applyQuickCommentSentence,
-  expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   sampleHotCommentTags,
   type PlayerStyleTitle,
@@ -29,6 +29,8 @@ import {
   type CommentSortMode,
 } from '../shared/scoring';
 import type {
+  AiCommentAssistOption,
+  AiCommentAssistResponse,
   BootstrapResponse,
   CommentRecord,
   PlayerPatchResponse,
@@ -39,7 +41,7 @@ import { BottomSheetModal } from './BottomSheetModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
-import { HupuInlineStarRater, PlumpStarSvg, StarDisplay } from './StarRating';
+import { getStarTierBadge, HupuInlineStarRater, PlumpStarSvg, StarDisplay } from './StarRating';
 
 export interface CommentFocusTarget {
   commentId?: string;
@@ -63,7 +65,25 @@ interface PlayerDetailSheetProps {
   onPlayerPatch?: (patch: PlayerPatchResponse) => void;
   onToast: ShowToastFn;
   onViewActivity: (playerId: string) => void;
+  aiAvailable?: boolean;
+  showAiScout?: boolean;
+  showAiCommentAssist?: boolean;
+  onAskAiAboutPlayer?: (player: PlayerSummary) => void;
   backLabel?: string;
+}
+
+const ASSIST_STYLE_BADGE_CLASSES: Record<AiCommentAssistOption['style'], string> = {
+  夸夸: 'bg-[#FEF0F0] text-[#C60100]',
+  整活: 'bg-[#FFF4E5] text-[#C25E00]',
+  锐评: 'bg-[#EEF2FF] text-[#3730A3]',
+};
+
+function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
+  const cleanAddition = addition.trim();
+  if (!cleanAddition) return current;
+  const trimmed = current.trimEnd();
+  if (!trimmed) return cleanAddition.slice(0, maxLen);
+  return `${trimmed} ${cleanAddition}`.slice(0, maxLen);
 }
 
 /**
@@ -120,8 +140,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onPlayerPatch,
   onToast,
   onViewActivity,
+  aiAvailable = false,
+  showAiScout,
+  showAiCommentAssist,
+  onAskAiAboutPlayer,
   backLabel = '返回球员列表',
 }) => {
+  const effectiveShowAiScout = showAiScout ?? aiAvailable;
+  const effectiveShowAiCommentAssist = showAiCommentAssist ?? aiAvailable;
   usePageView('sheet_player_detail', {
     pageType: 'sheet',
     props: { player_id: player.id },
@@ -208,7 +234,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   // Sticky bottom composer state (handles both top-level comments & nested replies)
   const [composerText, setComposerText] = useState('');
-  const [composerFocused, setComposerFocused] = useState(false);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [replyTarget, setReplyTarget] = useState<{
@@ -227,33 +252,52 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [deletingComment, setDeletingComment] = useState(false);
   const [optimisticMyStars, setOptimisticMyStars] = useState<number | null>(null);
   const [optimisticLikes, setOptimisticLikes] = useState<Record<string, boolean>>({});
+  const [poppingLikeId, setPoppingLikeId] = useState<string | null>(null);
+  const [dblTapBurstId, setDblTapBurstId] = useState<string | null>(null);
   const [quickTags, setQuickTags] = useState<string[]>(() =>
     sampleHotCommentTags({ count: 6, stars: player.myStars }),
   );
-  const [autoQuickPick, setAutoQuickPick] = useState<{ tag: string; sentence: string } | null>(
-    null,
-  );
   const [shuffleSpin, setShuffleSpin] = useState(false);
+  const [aiAssistOpen, setAiAssistOpen] = useState(false);
+  const [aiAssistLoading, setAiAssistLoading] = useState(false);
+  const [aiAssistError, setAiAssistError] = useState<string | null>(null);
+  const [aiAssistResult, setAiAssistResult] = useState<AiCommentAssistResponse | null>(null);
+  const [aiAssistKey, setAiAssistKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
-  const recentSentencesRef = useRef<Set<string>>(new Set());
+  const aiAssistReqSeqRef = useRef(0);
+  const inFlightLikesRef = useRef<Set<string>>(new Set());
+  const lastTapRef = useRef<{ commentId: string; at: number; x: number; y: number } | null>(null);
+  const popTimerRef = useRef<number | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
 
   const canModerateComments = canDeleteComment(currentUser);
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
 
   useEffect(() => {
+    return () => {
+      if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
-    setAutoQuickPick(null);
-    setComposerFocused(false);
     setExpandedThreads({});
     setDeleteTarget(null);
     setOptimisticMyStars(null);
     setOptimisticLikes({});
     setHighlightedId(null);
+    setAiAssistOpen(false);
+    setAiAssistLoading(false);
+    setAiAssistError(null);
+    setAiAssistResult(null);
+    setAiAssistKey(null);
+    aiAssistReqSeqRef.current += 1;
+    lastTapRef.current = null;
     const fresh = sampleHotCommentTags({ count: 6, stars: player.myStars });
     seenTagsRef.current = new Set(fresh);
-    recentSentencesRef.current.clear();
     setQuickTags(fresh);
   }, [player.id]);
 
@@ -420,10 +464,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         : await api.ratePlayer(player.id, stars, undefined, false);
       applyServerResult(nextData);
       const score = starsToHupuScore(stars);
+      const tier = getStarTierBadge(stars);
       onToast(
         wasRatedToday
-          ? `已更新今日对 ${player.nickname} 的评分为 ${score} 分`
-          : `已给 ${player.nickname} 打出今日 ${score} 分`,
+          ? `已更新 ${player.nickname} 为 ${score}分 · ${tier.shortTag}`
+          : `已给 ${player.nickname} 打 ${score}分 · ${tier.shortTag}`,
         {
           actionLabel: '撤销',
           onAction: () => {
@@ -431,6 +476,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           },
         },
       );
+      if (!composerText.trim()) {
+        const fresh = sampleHotCommentTags({ count: 6, stars });
+        seenTagsRef.current = new Set(fresh);
+        setQuickTags(fresh);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '打分失败');
     } finally {
@@ -456,22 +506,64 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     window.setTimeout(() => setShuffleSpin(false), 320);
   };
 
-  const handleLikeComment = async (commentId: string) => {
+  const triggerLikePop = (targetId: string) => {
+    setPoppingLikeId(null);
+    window.requestAnimationFrame(() => {
+      setPoppingLikeId(targetId);
+      if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+      popTimerRef.current = window.setTimeout(() => {
+        setPoppingLikeId((curr) => (curr === targetId ? null : curr));
+        popTimerRef.current = null;
+      }, 380);
+    });
+  };
+
+  const triggerDblTapBurst = (commentId: string) => {
+    setDblTapBurstId(null);
+    window.requestAnimationFrame(() => {
+      setDblTapBurstId(commentId);
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = window.setTimeout(() => {
+        setDblTapBurstId((curr) => (curr === commentId ? null : curr));
+        burstTimerRef.current = null;
+      }, 700);
+    });
+  };
+
+  const handleLikeComment = async (
+    commentId: string,
+    surface: 'detail' | 'detail_dbltap' = 'detail',
+  ) => {
     if (!currentUser) {
       onRequireAuth();
       return;
     }
+    if (inFlightLikesRef.current.has(commentId)) {
+      return;
+    }
     const currentItem = effectiveComments.find((c) => c.id === commentId);
     const currentlyLiked = Boolean(currentItem && currentItem.likedBy.includes(currentUser.id));
+    if (surface === 'detail_dbltap' && currentlyLiked) {
+      triggerLikePop(commentId);
+      return;
+    }
+    if (!currentlyLiked) {
+      triggerLikePop(commentId);
+      if (surface === 'detail_dbltap') {
+        triggerDblTapBurst(commentId);
+      }
+    }
+    inFlightLikesRef.current.add(commentId);
     setOptimisticLikes((prev) => ({ ...prev, [commentId]: !currentlyLiked }));
     try {
       const next = onPlayerPatch
-        ? await api.toggleCommentLikeCompact(commentId)
-        : await api.toggleCommentLike(commentId);
+        ? await api.toggleCommentLikeCompact(commentId, { surface })
+        : await api.toggleCommentLike(commentId, { surface });
       applyServerResult(next);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
     } finally {
+      inFlightLikesRef.current.delete(commentId);
       setOptimisticLikes((prev) => {
         if (!(commentId in prev)) return prev;
         const next = { ...prev };
@@ -479,6 +571,105 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         return next;
       });
     }
+  };
+
+  const handleCommentBodyTap = (
+    e: React.MouseEvent<HTMLParagraphElement>,
+    comment: CommentRecord,
+    isLiked: boolean,
+  ) => {
+    const now = Date.now();
+    const prev = lastTapRef.current;
+    if (
+      prev &&
+      prev.commentId === comment.id &&
+      now - prev.at <= 300 &&
+      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 36
+    ) {
+      lastTapRef.current = null;
+      window.getSelection?.()?.removeAllRanges();
+      if (!isLiked) {
+        void handleLikeComment(comment.id, 'detail_dbltap');
+      } else {
+        triggerLikePop(comment.id);
+      }
+      return;
+    }
+    lastTapRef.current = { commentId: comment.id, at: now, x: e.clientX, y: e.clientY };
+  };
+
+  const currentAssistCacheKey = `${player.id}:${displayMyStars ?? 'none'}`;
+
+  const fetchAiCommentAssist = async (refresh: boolean) => {
+    const reqSeq = aiAssistReqSeqRef.current + 1;
+    aiAssistReqSeqRef.current = reqSeq;
+    setAiAssistLoading(true);
+    setAiAssistError(null);
+    try {
+      const res = await api.getAiCommentAssist(player.id, {
+        stars: displayMyStars,
+        refresh,
+      });
+      if (aiAssistReqSeqRef.current !== reqSeq) return;
+      if (!Array.isArray(res.options) || res.options.length === 0) {
+        setAiAssistError('暂未生成合适短评，可点击重试');
+        return;
+      }
+      setAiAssistResult(res);
+      setAiAssistKey(currentAssistCacheKey);
+    } catch (err) {
+      if (aiAssistReqSeqRef.current !== reqSeq) return;
+      setAiAssistError(err instanceof Error ? err.message : 'AI 帮写开小差了，请稍后重试');
+    } finally {
+      if (aiAssistReqSeqRef.current === reqSeq) {
+        setAiAssistLoading(false);
+      }
+    }
+  };
+
+  const handleToggleAiAssist = () => {
+    if (!effectiveShowAiCommentAssist) return;
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (aiAssistOpen) {
+      setAiAssistOpen(false);
+      return;
+    }
+    setAiAssistOpen(true);
+    track('ai_comment_assist_open', {
+      player_id: player.id,
+      stars: displayMyStars !== null ? starsToHupuScore(displayMyStars) : -1,
+      source_page: 'player_detail_assist',
+    });
+    if (aiAssistResult && aiAssistKey === currentAssistCacheKey && aiAssistResult.options.length > 0) {
+      return;
+    }
+    void fetchAiCommentAssist(false);
+  };
+
+  const handlePickAiAssistOption = (option: AiCommentAssistOption) => {
+    track('ai_comment_assist_pick', {
+      player_id: player.id,
+      style: option.style,
+      source: aiAssistResult?.source ?? 'fallback',
+      source_page: 'player_detail_assist',
+    });
+    setComposerText((prev) => appendShortTagToComposer(prev, option.text, 240));
+    setAiAssistOpen(false);
+    window.requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (input) {
+        input.focus();
+        const end = input.value.length;
+        try {
+          input.setSelectionRange(end, end);
+        } catch {
+          // Ignore non-selectable input edge cases
+        }
+      }
+    });
   };
 
   const handleConfirmDelete = async () => {
@@ -511,6 +702,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       onRequireAuth();
       return;
     }
+    if (inFlightLikesRef.current.has(replyId)) {
+      return;
+    }
     let currentlyLiked = false;
     for (const c of effectiveComments) {
       const found = c.replies.find((r) => r.id === replyId);
@@ -519,6 +713,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         break;
       }
     }
+    inFlightLikesRef.current.add(replyId);
     setOptimisticLikes((prev) => ({ ...prev, [replyId]: !currentlyLiked }));
     try {
       const next = onPlayerPatch
@@ -528,6 +723,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
     } finally {
+      inFlightLikesRef.current.delete(replyId);
       setOptimisticLikes((prev) => {
         if (!(replyId in prev)) return prev;
         const next = { ...prev };
@@ -542,6 +738,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       onRequireAuth();
       return;
     }
+    setAiAssistOpen(false);
     setReplyTarget({
       commentId,
       replyToUserId: toUserId,
@@ -601,7 +798,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setExpandedThreads((prev) => ({ ...prev, [targetReply.commentId]: true }));
         setReplyTarget(null);
         setComposerText('');
-        setAutoQuickPick(null);
         onToast(
           isAnon
             ? `已匿名回复 ${targetReply.replyToNickname}`
@@ -613,7 +809,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           : await api.addComment(player.id, clean, isAnon);
         applyServerResult(next);
         setComposerText('');
-        setAutoQuickPick(null);
+        setAiAssistOpen(false);
         onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
     } catch (err) {
@@ -775,13 +971,28 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </div>
             )}
 
-            {/* Comment Content */}
-            <p className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words">
-              {c.content}
-            </p>
+            {/* Comment Content (double-tap to like on touch & desktop) */}
+            <div className="relative">
+              <p
+                data-testid={section === 'all' ? `comment-body-${c.id}` : undefined}
+                onClick={(e) => handleCommentBodyTap(e, c, isLiked)}
+                className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words touch-manipulation select-none cursor-pointer"
+              >
+                {c.content}
+              </p>
+              {dblTapBurstId === c.id && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute left-1/2 top-1/2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#C60100] text-white text-[11px] font-bold shadow-md hupu-dbltap-burst"
+                >
+                  <Lightbulb className="w-3 h-3 fill-white/30" />
+                  <span>亮了 +1</span>
+                </span>
+              )}
+            </div>
 
             {/* Compact Hupu Meta & Action Row */}
-            <div className="mt-1 flex items-center justify-between gap-2">
+            <div className="mt-1.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11.5px]">
                 <span className="text-[#9CA3AF] tabular-nums">
                   {formatHupuTime(c.createdAt)}
@@ -822,24 +1033,26 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleLikeComment(c.id)}
+                  data-testid={section === 'all' ? `comment-like-btn-${c.id}` : undefined}
+                  onClick={() => void handleLikeComment(c.id, 'detail')}
                   aria-label={`点亮 ${c.authorNickname} 的评论`}
                   aria-pressed={isLiked}
-                  className={`h-6 px-1 -mr-0.5 inline-flex items-center gap-1 text-[11.5px] tabular-nums transition-colors ${
+                  className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] leading-none tabular-nums whitespace-nowrap active:scale-95 transition-all ${
                     isLiked
-                      ? 'text-[#C60100] font-semibold'
-                      : 'text-[#8E95A2] hover:text-[#141518]'
+                      ? 'bg-[#FEF0F0] text-[#C60100] ring-1 ring-inset ring-[#C60100]/22 font-semibold'
+                      : 'bg-[#F5F6F8] text-[#6B7280] hover:bg-[#ECEEF2] hover:text-[#141518] font-medium'
                   }`}
                 >
                   <Lightbulb
-                    className={`w-[14px] h-[14px] ${
-                      isLiked ? 'fill-[#C60100]/15 text-[#C60100]' : ''
-                    }`}
+                    className={`w-[13.5px] h-[13.5px] shrink-0 ${
+                      isLiked ? 'fill-[#C60100]/18 text-[#C60100]' : ''
+                    } ${poppingLikeId === c.id ? 'hupu-like-pop' : ''}`}
+                    aria-hidden="true"
                   />
-                  <span>{c.likedBy.length}</span>
+                  <span>{c.likedBy.length > 0 ? `亮了 ${c.likedBy.length}` : '亮了'}</span>
                 </button>
 
                 {onShareComment && (
@@ -848,7 +1061,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     data-track="click_comment_poster_open"
                     onClick={() => onShareComment(player, c)}
                     aria-label={`分享 ${c.authorNickname} 的亮回复海报`}
-                    className="h-6 px-1 inline-flex items-center justify-center text-[#8E95A2] hover:text-[#141518] active:scale-95 transition-all"
+                    className="h-[26px] w-[26px] rounded-full inline-flex items-center justify-center text-[#8E95A2] hover:text-[#141518] hover:bg-[#F5F6F8] active:scale-95 transition-all"
                   >
                     <ExternalLink className="w-[13.5px] h-[13.5px]" aria-hidden="true" />
                   </button>
@@ -1018,7 +1231,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               type="button"
               onClick={onClose}
               aria-label={backLabel}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#141518]"
+              className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#141518] shrink-0"
             >
               <ChevronLeft className="w-6 h-6" />
             </button>
@@ -1027,7 +1240,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               type="button"
               onClick={() => onViewActivity(player.id)}
               aria-label={`查看 ${player.nickname} 的个人活动记录`}
-              className="flex items-center gap-2 min-w-0 px-2 py-1 rounded-xl hover:bg-[#F5F5F7] active:scale-95 transition-all"
+              className="flex items-center gap-1.5 min-w-0 flex-1 justify-center px-1.5 py-1 rounded-xl hover:bg-[#F5F5F7] active:scale-95 transition-all"
             >
               <PlayerAvatar
                 nickname={player.nickname}
@@ -1038,7 +1251,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 size="xs"
                 shape="circle"
               />
-              <span className="text-[15px] font-bold text-[#141518] truncate">
+              <span className="text-[14.5px] font-bold text-[#141518] truncate">
                 {player.nickname}
               </span>
               <span className="text-xs text-[#8E95A2] font-score shrink-0">
@@ -1046,17 +1259,42 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </span>
             </button>
 
-            <button
-              type="button"
-              data-testid="detail-poster-btn"
-              data-track="click_player_poster_open"
-              onClick={() => setPosterOpen(true)}
-              aria-label={`生成 ${player.nickname} 战报海报`}
-              className="h-8 px-2.5 mr-1 rounded-full bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[#141518] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-all"
-            >
-              <PosterFrameIcon className="w-[15px] h-[15px] text-[#4B5563]" />
-              <span>海报</span>
-            </button>
+            <div className="flex items-center gap-1.5 mr-1 shrink-0">
+              {effectiveShowAiScout && onAskAiAboutPlayer && (
+                <button
+                  type="button"
+                  data-testid="detail-ai-scout-btn"
+                  onClick={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    track('ai_player_scout_open', {
+                      player_id: player.id,
+                      source_page: 'player_detail_scout',
+                    });
+                    onAskAiAboutPlayer(player);
+                  }}
+                  aria-label={`用 AI 球探点评 ${player.nickname}`}
+                  className="h-8 px-2.5 rounded-full bg-[#FEF0F0] hover:bg-[#FDE2E2] active:scale-95 text-[#C60100] ring-1 ring-inset ring-[#C60100]/18 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>AI球探</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="detail-poster-btn"
+                data-track="click_player_poster_open"
+                onClick={() => setPosterOpen(true)}
+                aria-label={`生成 ${player.nickname} 战报海报`}
+                className="h-8 px-2.5 rounded-full bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[#141518] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all"
+              >
+                <PosterFrameIcon className="w-[14.5px] h-[14.5px] text-[#4B5563]" />
+                <span>海报</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1126,9 +1364,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     {displayMyStars !== null ? (
                       <>
-                        <span className="text-[11.5px] font-medium text-[#6B7280]">已评分</span>
-                        <span className="text-[13.5px] font-medium tracking-[-0.01em] text-[#C60100] tabular-nums">
+                        <span className="text-[11.5px] font-medium text-[#6B7280] shrink-0">
+                          已评分
+                        </span>
+                        <span className="text-[13.5px] font-medium tracking-[-0.01em] text-[#C60100] tabular-nums shrink-0">
                           {starsToHupuScore(displayMyStars)}分
+                        </span>
+                        <span
+                          data-testid="detail-star-tier-badge"
+                          className="px-1.5 py-[2px] rounded-full bg-[#FEF0F0] border border-[#F8D0D0] text-[#C60100] text-[10.5px] font-semibold leading-none whitespace-nowrap truncate"
+                        >
+                          {getStarTierBadge(displayMyStars).shortTag}
                         </span>
                       </>
                     ) : (
@@ -1258,46 +1504,124 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
-          {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll) */}
-          {composerFocused &&
-            !replyTarget &&
-            (!composerText.trim() ||
-              (autoQuickPick !== null && composerText.trim() === autoQuickPick.sentence)) && (
-              <SingleLineQuickTagsBar
-                tags={quickTags}
-                activeTag={
-                  autoQuickPick && composerText.trim() === autoQuickPick.sentence
-                    ? autoQuickPick.tag
-                    : null
+          {/* Inline 3-Option AI Comment Assist Bar */}
+          {effectiveShowAiCommentAssist && aiAssistOpen && !replyTarget && (
+            <div
+              data-testid="detail-ai-assist-panel"
+              className="mb-2 rounded-xl border border-[#F3DADA] bg-[#FFFBFB] px-2.5 py-2 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C60100]">
+                  <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>AI 帮写熟人短评</span>
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={aiAssistLoading}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void fetchAiCommentAssist(true)}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF0F0] transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${aiAssistLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>换一批</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="收起 AI 帮写"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setAiAssistOpen(false)}
+                    className="p-0.5 text-[#9CA3AF] hover:text-[#141518]"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {aiAssistLoading ? (
+                <div className="space-y-1.5" aria-busy="true" aria-label="AI 正在生成短评建议">
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="h-7 rounded-lg bg-[#F5EAEA]/80 animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : aiAssistError ? (
+                <div className="flex items-center justify-between gap-2 py-1 text-[11.5px] text-[#6B7280]">
+                  <span className="truncate">{aiAssistError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchAiCommentAssist(true)}
+                    className="text-[#C60100] font-semibold shrink-0 hover:underline"
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {(aiAssistResult?.options ?? []).slice(0, 3).map((opt, idx) => (
+                    <button
+                      key={`${opt.style}-${idx}-${opt.text}`}
+                      type="button"
+                      data-testid={`ai-assist-option-${idx}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => handlePickAiAssistOption(opt)}
+                      className="w-full px-2 py-1.5 rounded-lg bg-white hover:bg-[#FEF5F5] border border-[#F2E6E6] flex items-center gap-2 text-left active:scale-[0.99] transition-all"
+                    >
+                      <span
+                        className={`px-1.5 py-[2px] rounded text-[10px] font-bold leading-none shrink-0 ${
+                          ASSIST_STYLE_BADGE_CLASSES[opt.style] ?? 'bg-[#F3F4F6] text-[#4B5563]'
+                        }`}
+                      >
+                        {opt.style}
+                      </span>
+                      <span className="text-[12.5px] font-medium text-[#1F2937] truncate min-w-0 flex-1">
+                        {opt.text}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Persistent Single-Line Short Quick Tags + Fixed AI Assist Chip */}
+          {!replyTarget && !composerText.trim() && (
+            <SingleLineQuickTagsBar
+              tags={quickTags}
+              shuffleSpin={shuffleSpin}
+              onShuffle={handleShuffleQuickTags}
+              aiAssist={
+                effectiveShowAiCommentAssist
+                  ? {
+                      label: 'AI帮写',
+                      active: aiAssistOpen,
+                      loading: aiAssistLoading,
+                      onClick: handleToggleAiAssist,
+                    }
+                  : null
+              }
+              onPickTag={(tag) => {
+                if (!currentUser) {
+                  onRequireAuth();
+                  return;
                 }
-                shuffleSpin={shuffleSpin}
-                onShuffle={handleShuffleQuickTags}
-                onPickTag={(tag) => {
-                  track('rating_quicktag_use', { surface: 'detail', tag });
-                  const sentence = expandHotCommentTagToSentence(tag, {
-                    stars: displayMyStars,
-                    previousSentence: autoQuickPick?.tag === tag ? autoQuickPick.sentence : null,
-                    excludeSentences: recentSentencesRef.current,
-                    rng: Math.random,
-                  });
-                  recentSentencesRef.current.add(sentence);
-                  if (recentSentencesRef.current.size > 40) {
-                    recentSentencesRef.current = new Set([sentence]);
-                  }
-                  const lastAuto =
-                    autoQuickPick && composerText.trim() === autoQuickPick.sentence
-                      ? autoQuickPick.sentence
-                      : null;
-                  const nextText = applyQuickCommentSentence(composerText, sentence, lastAuto, 240);
-                  setComposerText(nextText);
-                  setAutoQuickPick(nextText.trim() === sentence.trim() ? { tag, sentence } : null);
+                track('rating_quicktag_use', { surface: 'detail', tag });
+                setComposerText((prev) => appendShortTagToComposer(prev, tag, 240));
+                setAiAssistOpen(false);
+                window.requestAnimationFrame(() => {
                   inputRef.current?.focus();
-                }}
-                className="mb-2"
-                chipRadiusClass="rounded-lg"
-                chipBgClass="bg-[#F5F5F7]"
-              />
-            )}
+                });
+              }}
+              className="mb-1.5"
+              chipRadiusClass="rounded-lg"
+              chipBgClass="bg-[#F5F5F7]"
+            />
+          )}
 
           <form onSubmit={handleSubmitComposer} className="flex items-end gap-2">
             <label htmlFor="hupu-comment-composer" className="sr-only">
@@ -1305,44 +1629,53 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 ? `回复 ${replyTarget.replyToNickname}`
                 : `评论 ${player.nickname}`}
             </label>
-            <textarea
-              ref={inputRef}
-              id="hupu-comment-composer"
-              rows={1}
-              value={composerText}
-              onFocus={() => {
-                if (!currentUser) {
-                  onRequireAuth();
-                  return;
+            <div className="relative flex-1 min-w-0 flex items-end">
+              <textarea
+                ref={inputRef}
+                id="hupu-comment-composer"
+                rows={1}
+                value={composerText}
+                onFocus={() => {
+                  if (!currentUser) {
+                    onRequireAuth();
+                    return;
+                  }
+                }}
+                onChange={(e) => {
+                  setComposerText(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleSubmitComposer(e);
+                  }
+                }}
+                placeholder={
+                  replyTarget
+                    ? `回复 @${replyTarget.replyToNickname}...`
+                    : getCommentInputPlaceholder(player.id, currentDate)
                 }
-                setComposerFocused(true);
-                if (!composerText.trim()) {
-                  const fresh = sampleHotCommentTags({ count: 6, stars: displayMyStars });
-                  seenTagsRef.current = new Set(fresh);
-                  setQuickTags(fresh);
-                }
-              }}
-              onBlur={() => setComposerFocused(false)}
-              onChange={(e) => {
-                setComposerText(e.target.value);
-                if (autoQuickPick && e.target.value.trim() !== autoQuickPick.sentence) {
-                  setAutoQuickPick(null);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSubmitComposer(e);
-                }
-              }}
-              placeholder={
-                replyTarget
-                  ? `回复 @${replyTarget.replyToNickname}...`
-                  : getCommentInputPlaceholder(player.id, currentDate)
-              }
-              maxLength={240}
-              className="flex-1 min-w-0 min-h-[36px] max-h-[88px] py-2 px-3.5 rounded-[18px] bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none overflow-y-auto focus:outline-none"
-            />
+                maxLength={240}
+                className={`w-full min-w-0 min-h-[36px] max-h-[88px] py-2 pl-3.5 ${
+                  composerText.length > 0 ? 'pr-8' : 'pr-3.5'
+                } rounded-[18px] bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none overflow-y-auto focus:outline-none`}
+              />
+              {composerText.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="detail-composer-clear-btn"
+                  aria-label="清空输入内容"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setComposerText('');
+                    inputRef.current?.focus();
+                  }}
+                  className="absolute right-2 bottom-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all"
+                >
+                  <X className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />
+                </button>
+              )}
+            </div>
 
             <button
               type="button"

@@ -66,9 +66,10 @@ test('AiStore starts unconfigured, encrypts API key across reloads, and controls
     assert.equal(store1.getPublicStatus(samplePlayer.id).bubbleEnabled, true);
     assert.equal(store1.checkUserCanChat(samplePlayer).ok, true);
 
-    // Disk file must NOT contain plaintext API key
-    const rawJson = fs.readFileSync(path.join(dir, 'ai-store.json'), 'utf8');
-    assert.equal(rawJson.includes('SuperSecretKeyValue9999'), false);
+    // SQLite DB file must NOT contain plaintext API key
+    store1.flushSync();
+    const rawDbBuf = fs.readFileSync(path.join(dir, 'yqhp.db'));
+    assert.equal(rawDbBuf.includes('SuperSecretKeyValue9999'), false);
 
     // Reload from disk and verify decryption & bubbleEnabled persist
     const store2 = new AiStore({ dataDir: dir, seedMockLogs: false });
@@ -271,10 +272,11 @@ test('AiStore never stores user prompt content and scrubs legacy promptPreview f
     assert.equal(logs[0].reasoningTokens, 160);
     assert.equal(logs[0].totalTokens, 800);
 
-    // Persisted file should have been rewritten without legacy promptPreview
-    const diskRaw = fs.readFileSync(legacyStorePath, 'utf8');
-    assert.equal(diskRaw.includes('promptPreview'), false);
-    assert.equal(diskRaw.includes('敏感私密对话'), false);
+    // SQLite DB must NOT contain legacy promptPreview or sensitive prompt content (legacy JSON stays untouched cold backup)
+    store.flushSync();
+    const dbRaw = fs.readFileSync(path.join(dir, 'yqhp.db'));
+    assert.equal(dbRaw.includes('promptPreview'), false);
+    assert.equal(dbRaw.includes('敏感私密对话'), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -11,10 +11,12 @@ import {
   computeEstimatedCostCny,
   getShanghaiDateParts,
   maskApiKey,
+  shiftShanghaiPeriod,
   summarizeUsageLogs,
   validateAiBaseUrl,
 } from '../src/shared/aiAnalytics';
 import { DEFAULT_PLAYER_SEEDS } from '../src/shared/scoring';
+import { addDaysToDateKey } from '../src/shared/trackAnalytics';
 import type {
   AiAdminConfigResponse,
   AiAnalyticsResponse,
@@ -29,6 +31,17 @@ import type {
   PublicPlayer,
   UserRole,
 } from '../src/shared/types';
+import { migrateAiJsonToSqlite } from './db/legacyMigration';
+import { getAppMeta, getMainDbPath, initMainSchema, setAppMeta } from './db/mainSchema';
+import {
+  checkpointAndClose,
+  checkpointPassive,
+  openSqliteDatabase,
+  toPlainRow,
+  toPlainRows,
+  withImmediateTransaction,
+  type SqliteDb,
+} from './db/sqlite';
 
 interface EncryptedSecret {
   iv: string;
@@ -36,23 +49,52 @@ interface EncryptedSecret {
   ciphertext: string;
 }
 
-interface AiStoreSchema {
+interface AiConfigRow {
+  id: number;
   version: number;
-  mockSeedVersion: number;
-  bubbleEnabled: boolean;
-  dailyCommentPromptsEnabled: boolean;
-  encryptedApiKey: EncryptedSecret | null;
-  apiKeyMask: string | null;
-  baseUrl: string;
+  mock_seed_version: number;
+  bubble_enabled: number;
+  daily_comment_prompts_enabled: number;
+  encrypted_api_key_json: string | null;
+  api_key_mask: string | null;
+  base_url: string;
   model: string;
-  updatedAt: string | null;
-  governance: AiGovernanceConfig;
-  logs: AiUsageLogRecord[];
+  daily_request_limit_per_user: number;
+  daily_token_limit_per_user: number;
+  input_price_per_million_cny: number;
+  output_price_per_million_cny: number;
+  updated_at: string | null;
+}
+
+interface AiUsageLogDbRow {
+  id: string;
+  user_id: string;
+  nickname: string;
+  account: string;
+  jersey_number: string;
+  avatar_bg: string | null;
+  avatar_preset: string | null;
+  role: string;
+  model: string;
+  enable_thinking: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  usage_source: string;
+  ttft_ms: number;
+  duration_ms: number;
+  status: string;
+  error_message: string | null;
+  preset_tag: string | null;
+  estimated_cost_cny: number;
+  is_mock: number;
+  created_at: string;
+  created_date_key: string;
 }
 
 const AI_STORE_VERSION = 1;
 const MOCK_SEED_VERSION = 1;
-const MAX_STORED_LOGS = 5000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_PER_WINDOW = 12;
 
@@ -169,9 +211,10 @@ function createSeedMockLogs(
     const player = roster[(idx * 3 + (daysAgo % 5)) % roster.length];
     const tpl = templates[(idx * 5 + daysAgo) % templates.length];
     const hourOffsetMs = ((idx * 37) % 10) * 60 * 60 * 1000 + ((idx * 17) % 50) * 60 * 1000;
-    const ts = daysAgo === 0
-      ? nowMs - ((idx + 1) * 23 * 60 * 1000)
-      : nowMs - daysAgo * DAY_MS - hourOffsetMs;
+    const ts =
+      daysAgo === 0
+        ? nowMs - (idx + 1) * 23 * 60 * 1000
+        : nowMs - daysAgo * DAY_MS - hourOffsetMs;
 
     const jitter = 0.85 + ((idx * 19) % 35) / 100;
     const promptTokens = Math.round(tpl.promptTokens * jitter);
@@ -211,21 +254,80 @@ function createSeedMockLogs(
   return logs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function mapRowToUsageLog(row: AiUsageLogDbRow): AiUsageLogRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    nickname: row.nickname,
+    account: row.account,
+    jerseyNumber: row.jersey_number,
+    ...(row.avatar_bg ? { avatarBg: row.avatar_bg } : {}),
+    ...(row.avatar_preset ? { avatarPreset: row.avatar_preset } : {}),
+    role: (row.role || 'player') as UserRole,
+    model: row.model,
+    enableThinking: Boolean(row.enable_thinking),
+    promptTokens: Number(row.prompt_tokens),
+    completionTokens: Number(row.completion_tokens),
+    reasoningTokens: Number(row.reasoning_tokens),
+    totalTokens: Number(row.total_tokens),
+    usageSource: row.usage_source === 'exact' ? 'exact' : 'estimated',
+    ttftMs: Number(row.ttft_ms),
+    durationMs: Number(row.duration_ms),
+    status: row.status as AiCallStatus,
+    ...(row.error_message ? { errorMessage: row.error_message } : {}),
+    ...(row.preset_tag ? { presetTag: row.preset_tag } : {}),
+    estimatedCostCny: Number(row.estimated_cost_cny),
+    isMock: Boolean(row.is_mock),
+    createdAt: row.created_at,
+  };
+}
+
+function getAnalyticsQueryDateBounds(
+  period: AiUsagePeriod,
+  offset: number,
+  nowMs: number,
+): { startDateKey: string; endDateKey: string } {
+  const trendCount = period === 'daily' ? 14 : period === 'weekly' ? 8 : period === 'monthly' ? 12 : 5;
+  const oldest = shiftShanghaiPeriod(period, offset - (trendCount - 1), nowMs);
+  const newest = shiftShanghaiPeriod(period, offset, nowMs);
+
+  let rawStart: string;
+  let rawEnd: string;
+  if (period === 'daily') {
+    rawStart = oldest.parts.dateKey;
+    rawEnd = newest.parts.dateKey;
+  } else if (period === 'weekly') {
+    rawStart = oldest.parts.weekStartDateKey;
+    rawEnd = newest.parts.weekEndDateKey;
+  } else if (period === 'monthly') {
+    rawStart = `${oldest.parts.monthKey}-01`;
+    rawEnd = `${newest.parts.monthKey}-31`;
+  } else {
+    rawStart = `${oldest.parts.yearKey}-01-01`;
+    rawEnd = `${newest.parts.yearKey}-12-31`;
+  }
+
+  return {
+    startDateKey: addDaysToDateKey(rawStart, -1),
+    endDateKey: rawEnd.endsWith('-31') ? rawEnd : addDaysToDateKey(rawEnd, 1),
+  };
+}
+
 export class AiStore {
   private readonly dataDir: string;
-  private readonly storeFile: string;
   private readonly keyFile: string;
   private readonly masterKey: Buffer;
-  private state: AiStoreSchema;
+  private readonly db: SqliteDb;
   private rateBuckets = new Map<string, number[]>();
   private activeStreams = new Map<string, number>();
 
   constructor(options?: { dataDir?: string; seedMockLogs?: boolean }) {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DEFAULT_DATA_DIR;
-    this.storeFile = path.join(this.dataDir, 'ai-store.json');
     this.keyFile = path.join(this.dataDir, '.ai-master.key');
     this.masterKey = this.loadOrCreateMasterKey();
-    this.state = this.loadFromDisk(options?.seedMockLogs !== false);
+    this.db = openSqliteDatabase(getMainDbPath(this.dataDir));
+    initMainSchema(this.db);
+    this.initializeState(options?.seedMockLogs !== false);
   }
 
   private loadOrCreateMasterKey(): Buffer {
@@ -277,177 +379,227 @@ export class AiStore {
     }
   }
 
-  private createInitialState(seedMockLogs: boolean): AiStoreSchema {
-    const governance: AiGovernanceConfig = {
-      dailyRequestLimitPerUser: 50,
-      dailyTokenLimitPerUser: 0,
-      inputPricePerMillionCny: DEFAULT_INPUT_PRICE_PER_MILLION_CNY,
-      outputPricePerMillionCny: DEFAULT_OUTPUT_PRICE_PER_MILLION_CNY,
-      disabledUserIds: [],
-    };
-    return {
-      version: AI_STORE_VERSION,
-      mockSeedVersion: seedMockLogs ? MOCK_SEED_VERSION : 0,
-      bubbleEnabled: true,
-      dailyCommentPromptsEnabled: true,
-      encryptedApiKey: null,
-      apiKeyMask: null,
-      baseUrl: ENV_DEFAULT_BASE_URL,
-      model: ENV_DEFAULT_MODEL,
-      updatedAt: null,
-      governance,
-      logs: seedMockLogs ? createSeedMockLogs(governance) : [],
-    };
+  private parseEncryptedSecret(json: string | null): EncryptedSecret | null {
+    if (!json) return null;
+    try {
+      const parsed = JSON.parse(json) as Partial<EncryptedSecret>;
+      if (
+        parsed &&
+        typeof parsed.iv === 'string' &&
+        typeof parsed.authTag === 'string' &&
+        typeof parsed.ciphertext === 'string'
+      ) {
+        return {
+          iv: parsed.iv,
+          authTag: parsed.authTag,
+          ciphertext: parsed.ciphertext,
+        };
+      }
+    } catch {
+      // Invalid ciphertext payload
+    }
+    return null;
   }
 
-  private loadFromDisk(seedMockLogs: boolean): AiStoreSchema {
+  private initializeState(seedMockLogs: boolean): void {
+    // Auto-migrate legacy ai-store.json if present and not yet migrated
     try {
-      if (fs.existsSync(this.storeFile)) {
-        const raw = fs.readFileSync(this.storeFile, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<AiStoreSchema>;
-        const defaults = this.createInitialState(false);
-        const governance: AiGovernanceConfig = {
-          dailyRequestLimitPerUser:
-            typeof parsed.governance?.dailyRequestLimitPerUser === 'number'
-              ? Math.max(0, Math.trunc(parsed.governance.dailyRequestLimitPerUser))
-              : defaults.governance.dailyRequestLimitPerUser,
-          dailyTokenLimitPerUser:
-            typeof parsed.governance?.dailyTokenLimitPerUser === 'number'
-              ? Math.max(0, Math.trunc(parsed.governance.dailyTokenLimitPerUser))
-              : defaults.governance.dailyTokenLimitPerUser,
-          inputPricePerMillionCny:
-            typeof parsed.governance?.inputPricePerMillionCny === 'number' &&
-            parsed.governance.inputPricePerMillionCny >= 0
-              ? parsed.governance.inputPricePerMillionCny
-              : defaults.governance.inputPricePerMillionCny,
-          outputPricePerMillionCny:
-            typeof parsed.governance?.outputPricePerMillionCny === 'number' &&
-            parsed.governance.outputPricePerMillionCny >= 0
-              ? parsed.governance.outputPricePerMillionCny
-              : defaults.governance.outputPricePerMillionCny,
-          disabledUserIds: Array.isArray(parsed.governance?.disabledUserIds)
-            ? Array.from(new Set(parsed.governance.disabledUserIds.filter((id) => typeof id === 'string')))
-            : [],
-        };
-
-        let scrubbedLegacyContent = false;
-        const sanitizedLogs: AiUsageLogRecord[] = Array.isArray(parsed.logs)
-          ? parsed.logs.map((entry) => {
-              const record = { ...(entry as unknown as Record<string, unknown>) };
-              if ('promptPreview' in record) {
-                delete record.promptPreview;
-                scrubbedLegacyContent = true;
-              }
-              return record as unknown as AiUsageLogRecord;
-            })
-          : [];
-
-        const loaded: AiStoreSchema = {
-          version: AI_STORE_VERSION,
-          mockSeedVersion:
-            typeof parsed.mockSeedVersion === 'number' ? parsed.mockSeedVersion : 0,
-          bubbleEnabled:
-            typeof parsed.bubbleEnabled === 'boolean' ? parsed.bubbleEnabled : true,
-          dailyCommentPromptsEnabled:
-            typeof parsed.dailyCommentPromptsEnabled === 'boolean'
-              ? parsed.dailyCommentPromptsEnabled
-              : true,
-          encryptedApiKey: parsed.encryptedApiKey ?? null,
-          apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : null,
-          baseUrl:
-            typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
-              ? parsed.baseUrl.trim()
-              : defaults.baseUrl,
-          model:
-            typeof parsed.model === 'string' && parsed.model.trim()
-              ? parsed.model.trim()
-              : defaults.model,
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-          governance,
-          logs: sanitizedLogs,
-        };
-
-        // Ensure API key can still be decrypted; otherwise clear corrupted entry safely
-        if (loaded.encryptedApiKey && !this.decryptSecret(loaded.encryptedApiKey)) {
-          loaded.encryptedApiKey = null;
-          loaded.apiKeyMask = null;
-        }
-        if (scrubbedLegacyContent) {
-          this.state = loaded;
-          this.saveToDisk();
-        }
-        return loaded;
-      }
+      migrateAiJsonToSqlite(this.db, this.dataDir);
     } catch (err) {
-      console.error('Failed to load AI store, recreating clean store:', err);
+      console.error('Failed to migrate legacy ai-store.json, continuing with clean AI state:', err);
     }
 
-    const fresh = this.createInitialState(seedMockLogs);
-    this.state = fresh;
-    this.saveToDisk();
-    return fresh;
+    const existing = toPlainRow<AiConfigRow>(
+      this.db.prepare('SELECT * FROM ai_config WHERE id = 1').get(),
+    );
+
+    if (!existing) {
+      const governance: AiGovernanceConfig = {
+        dailyRequestLimitPerUser: 50,
+        dailyTokenLimitPerUser: 0,
+        inputPricePerMillionCny: DEFAULT_INPUT_PRICE_PER_MILLION_CNY,
+        outputPricePerMillionCny: DEFAULT_OUTPUT_PRICE_PER_MILLION_CNY,
+        disabledUserIds: [],
+      };
+      const seedLogs = seedMockLogs ? createSeedMockLogs(governance) : [];
+
+      withImmediateTransaction(this.db, () => {
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO ai_config (
+              id, version, mock_seed_version, bubble_enabled, daily_comment_prompts_enabled,
+              encrypted_api_key_json, api_key_mask, base_url, model,
+              daily_request_limit_per_user, daily_token_limit_per_user,
+              input_price_per_million_cny, output_price_per_million_cny, updated_at
+            ) VALUES (1, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+          )
+          .run(
+            AI_STORE_VERSION,
+            seedMockLogs ? MOCK_SEED_VERSION : 0,
+            1,
+            1,
+            ENV_DEFAULT_BASE_URL,
+            ENV_DEFAULT_MODEL,
+            governance.dailyRequestLimitPerUser,
+            governance.dailyTokenLimitPerUser,
+            governance.inputPricePerMillionCny,
+            governance.outputPricePerMillionCny,
+          );
+
+        if (seedLogs.length > 0) {
+          const insertLog = this.db.prepare(
+            `INSERT OR IGNORE INTO ai_usage_logs (
+              id, user_id, nickname, account, jersey_number, avatar_bg, avatar_preset, role,
+              model, enable_thinking, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens,
+              usage_source, ttft_ms, duration_ms, status, error_message, preset_tag,
+              estimated_cost_cny, is_mock, created_at, created_date_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (let i = seedLogs.length - 1; i >= 0; i -= 1) {
+            const log = seedLogs[i];
+            insertLog.run(
+              log.id,
+              log.userId,
+              log.nickname,
+              log.account,
+              log.jerseyNumber,
+              log.avatarBg ?? null,
+              log.avatarPreset ?? null,
+              log.role,
+              log.model,
+              log.enableThinking ? 1 : 0,
+              log.promptTokens,
+              log.completionTokens,
+              log.reasoningTokens,
+              log.totalTokens,
+              log.usageSource,
+              log.ttftMs,
+              log.durationMs,
+              log.status,
+              log.errorMessage ?? null,
+              log.presetTag ?? null,
+              log.estimatedCostCny,
+              1,
+              log.createdAt,
+              getShanghaiDateParts(log.createdAt).dateKey,
+            );
+          }
+        }
+        setAppMeta(this.db, 'migrated_ai_json', '1');
+      });
+      return;
+    }
+
+    if (getAppMeta(this.db, 'migrated_ai_json') !== '1') {
+      withImmediateTransaction(this.db, () => {
+        setAppMeta(this.db, 'migrated_ai_json', '1');
+      });
+    }
+
+    // Ensure API key can still be decrypted; otherwise clear corrupted entry safely
+    if (existing.encrypted_api_key_json) {
+      const secret = this.parseEncryptedSecret(existing.encrypted_api_key_json);
+      if (!this.decryptSecret(secret)) {
+        this.db
+          .prepare(
+            'UPDATE ai_config SET encrypted_api_key_json = NULL, api_key_mask = NULL WHERE id = 1',
+          )
+          .run();
+      }
+    }
   }
 
-  private saveToDisk(): void {
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmpFile = `${this.storeFile}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tmpFile, this.storeFile);
+  private getConfigRow(): AiConfigRow {
+    const row = toPlainRow<AiConfigRow>(
+      this.db.prepare('SELECT * FROM ai_config WHERE id = 1').get(),
+    );
+    if (!row) {
+      throw new Error('[AiStore] Missing ai_config row');
+    }
+    return row;
+  }
+
+  private getDisabledUserIds(): string[] {
+    return toPlainRows<{ user_id: string }>(
+      this.db.prepare('SELECT user_id FROM ai_disabled_users ORDER BY rowid ASC').all(),
+    ).map((r) => r.user_id);
+  }
+
+  private isUserDisabled(userId: string): boolean {
+    const row = toPlainRow<{ user_id?: string }>(
+      this.db.prepare('SELECT user_id FROM ai_disabled_users WHERE user_id = ?').get(userId),
+    );
+    return Boolean(row?.user_id);
+  }
+
+  private countMockLogs(): number {
+    const row = toPlainRow<{ cnt?: number }>(
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE is_mock = 1').get(),
+    );
+    return Number(row?.cnt ?? 0);
   }
 
   public getDataDir(): string {
     return this.dataDir;
   }
 
+  public flushSync(): void {
+    checkpointPassive(this.db);
+  }
+
+  public close(): void {
+    checkpointAndClose(this.db);
+  }
+
   public isDailyCommentPromptsEnabled(): boolean {
-    return this.state.dailyCommentPromptsEnabled;
+    return Boolean(this.getConfigRow().daily_comment_prompts_enabled);
   }
 
   public isConfigured(): boolean {
-    // loadFromDisk() validates decryptability and updateConfig() only writes valid encrypted non-empty keys
-    return Boolean(this.state.encryptedApiKey);
+    return Boolean(this.getConfigRow().encrypted_api_key_json);
   }
 
   public getRuntimeCredentials(): { apiKey: string; baseUrl: string; model: string } | null {
-    const apiKey = this.decryptSecret(this.state.encryptedApiKey);
+    const cfg = this.getConfigRow();
+    const apiKey = this.decryptSecret(this.parseEncryptedSecret(cfg.encrypted_api_key_json));
     if (!apiKey) return null;
     return {
       apiKey,
-      baseUrl: this.state.baseUrl || ENV_DEFAULT_BASE_URL,
-      model: this.state.model || ENV_DEFAULT_MODEL,
+      baseUrl: cfg.base_url || ENV_DEFAULT_BASE_URL,
+      model: cfg.model || ENV_DEFAULT_MODEL,
     };
   }
 
   public getPublicStatus(userId?: string | null): AiPublicStatus {
-    const configured = this.isConfigured();
-    const userDisabled = Boolean(
-      userId && this.state.governance.disabledUserIds.includes(userId),
-    );
+    const cfg = this.getConfigRow();
+    const configured = Boolean(cfg.encrypted_api_key_json);
+    const userDisabled = Boolean(userId && this.isUserDisabled(userId));
     return {
       configured,
-      bubbleEnabled: this.state.bubbleEnabled,
+      bubbleEnabled: Boolean(cfg.bubble_enabled),
       userDisabled,
-      model: this.state.model || ENV_DEFAULT_MODEL,
+      model: cfg.model || ENV_DEFAULT_MODEL,
     };
   }
 
   public getAdminConfig(): AiAdminConfigResponse {
-    const configured = this.isConfigured();
+    const cfg = this.getConfigRow();
+    const configured = Boolean(cfg.encrypted_api_key_json);
     return {
       configured,
-      bubbleEnabled: this.state.bubbleEnabled,
-      dailyCommentPromptsEnabled: this.state.dailyCommentPromptsEnabled,
-      apiKeyMask: configured ? this.state.apiKeyMask : null,
-      baseUrl: this.state.baseUrl || ENV_DEFAULT_BASE_URL,
-      model: this.state.model || ENV_DEFAULT_MODEL,
-      updatedAt: this.state.updatedAt,
-      mockLogCount: this.state.logs.filter((l) => l.isMock).length,
+      bubbleEnabled: Boolean(cfg.bubble_enabled),
+      dailyCommentPromptsEnabled: Boolean(cfg.daily_comment_prompts_enabled),
+      apiKeyMask: configured ? cfg.api_key_mask : null,
+      baseUrl: cfg.base_url || ENV_DEFAULT_BASE_URL,
+      model: cfg.model || ENV_DEFAULT_MODEL,
+      updatedAt: cfg.updated_at,
+      mockLogCount: this.countMockLogs(),
       governance: {
-        ...this.state.governance,
-        disabledUserIds: [...this.state.governance.disabledUserIds],
+        dailyRequestLimitPerUser: Number(cfg.daily_request_limit_per_user),
+        dailyTokenLimitPerUser: Number(cfg.daily_token_limit_per_user),
+        inputPricePerMillionCny: Number(cfg.input_price_per_million_cny),
+        outputPricePerMillionCny: Number(cfg.output_price_per_million_cny),
+        disabledUserIds: this.getDisabledUserIds(),
       },
     };
   }
@@ -464,18 +616,30 @@ export class AiStore {
     inputPricePerMillionCny?: number;
     outputPricePerMillionCny?: number;
   }): { ok: true; config: AiAdminConfigResponse } | { ok: false; error: string } {
+    const cfg = this.getConfigRow();
+    let bubbleEnabled = Boolean(cfg.bubble_enabled);
+    let dailyCommentPromptsEnabled = Boolean(cfg.daily_comment_prompts_enabled);
+    let baseUrl = cfg.base_url;
+    let model = cfg.model;
+    let encryptedApiKeyJson = cfg.encrypted_api_key_json;
+    let apiKeyMask = cfg.api_key_mask;
+    let dailyRequestLimitPerUser = Number(cfg.daily_request_limit_per_user);
+    let dailyTokenLimitPerUser = Number(cfg.daily_token_limit_per_user);
+    let inputPricePerMillionCny = Number(cfg.input_price_per_million_cny);
+    let outputPricePerMillionCny = Number(cfg.output_price_per_million_cny);
+
     if (typeof input.bubbleEnabled === 'boolean') {
-      this.state.bubbleEnabled = input.bubbleEnabled;
+      bubbleEnabled = input.bubbleEnabled;
     }
     if (typeof input.dailyCommentPromptsEnabled === 'boolean') {
-      this.state.dailyCommentPromptsEnabled = input.dailyCommentPromptsEnabled;
+      dailyCommentPromptsEnabled = input.dailyCommentPromptsEnabled;
     }
     if (input.baseUrl !== undefined) {
       const check = validateAiBaseUrl(input.baseUrl);
       if (!check.ok) {
         return { ok: false, error: check.error };
       }
-      this.state.baseUrl = check.url;
+      baseUrl = check.url;
     }
 
     if (input.model !== undefined) {
@@ -483,20 +647,20 @@ export class AiStore {
       if (!cleanModel || cleanModel.length > 80 || !/^[A-Za-z0-9._:/-]+$/.test(cleanModel)) {
         return { ok: false, error: '模型名称格式无效（仅支持字母、数字及 . _ - / :）' };
       }
-      this.state.model = cleanModel;
+      model = cleanModel;
     }
 
     if (input.clearApiKey) {
-      this.state.encryptedApiKey = null;
-      this.state.apiKeyMask = null;
+      encryptedApiKeyJson = null;
+      apiKeyMask = null;
     } else if (input.apiKey !== undefined) {
       const cleanKey = input.apiKey.trim();
       if (cleanKey.length > 0) {
         if (cleanKey.length < 8 || cleanKey.length > 256 || /\s/.test(cleanKey)) {
           return { ok: false, error: 'API Key 格式无效（长度需在 8-256 字符且不能含空格）' };
         }
-        this.state.encryptedApiKey = this.encryptSecret(cleanKey);
-        this.state.apiKeyMask = maskApiKey(cleanKey);
+        encryptedApiKeyJson = JSON.stringify(this.encryptSecret(cleanKey));
+        apiKeyMask = maskApiKey(cleanKey);
       }
     }
 
@@ -505,7 +669,7 @@ export class AiStore {
       if (!Number.isFinite(n) || n < 0 || n > 10_000) {
         return { ok: false, error: '单人每日次数上限需在 0 - 10000 之间（0 表示不限）' };
       }
-      this.state.governance.dailyRequestLimitPerUser = Math.trunc(n);
+      dailyRequestLimitPerUser = Math.trunc(n);
     }
 
     if (input.dailyTokenLimitPerUser !== undefined) {
@@ -513,7 +677,7 @@ export class AiStore {
       if (!Number.isFinite(n) || n < 0 || n > 50_000_000) {
         return { ok: false, error: '单人每日 Token 上限数值无效（0 表示不限）' };
       }
-      this.state.governance.dailyTokenLimitPerUser = Math.trunc(n);
+      dailyTokenLimitPerUser = Math.trunc(n);
     }
 
     if (input.inputPricePerMillionCny !== undefined) {
@@ -521,7 +685,7 @@ export class AiStore {
       if (!Number.isFinite(n) || n < 0 || n > 1000) {
         return { ok: false, error: '输入单价需在 0 - 1000 元/百万Token 之间' };
       }
-      this.state.governance.inputPricePerMillionCny = Math.round(n * 1000) / 1000;
+      inputPricePerMillionCny = Math.round(n * 1000) / 1000;
     }
 
     if (input.outputPricePerMillionCny !== undefined) {
@@ -529,11 +693,42 @@ export class AiStore {
       if (!Number.isFinite(n) || n < 0 || n > 1000) {
         return { ok: false, error: '输出单价需在 0 - 1000 元/百万Token 之间' };
       }
-      this.state.governance.outputPricePerMillionCny = Math.round(n * 1000) / 1000;
+      outputPricePerMillionCny = Math.round(n * 1000) / 1000;
     }
 
-    this.state.updatedAt = new Date().toISOString();
-    this.saveToDisk();
+    const updatedAt = new Date().toISOString();
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE ai_config SET
+            bubble_enabled = ?,
+            daily_comment_prompts_enabled = ?,
+            encrypted_api_key_json = ?,
+            api_key_mask = ?,
+            base_url = ?,
+            model = ?,
+            daily_request_limit_per_user = ?,
+            daily_token_limit_per_user = ?,
+            input_price_per_million_cny = ?,
+            output_price_per_million_cny = ?,
+            updated_at = ?
+           WHERE id = 1`,
+        )
+        .run(
+          bubbleEnabled ? 1 : 0,
+          dailyCommentPromptsEnabled ? 1 : 0,
+          encryptedApiKeyJson,
+          apiKeyMask,
+          baseUrl,
+          model,
+          dailyRequestLimitPerUser,
+          dailyTokenLimitPerUser,
+          inputPricePerMillionCny,
+          outputPricePerMillionCny,
+          updatedAt,
+        );
+    });
+
     return { ok: true, config: this.getAdminConfig() };
   }
 
@@ -547,18 +742,19 @@ export class AiStore {
     if (targetRole === 'super_admin' && disabled) {
       return { ok: false, error: '不能禁用系统超级管理员自身的 AI 使用权限' };
     }
-    const set = new Set(this.state.governance.disabledUserIds);
-    if (disabled) {
-      set.add(targetUserId);
-    } else {
-      set.delete(targetUserId);
-    }
-    this.state.governance.disabledUserIds = Array.from(set);
-    this.saveToDisk();
+    withImmediateTransaction(this.db, () => {
+      if (disabled) {
+        this.db
+          .prepare('INSERT OR IGNORE INTO ai_disabled_users (user_id) VALUES (?)')
+          .run(targetUserId);
+      } else {
+        this.db.prepare('DELETE FROM ai_disabled_users WHERE user_id = ?').run(targetUserId);
+      }
+    });
     return {
       ok: true,
       disabled,
-      disabledUserIds: [...this.state.governance.disabledUserIds],
+      disabledUserIds: this.getDisabledUserIds(),
     };
   }
 
@@ -566,47 +762,43 @@ export class AiStore {
     targets: Array<{ userId: string; role?: UserRole }>,
     disabled: boolean,
   ): { ok: true; disabled: boolean; updatedCount: number; disabledUserIds: string[] } {
-    const set = new Set(this.state.governance.disabledUserIds);
     let updatedCount = 0;
 
-    for (const target of targets) {
-      if (!target.userId) continue;
-      if (target.role === 'super_admin' && disabled) continue;
-      if (disabled) {
-        if (!set.has(target.userId)) {
-          set.add(target.userId);
-          updatedCount += 1;
-        }
-      } else if (set.delete(target.userId)) {
-        updatedCount += 1;
-      }
-    }
+    withImmediateTransaction(this.db, () => {
+      const insertStmt = this.db.prepare(
+        'INSERT OR IGNORE INTO ai_disabled_users (user_id) VALUES (?)',
+      );
+      const deleteStmt = this.db.prepare('DELETE FROM ai_disabled_users WHERE user_id = ?');
 
-    this.state.governance.disabledUserIds = Array.from(set);
-    this.saveToDisk();
+      for (const target of targets) {
+        if (!target.userId) continue;
+        if (target.role === 'super_admin' && disabled) continue;
+        const res = disabled ? insertStmt.run(target.userId) : deleteStmt.run(target.userId);
+        updatedCount += Number(res.changes);
+      }
+    });
+
     return {
       ok: true,
       disabled,
       updatedCount,
-      disabledUserIds: [...this.state.governance.disabledUserIds],
+      disabledUserIds: this.getDisabledUserIds(),
     };
   }
 
   public checkUserCanAccessAi(
     user: PublicPlayer,
   ): { ok: true } | { ok: false; status: number; error: string } {
-    if (!this.state.bubbleEnabled && user.role !== 'super_admin') {
+    const cfg = this.getConfigRow();
+    if (!cfg.bubble_enabled && user.role !== 'super_admin') {
       return { ok: false, status: 403, error: '系统超管已暂时关闭全站 AI 助手入口' };
     }
 
-    if (!this.isConfigured()) {
+    if (!cfg.encrypted_api_key_json) {
       return { ok: false, status: 503, error: '系统超管尚未配置 AI 模型密钥，AI 助手暂未启用' };
     }
 
-    if (
-      user.role !== 'super_admin' &&
-      this.state.governance.disabledUserIds.includes(user.id)
-    ) {
+    if (user.role !== 'super_admin' && this.isUserDisabled(user.id)) {
       return { ok: false, status: 403, error: '您的 AI 球探使用权限已被系统超管暂停' };
     }
 
@@ -637,33 +829,37 @@ export class AiStore {
 
     // Daily quota checks (exempt super_admin so they can always verify/test)
     if (user.role !== 'super_admin') {
-      const todayKey = getShanghaiDateParts(nowMs).dateKey;
-      const todayRealLogs = this.state.logs.filter(
-        (l) =>
-          !l.isMock &&
-          l.userId === user.id &&
-          l.status !== 'error' &&
-          getShanghaiDateParts(l.createdAt).dateKey === todayKey,
-      );
+      const cfg = this.getConfigRow();
+      const dailyReqLimit = Number(cfg.daily_request_limit_per_user);
+      const dailyTokenLimit = Number(cfg.daily_token_limit_per_user);
 
-      if (
-        this.state.governance.dailyRequestLimitPerUser > 0 &&
-        todayRealLogs.length >= this.state.governance.dailyRequestLimitPerUser
-      ) {
-        return {
-          ok: false,
-          status: 429,
-          error: `您今日 AI 对话次数已达上限（${this.state.governance.dailyRequestLimitPerUser} 次/日），明天零点恢复`,
-        };
-      }
+      if (dailyReqLimit > 0 || dailyTokenLimit > 0) {
+        const todayKey = getShanghaiDateParts(nowMs).dateKey;
+        const usageRow = toPlainRow<{ cnt?: number; tokens?: number }>(
+          this.db
+            .prepare(
+              `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_tokens), 0) AS tokens
+               FROM ai_usage_logs
+               WHERE user_id = ? AND created_date_key = ? AND is_mock = 0 AND status != 'error'`,
+            )
+            .get(user.id, todayKey),
+        );
+        const todayCalls = Number(usageRow?.cnt ?? 0);
+        const usedTokens = Number(usageRow?.tokens ?? 0);
 
-      if (this.state.governance.dailyTokenLimitPerUser > 0) {
-        const usedTokens = todayRealLogs.reduce((sum, l) => sum + l.totalTokens, 0);
-        if (usedTokens >= this.state.governance.dailyTokenLimitPerUser) {
+        if (dailyReqLimit > 0 && todayCalls >= dailyReqLimit) {
           return {
             ok: false,
             status: 429,
-            error: `您今日 AI Token 用量已达上限（${this.state.governance.dailyTokenLimitPerUser.toLocaleString()}），明天零点恢复`,
+            error: `您今日 AI 对话次数已达上限（${dailyReqLimit} 次/日），明天零点恢复`,
+          };
+        }
+
+        if (dailyTokenLimit > 0 && usedTokens >= dailyTokenLimit) {
+          return {
+            ok: false,
+            status: 429,
+            error: `您今日 AI Token 用量已达上限（${dailyTokenLimit.toLocaleString()}），明天零点恢复`,
           };
         }
       }
@@ -703,6 +899,7 @@ export class AiStore {
     presetTag?: string;
     createdAt?: string;
   }): AiUsageLogRecord {
+    const cfg = this.getConfigRow();
     const promptTokens = Math.max(0, Math.trunc(input.promptTokens));
     const completionTokens = Math.max(0, Math.trunc(input.completionTokens));
     const reasoningTokens = Math.max(0, Math.trunc(input.reasoningTokens));
@@ -710,6 +907,8 @@ export class AiStore {
       input.totalTokens !== undefined && input.totalTokens >= 0
         ? Math.trunc(input.totalTokens)
         : promptTokens + completionTokens;
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const createdDateKey = getShanghaiDateParts(createdAt).dateKey;
 
     const record: AiUsageLogRecord = {
       id: `ai_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
@@ -732,16 +931,52 @@ export class AiStore {
       status: input.status,
       errorMessage: input.errorMessage ? input.errorMessage.slice(0, 160) : undefined,
       presetTag: input.presetTag?.trim() || undefined,
-      estimatedCostCny: computeEstimatedCostCny(promptTokens, completionTokens, this.state.governance),
+      estimatedCostCny: computeEstimatedCostCny(promptTokens, completionTokens, {
+        inputPricePerMillionCny: Number(cfg.input_price_per_million_cny),
+        outputPricePerMillionCny: Number(cfg.output_price_per_million_cny),
+      }),
       isMock: false,
-      createdAt: input.createdAt ?? new Date().toISOString(),
+      createdAt,
     };
 
-    this.state.logs.unshift(record);
-    if (this.state.logs.length > MAX_STORED_LOGS) {
-      this.state.logs = this.state.logs.slice(0, MAX_STORED_LOGS);
-    }
-    this.saveToDisk();
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO ai_usage_logs (
+            id, user_id, nickname, account, jersey_number, avatar_bg, avatar_preset, role,
+            model, enable_thinking, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens,
+            usage_source, ttft_ms, duration_ms, status, error_message, preset_tag,
+            estimated_cost_cny, is_mock, created_at, created_date_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.id,
+          record.userId,
+          record.nickname,
+          record.account,
+          record.jerseyNumber,
+          record.avatarBg ?? null,
+          record.avatarPreset ?? null,
+          record.role,
+          record.model,
+          record.enableThinking ? 1 : 0,
+          record.promptTokens,
+          record.completionTokens,
+          record.reasoningTokens,
+          record.totalTokens,
+          record.usageSource,
+          record.ttftMs,
+          record.durationMs,
+          record.status,
+          record.errorMessage ?? null,
+          record.presetTag ?? null,
+          record.estimatedCostCny,
+          0,
+          record.createdAt,
+          createdDateKey,
+        );
+    });
+
     return record;
   }
 
@@ -754,19 +989,33 @@ export class AiStore {
     nowMs?: number;
   }): AiAnalyticsResponse {
     const includeMock = params.includeMock !== false;
-    const filteredLogs = includeMock
-      ? this.state.logs
-      : this.state.logs.filter((l) => !l.isMock);
+    const nowMs = params.nowMs ?? Date.now();
+    const { startDateKey, endDateKey } = getAnalyticsQueryDateBounds(
+      params.period,
+      params.offset,
+      nowMs,
+    );
+
+    const sql = includeMock
+      ? `SELECT * FROM ai_usage_logs
+         WHERE created_date_key >= ? AND created_date_key <= ?
+         ORDER BY created_at DESC, rowid DESC`
+      : `SELECT * FROM ai_usage_logs
+         WHERE created_date_key >= ? AND created_date_key <= ? AND is_mock = 0
+         ORDER BY created_at DESC, rowid DESC`;
+
+    const rows = toPlainRows<AiUsageLogDbRow>(this.db.prepare(sql).all(startDateKey, endDateKey));
+    const filteredLogs = rows.map(mapRowToUsageLog);
 
     return buildAiAnalytics({
       logs: filteredLogs,
       period: params.period,
       offset: params.offset,
-      disabledUserIds: this.state.governance.disabledUserIds,
+      disabledUserIds: this.getDisabledUserIds(),
       sortBy: params.sortBy,
       search: params.search,
-      nowMs: params.nowMs,
-      totalMockCount: this.state.logs.filter((l) => l.isMock).length,
+      nowMs,
+      totalMockCount: this.countMockLogs(),
     });
   }
 
@@ -784,25 +1033,54 @@ export class AiStore {
     const includeMock = params.includeMock !== false;
     const keyword = (params.search ?? '').trim().toLowerCase();
 
-    const filtered = this.state.logs.filter((log) => {
-      if (!includeMock && log.isMock) return false;
-      if (params.userId && log.userId !== params.userId) return false;
-      if (params.status && params.status !== 'all' && log.status !== params.status) return false;
-      if (params.thinking === 'on' && !log.enableThinking) return false;
-      if (params.thinking === 'off' && log.enableThinking) return false;
-      if (keyword) {
-        const hay = `${log.nickname} ${log.account} ${log.model} ${log.presetTag ?? '自由提问'}`.toLowerCase();
-        if (!hay.includes(keyword)) return false;
-      }
-      return true;
-    });
+    const conditions: string[] = [];
+    const bindParams: Array<string | number> = [];
 
-    const start = (page - 1) * pageSize;
+    if (!includeMock) {
+      conditions.push('is_mock = 0');
+    }
+    if (params.userId) {
+      conditions.push('user_id = ?');
+      bindParams.push(params.userId);
+    }
+    if (params.status && params.status !== 'all') {
+      conditions.push('status = ?');
+      bindParams.push(params.status);
+    }
+    if (params.thinking === 'on') {
+      conditions.push('enable_thinking = 1');
+    } else if (params.thinking === 'off') {
+      conditions.push('enable_thinking = 0');
+    }
+    if (keyword) {
+      conditions.push(
+        "INSTR(LOWER(nickname || ' ' || account || ' ' || model || ' ' || COALESCE(NULLIF(TRIM(preset_tag), ''), '自由提问')), ?) > 0",
+      );
+      bindParams.push(keyword);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const totalRow = toPlainRow<{ cnt?: number }>(
+      this.db.prepare(`SELECT COUNT(*) AS cnt FROM ai_usage_logs ${whereClause}`).get(...bindParams),
+    );
+    const total = Number(totalRow?.cnt ?? 0);
+
+    const offset = (page - 1) * pageSize;
+    const rows = toPlainRows<AiUsageLogDbRow>(
+      this.db
+        .prepare(
+          `SELECT * FROM ai_usage_logs ${whereClause}
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(...bindParams, pageSize, offset),
+    );
+
     return {
-      total: filtered.length,
+      total,
       page,
       pageSize,
-      logs: filtered.slice(start, start + pageSize),
+      logs: rows.map(mapRowToUsageLog),
     };
   }
 
@@ -812,9 +1090,13 @@ export class AiStore {
     includeMock = true,
     nowMs: number = Date.now(),
   ): AiUserDetailResponse | null {
-    const userLogs = this.state.logs.filter(
-      (l) => l.userId === userId && (includeMock || !l.isMock),
+    const sql = includeMock
+      ? 'SELECT * FROM ai_usage_logs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC'
+      : 'SELECT * FROM ai_usage_logs WHERE user_id = ? AND is_mock = 0 ORDER BY created_at DESC, rowid DESC';
+    const userLogs = toPlainRows<AiUsageLogDbRow>(this.db.prepare(sql).all(userId)).map(
+      mapRowToUsageLog,
     );
+
     const latest = userLogs[0];
     if (!latest && !fallbackUser) return null;
 
@@ -826,7 +1108,7 @@ export class AiStore {
       avatarBg: fallbackUser?.avatarBg ?? latest!.avatarBg,
       avatarPreset: fallbackUser?.avatarPreset ?? latest!.avatarPreset,
       role: (fallbackUser?.role ?? latest!.role) as UserRole,
-      disabled: this.state.governance.disabledUserIds.includes(userId),
+      disabled: this.isUserDisabled(userId),
     };
 
     return {
@@ -838,12 +1120,10 @@ export class AiStore {
   }
 
   public clearMockLogs(): { removedCount: number } {
-    const before = this.state.logs.length;
-    this.state.logs = this.state.logs.filter((l) => !l.isMock);
-    const removedCount = before - this.state.logs.length;
-    if (removedCount > 0) {
-      this.saveToDisk();
-    }
+    const removedCount = withImmediateTransaction(this.db, () => {
+      const res = this.db.prepare('DELETE FROM ai_usage_logs WHERE is_mock = 1').run();
+      return Number(res.changes);
+    });
     return { removedCount };
   }
 }

@@ -14,6 +14,7 @@ import {
   Sparkles,
   Square,
   SquarePen,
+  X,
 } from 'lucide-react';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
@@ -51,9 +52,20 @@ import type { AiPublicStatus, MatchRoom, PlayerSummary, PublicPlayer } from '../
 import { AiMarkdownMessage } from './AiMarkdownMessage';
 import { BottomSheetModal } from './BottomSheetModal';
 
+export interface AiChatLaunchIntent {
+  seq: number;
+  prompt: string;
+  presetTag?: string;
+  focusPlayerId?: string;
+  sourcePage?: string;
+  autoSend?: boolean;
+}
+
 interface AiChatSheetProps {
   open: boolean;
   sourcePage?: string;
+  launchIntent?: AiChatLaunchIntent | null;
+  onLaunchIntentConsumed?: () => void;
   currentUser: PublicPlayer;
   players: PlayerSummary[];
   rooms: MatchRoom[];
@@ -67,6 +79,8 @@ interface AiChatSheetProps {
 export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   open,
   sourcePage,
+  launchIntent,
+  onLaunchIntentConsumed,
   currentUser,
   players,
   rooms,
@@ -144,6 +158,9 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   });
   const prevUserIdRef = useRef<string>(currentUser.id);
   const thinkingStartRef = useRef<number>(0);
+  const activeFocusPlayerIdRef = useRef<string | undefined>(undefined);
+  const lastConsumedLaunchSeqRef = useRef<number>(0);
+  const sendGenerationRef = useRef<number>(0);
 
   const smoothStateRef = useRef<{
     assistantId: string | null;
@@ -744,6 +761,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       setOpeningMergedPool(null);
       setFollowUpMergedByMsgId({});
       prevUserIdRef.current = currentUser.id;
+      sendGenerationRef.current += 1;
+      activeFocusPlayerIdRef.current = undefined;
       setMessages(loadAiChatHistory(currentUser.id));
       setExpandedThinkingIds({});
       setOpeningBatchIndex(0);
@@ -764,9 +783,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     }
   }, [currentUser.id, messages, streamingId]);
 
-  // Cleanup active stream and reset fullscreen on close
+  // Cleanup active stream, stale focus player context, and fullscreen on close
   useEffect(() => {
     if (!open) {
+      sendGenerationRef.current += 1;
+      activeFocusPlayerIdRef.current = undefined;
       setIsFullscreen(false);
       setIsKeyboardOpen(false);
       clearSyncedTimers();
@@ -835,6 +856,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   }, [cancelScheduledScroll, open, messages.length, scrollToBottom]);
 
   const stopGeneration = useCallback(() => {
+    sendGenerationRef.current += 1;
     cancelSmoothDrain();
     if (abortRef.current) {
       abortRef.current.abort();
@@ -858,9 +880,19 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   }, [cancelSmoothDrain]);
 
   const sendPrompt = useCallback(
-    async (rawText: string, presetTag?: string, overrideHistory?: AiLocalChatMessage[]) => {
+    async (
+      rawText: string,
+      presetTag?: string,
+      overrideHistory?: AiLocalChatMessage[],
+      sendOptions?: {
+        focusPlayerId?: string;
+        forceSend?: boolean;
+        sourcePageOverride?: string;
+      },
+    ) => {
       const text = rawText.trim();
-      if (!text || streamingId) return;
+      if (!text) return;
+      if (streamingId && !sendOptions?.forceSend) return;
       if (aiStatus.userDisabled) {
         onToast('您的 AI 球探权限已被超管暂停');
         return;
@@ -870,7 +902,37 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         return;
       }
 
-      const baseHistory = overrideHistory ?? messages;
+      const hadActiveStream = Boolean(streamingId || abortRef.current);
+      if (hadActiveStream && sendOptions?.forceSend) {
+        cancelSmoothDrain();
+        if (abortRef.current) {
+          abortRef.current.abort();
+          abortRef.current = null;
+        }
+      }
+
+      const mySendGen = sendGenerationRef.current + 1;
+      sendGenerationRef.current = mySendGen;
+
+      const resolvedFocusPlayerId =
+        sendOptions && 'focusPlayerId' in sendOptions
+          ? sendOptions.focusPlayerId
+          : activeFocusPlayerIdRef.current;
+      const resolvedSourcePage = sendOptions?.sourcePageOverride ?? sourcePage;
+
+      const rawBaseHistory = overrideHistory ?? messages;
+      const baseHistory = sendOptions?.forceSend
+        ? rawBaseHistory.reduce<AiLocalChatMessage[]>((acc, m) => {
+            if (m.status === 'streaming') {
+              if (m.content.trim().length > 0) {
+                acc.push({ ...m, status: 'aborted' });
+              }
+              return acc;
+            }
+            acc.push(m);
+            return acc;
+          }, [])
+        : rawBaseHistory;
 
       const userMsg: AiLocalChatMessage = {
         id: `u_${Date.now().toString(36)}`,
@@ -932,12 +994,27 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      if (hadActiveStream && sendOptions?.forceSend) {
+        // Yield briefly so server releases the aborted stream slot before opening the new stream
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 90);
+        });
+        if (
+          controller.signal.aborted ||
+          sendGenerationRef.current !== mySendGen ||
+          smoothStateRef.current.assistantId !== assistantId
+        ) {
+          return;
+        }
+      }
+
       try {
         await streamAiChat({
           messages: historyPayload,
           enableThinking,
           presetTag,
-          sourcePage,
+          sourcePage: resolvedSourcePage,
+          focusPlayerId: resolvedFocusPlayerId,
           signal: controller.signal,
           onThinking: (delta) => {
             if (smoothStateRef.current.assistantId !== assistantId) return;
@@ -988,6 +1065,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
             scheduleSmoothDrain();
           },
           onError: (errMsg) => {
+            if (smoothStateRef.current.assistantId !== assistantId) return;
             cancelSmoothDrain();
             setMessages((prev) =>
               prev.map((m) =>
@@ -1001,11 +1079,15 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               ),
             );
             setStreamingId(null);
-            abortRef.current = null;
+            if (abortRef.current === controller) {
+              abortRef.current = null;
+            }
           },
         });
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || smoothStateRef.current.assistantId !== assistantId) {
+          return;
+        }
         cancelSmoothDrain();
         const msg = err instanceof Error ? err.message : '网络连接中断，请重试';
         setMessages((prev) =>
@@ -1020,7 +1102,9 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
           ),
         );
         setStreamingId(null);
-        abortRef.current = null;
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
       }
     },
     [
@@ -1090,6 +1174,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     setFollowUpLoading(false);
     setFollowUpJustSynced(false);
     setFollowUpMergedByMsgId({});
+    activeFocusPlayerIdRef.current = undefined;
     setMessages([]);
     setExpandedThinkingIds({});
     setOpeningBatchIndex(0);
@@ -1395,10 +1480,45 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const prevOpenForTrackRef = useRef(false);
   useEffect(() => {
     if (open && !prevOpenForTrackRef.current) {
+      if (!launchIntent || launchIntent.seq <= 0) {
+        activeFocusPlayerIdRef.current = undefined;
+      }
       track('ai_chat_open', sourcePage ? { source_page: sourcePage } : undefined);
     }
     prevOpenForTrackRef.current = open;
-  }, [open, sourcePage]);
+  }, [open, sourcePage, launchIntent]);
+
+  // Consume external contextual launch intent (e.g. PlayerDetailSheet AI Scout or Leaderboard Digest)
+  useEffect(() => {
+    if (!open || !launchIntent || launchIntent.seq <= 0) return;
+    if (lastConsumedLaunchSeqRef.current === launchIntent.seq) return;
+    lastConsumedLaunchSeqRef.current = launchIntent.seq;
+
+    activeFocusPlayerIdRef.current = launchIntent.focusPlayerId;
+    const promptText = launchIntent.prompt.trim();
+    onLaunchIntentConsumed?.();
+    if (!promptText) return;
+
+    if (launchIntent.autoSend !== false && aiStatus.configured && !aiStatus.userDisabled) {
+      void sendPrompt(promptText, launchIntent.presetTag, undefined, {
+        focusPlayerId: launchIntent.focusPlayerId,
+        forceSend: true,
+        sourcePageOverride: launchIntent.sourcePage,
+      });
+    } else {
+      setInput(promptText);
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    }
+  }, [
+    aiStatus.configured,
+    aiStatus.userDisabled,
+    launchIntent,
+    onLaunchIntentConsumed,
+    open,
+    sendPrompt,
+  ]);
 
   if (!open) return null;
 
@@ -1406,7 +1526,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     <BottomSheetModal
       ariaLabel="园区 AI 球探对话"
       onClose={onClose}
-      zIndexClass="z-50"
+      zIndexClass="z-[65]"
       showHandle={!isFullscreen && !isKeyboardOpen}
       dragDisabled={isFullscreen || isKeyboardOpen}
       onKeyboardChange={handleKeyboardChange}
@@ -1921,6 +2041,22 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 aria-label="输入 AI 提问内容"
                 className="flex-1 min-h-[44px] max-h-28 py-2.5 bg-transparent focus:outline-none text-[16px] sm:text-[14.5px] text-[#141518] placeholder:text-[#9CA3AF] resize-none leading-snug"
               />
+
+              {input.length > 0 && !streamingId && (
+                <button
+                  type="button"
+                  data-testid="ai-chat-clear-btn"
+                  aria-label="清空提问内容"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setInput('');
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-6 h-6 mb-2.5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center shrink-0 transition-all"
+                >
+                  <X className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+                </button>
+              )}
 
               {streamingId ? (
                 <button

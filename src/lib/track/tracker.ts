@@ -663,6 +663,39 @@ export function enterPage(
     return;
   }
 
+  const hasExistingBase = pageStack.some((item) => item.pageType !== 'sheet');
+  if (!hasExistingBase && pageStack.length > 0) {
+    // Initial render where child sheet (e.g. sheet_invite_link) mounts before parent base tab:
+    // insert base tab at stack bottom in paused state, keeping active sheet on top without 0ms leave.
+    const baseEntry: PageStackEntry = {
+      page: trimmedPage,
+      pageType: resolvedType,
+      referrerPage: lastLeftPage ?? undefined,
+      enteredAt: nowMs,
+      accumulatedMs: 0,
+      activeSince: null,
+      settledWhileHidden: false,
+    };
+    pageStack.unshift(baseEntry);
+    if (!pageStack[1].referrerPage) {
+      pageStack[1].referrerPage = trimmedPage;
+    }
+    lastLeftPage = null;
+
+    if (trackingEnabled) {
+      emitEventWithSession({
+        event: 'page_view',
+        page: trimmedPage,
+        referrerPage: baseEntry.referrerPage,
+        props: {
+          ...sanitizeProps(props),
+          page_type: resolvedType,
+        },
+      });
+    }
+    return;
+  }
+
   let closedBaseOrPrevPage: string | null = null;
   while (pageStack.length > 0) {
     const popped = pageStack.pop()!;

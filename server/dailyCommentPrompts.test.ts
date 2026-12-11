@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,9 @@ import { estimateTokenCount } from '../src/shared/aiAnalytics';
 import type { BootstrapResponse } from '../src/shared/types';
 import { AiStore } from './aiStore';
 import {
+  DAILY_AUTO_RETRY_COOLDOWN_MS,
   DAILY_COMMENT_PROMPTS_MAX_TOKENS,
+  DAILY_MAX_AUTO_ATTEMPTS,
   DAILY_NEUTRAL_TAG_TARGET,
   DAILY_PRAISE_TAG_TARGET,
   DAILY_ROAST_TAG_TARGET,
@@ -347,7 +350,7 @@ test('DailyCommentPromptService runs strictly once per Shanghai day, persists ac
   }
 });
 
-test('DailyCommentPromptService never retries automatically on failure, preserves previous valid pack, and supports manual refresh & toggle', async () => {
+test('DailyCommentPromptService preserves previous pack on error, enforces 30m cooldown and max 3 auto attempts/day, and supports manual refresh & toggle', async () => {
   const dir = createTempDir();
   try {
     const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
@@ -363,6 +366,7 @@ test('DailyCommentPromptService never retries automatically on failure, preserve
     const service = new DailyCommentPromptService({
       aiStore,
       nowFn: () => nowMs,
+      retryDelayMs: 0,
       dataDir: dir,
       executor: async () => {
         calls += 1;
@@ -383,25 +387,45 @@ test('DailyCommentPromptService never retries automatically on failure, preserve
     assert.equal(calls, 1);
     assert.equal(service.getPublicPack().praise[0], 'OK1夸1');
 
-    // Day 2 fails -> keeps Day 1 valid AI pack, NEVER retries automatically on subsequent ticks
+    // Day 2 attempt #1 fails (1 initial + 1 transient retry = 2 executor calls) -> keeps Day 1 valid AI pack
     nowMs = Date.parse('2026-12-05T00:00:10+08:00');
     shouldFail = true;
-    const failRun = await service.checkAndRefreshIfDue();
-    assert.equal(failRun.triggered, true);
-    assert.equal(failRun.status.lastStatus, 'error');
-    assert.equal(calls, 2);
-    // Yesterday's valid pack is preserved
+    const failRun1 = await service.checkAndRefreshIfDue();
+    assert.equal(failRun1.triggered, true);
+    assert.equal(failRun1.status.lastStatus, 'error');
+    assert.equal(calls, 3);
     assert.equal(service.getPublicPack().source, 'ai');
     assert.equal(service.getPublicPack().dateKey, '2026-12-04');
     assert.equal(service.getPublicPack().praise[0], 'OK1夸1');
 
-    // Subsequent ticks same day do NOT retry
-    nowMs = Date.parse('2026-12-05T08:30:00+08:00');
-    const noRetry = await service.checkAndRefreshIfDue();
-    assert.equal(noRetry.triggered, false);
-    assert.equal(calls, 2);
+    // Within 30-minute cooldown -> MUST NOT re-trigger
+    nowMs += DAILY_AUTO_RETRY_COOLDOWN_MS - 60_000;
+    const blockedByCooldown = await service.checkAndRefreshIfDue();
+    assert.equal(blockedByCooldown.triggered, false);
+    assert.equal(calls, 3);
 
-    // Super admin manual refresh works once upstream recovers
+    // After 30-minute cooldown -> auto attempt #2 triggers
+    nowMs += 60_000;
+    const failRun2 = await service.checkAndRefreshIfDue();
+    assert.equal(failRun2.triggered, true);
+    assert.equal(failRun2.status.lastStatus, 'error');
+    assert.equal(calls, 5);
+
+    // After another 30-minute cooldown -> auto attempt #3 triggers (reaches DAILY_MAX_AUTO_ATTEMPTS)
+    nowMs += DAILY_AUTO_RETRY_COOLDOWN_MS;
+    const failRun3 = await service.checkAndRefreshIfDue();
+    assert.equal(failRun3.triggered, true);
+    assert.equal(failRun3.status.lastStatus, 'error');
+    assert.equal(calls, 7);
+
+    // Further ticks same day even hours later MUST NOT exceed DAILY_MAX_AUTO_ATTEMPTS (3)
+    assert.equal(DAILY_MAX_AUTO_ATTEMPTS, 3);
+    nowMs += 3 * 60 * 60 * 1000;
+    const capped = await service.checkAndRefreshIfDue();
+    assert.equal(capped.triggered, false);
+    assert.equal(calls, 7);
+
+    // Super admin manual refresh still bypasses daily auto cap once upstream recovers
     shouldFail = false;
     const manual = await service.forceRefreshNow();
     assert.equal(manual.ok, true);
@@ -409,8 +433,8 @@ test('DailyCommentPromptService never retries automatically on failure, preserve
       assert.equal(manual.status.lastStatus, 'completed');
       assert.equal(manual.status.generatedDateKey, '2026-12-05');
     }
-    assert.equal(calls, 3);
-    assert.equal(service.getPublicPack().praise[0], 'OK3夸1');
+    assert.equal(calls, 8);
+    assert.equal(service.getPublicPack().praise[0], 'OK8夸1');
 
     // Disabling toggle immediately returns fallback pack
     aiStore.updateAdminConfig({ dailyCommentPromptsEnabled: false });
@@ -489,9 +513,18 @@ test('DailyCommentPromptService automatically performs a single one-time v2 back
     assert.equal(service.getPublicPack().styleTitles.elite[0], 'V2神1');
     assert.equal(service.getPublicPack().webSearchUsed, false);
 
-    // Persisted file is now version 4
-    const persisted = JSON.parse(fs.readFileSync(legacyV1File, 'utf8')) as { version: number };
-    assert.equal(persisted.version, 4);
+    // Persisted SQLite state is now version 4 (legacy JSON stays untouched cold backup)
+    const db = new DatabaseSync(path.join(dir, 'yqhp.db'), { readOnly: true });
+    let persistedVersion = 0;
+    try {
+      const row = db
+        .prepare('SELECT state_json FROM daily_comment_prompts WHERE id = 1')
+        .get() as { state_json?: string } | undefined;
+      persistedVersion = row?.state_json ? (JSON.parse(row.state_json) as { version: number }).version : 0;
+    } finally {
+      db.close();
+    }
+    assert.equal(persistedVersion, 4);
 
     // Subsequent check (even after restart) same day MUST NOT trigger again
     const restarted = new DailyCommentPromptService({
@@ -779,6 +812,129 @@ test('DailyCommentPromptService.startForceRefreshNow returns immediately with in
     assert.equal(done.pack.praise[0], 'A1夸1');
     assert.equal(done.pack.praise.length, 100);
     assert.equal(done.pack.roast.length, 100);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DailyCommentPromptService merges partial success (valid tags with 0 titles) and recovers on single transient retry', async () => {
+  const dir = createTempDir();
+  try {
+    const aiStore = new AiStore({ dataDir: dir, seedMockLogs: false });
+    aiStore.updateAdminConfig({
+      apiKey: 'sk-test-partial-retry-key-123456',
+      dailyCommentPromptsEnabled: true,
+    });
+
+    let nowMs = Date.parse('2026-12-08T00:05:00+08:00');
+    let calls = 0;
+
+    const service = new DailyCommentPromptService({
+      aiStore,
+      nowFn: () => nowMs,
+      retryDelayMs: 0,
+      dataDir: dir,
+      executor: async () => {
+        calls += 1;
+        // First call throws transient timeout -> auto-retries once and succeeds with tags-only partial output
+        if (calls === 1) {
+          throw new Error('Request timed out after 90000ms');
+        }
+        return {
+          content: JSON.stringify({
+            p: ['底角三分如雨下', '突破一步过干净', '今天手感太滚烫', '末节关键球稳住'],
+            r: ['今天篮筐加盖了', '打铁声震响园区', '眼神防守很礼貌'],
+            n: ['出汗局节奏挺稳'],
+            te: [],
+            tr: [],
+            th: [],
+          }),
+          promptTokens: 160,
+          completionTokens: 210,
+          totalTokens: 370,
+        };
+      },
+    });
+
+    const res = await service.checkAndRefreshIfDue();
+    assert.equal(res.triggered, true);
+    assert.equal(calls, 2, 'should perform 1 transient retry after timeout');
+    assert.equal(res.status.lastStatus, 'completed');
+    assert.equal(res.status.generatedDateKey, '2026-12-08');
+    // Fresh AI tags preserved at front while styleTitles topped up cleanly from curated static bank
+    assert.equal(res.status.pack.praise[0], '底角三分如雨下');
+    assert.equal(res.status.pack.praise.length, 100);
+    assert.equal(res.status.pack.roast[0], '今天篮筐加盖了');
+    assert.equal(res.status.pack.styleTitles.elite.length, 80);
+    assert.equal(res.status.pack.styleTitles.roast.length, 12);
+    assert.equal(res.status.pack.styleTitles.hype.length, 8);
+    // Only 1 usage log recorded for the overall refresh
+    assert.equal(aiStore.getLogs({ includeMock: false }).total, 1);
+
+    // Next day: backward-compatible load of legacy JSON lacking autoAttempts* fields still allows catch-up
+    const legacyDir = createTempDir();
+    try {
+      const legacyAiStore = new AiStore({ dataDir: legacyDir, seedMockLogs: false });
+      legacyAiStore.updateAdminConfig({
+        apiKey: 'sk-test-partial-retry-legacy-123456',
+        dailyCommentPromptsEnabled: true,
+      });
+      const legacyErrorFile = path.join(legacyDir, 'ai-comment-prompts.json');
+      fs.writeFileSync(
+        legacyErrorFile,
+        JSON.stringify({
+          version: 4,
+          generatedDateKey: '2026-12-08',
+          generatedAt: '2026-12-08T00:05:05+08:00',
+          lastAttemptDateKey: '2026-12-09',
+          lastAttemptAt: '2026-12-09T00:00:05+08:00',
+          lastStatus: 'error',
+          lastError: 'timeout',
+          model: 'qwen3.7-flash',
+          webSearchUsed: false,
+          praise: res.status.pack.praise,
+          roast: res.status.pack.roast,
+          neutral: res.status.pack.neutral,
+          unratedPrompts: res.status.pack.unratedPrompts,
+          styleTitles: res.status.pack.styleTitles,
+          tagSentences: {},
+        }),
+        'utf8',
+      );
+
+      nowMs = Date.parse('2026-12-09T00:45:00+08:00');
+      const reloaded = new DailyCommentPromptService({
+        aiStore: legacyAiStore,
+        nowFn: () => nowMs,
+        retryDelayMs: 0,
+        dataDir: legacyDir,
+        executor: async () => {
+          calls += 1;
+          return {
+            content: JSON.stringify({
+              p: [],
+              r: [],
+              n: [],
+              te: ['园区冷血杀手', '末节战神', '底角神射', '组织大师'],
+              tr: ['寒冰射手', '打铁匠'],
+              th: ['话题焦点'],
+            }),
+            promptTokens: 150,
+            completionTokens: 180,
+            totalTokens: 330,
+          };
+        },
+      });
+      const catchUp = await reloaded.checkAndRefreshIfDue();
+      assert.equal(catchUp.triggered, true);
+      assert.equal(catchUp.status.lastStatus, 'completed');
+      assert.equal(catchUp.status.generatedDateKey, '2026-12-09');
+      // Titles updated while previous valid tags kept!
+      assert.equal(catchUp.status.pack.styleTitles.elite[0], '园区冷血杀手');
+      assert.equal(catchUp.status.pack.praise[0], '底角三分如雨下');
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

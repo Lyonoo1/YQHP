@@ -423,6 +423,49 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   animation: waterDropSpin 760ms linear infinite;
 }
 
+/* 虎扑风「亮了」点亮弹跳动效 & 双击评论浮层点亮反馈 */
+@keyframes hupu-like-pop {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(1.26) rotate(-7deg);
+  }
+  65% {
+    transform: scale(0.92) rotate(3deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.hupu-like-pop {
+  animation: hupu-like-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes hupu-dbltap-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -40%) scale(0.6);
+  }
+  30% {
+    opacity: 1;
+    transform: translate(-50%, -60%) scale(1.12);
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate(-50%, -72%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -95%) scale(0.95);
+  }
+}
+
+.hupu-dbltap-burst {
+  animation: hupu-dbltap-burst 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .upcoming-breath-red,
   .upcoming-breath-gold,
@@ -435,7 +478,9 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   .ai-waiting-shimmer,
   .comment-focus-highlight,
   .water-drop-pop,
-  .water-drop-ripple {
+  .water-drop-ripple,
+  .hupu-like-pop,
+  .hupu-dbltap-burst {
     animation: none;
   }
   .ai-waiting-shimmer {

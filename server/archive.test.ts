@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   ANONYMOUS_DISPLAY_NAME,
   getShanghaiWeekKeyFromDateKey,
@@ -61,9 +62,20 @@ test('Monday rollover writes permanent weekly archive, pushes weekly_settlement 
     const resetTriggered = store.ensureDailyFreshness(nextMonday);
     assert.equal(resetTriggered, true);
 
-    // Verify archive file exists on disk
-    const archivePath = path.join(dir, 'archives', `${currentWeekKey}.json`);
-    assert.equal(fs.existsSync(archivePath), true);
+    // Verify archive row exists in SQLite weekly_archives table
+    const readArchiveJsonFromDb = (): string | null => {
+      const db = new DatabaseSync(path.join(dir, 'yqhp.db'), { readOnly: true });
+      try {
+        const row = db
+          .prepare('SELECT archive_json FROM weekly_archives WHERE week_key = ?')
+          .get(currentWeekKey) as { archive_json?: string } | undefined;
+        return typeof row?.archive_json === 'string' ? row.archive_json : null;
+      } finally {
+        db.close();
+      }
+    };
+    const rawArchiveBefore = readArchiveJsonFromDb();
+    assert.ok(rawArchiveBefore);
 
     const archiveList = store.listWeeklyArchives();
     const entry = archiveList.find((item) => item.weekKey === currentWeekKey);
@@ -120,9 +132,8 @@ test('Monday rollover writes permanent weekly archive, pushes weekly_settlement 
     assert.equal(freshTarget?.ratingCount, 0);
 
     // Idempotency: calling ensureDailyFreshness again at nextMonday must NOT duplicate settlement or overwrite archive
-    const rawBefore = fs.readFileSync(archivePath, 'utf-8');
     assert.equal(store.ensureDailyFreshness(nextMonday), false);
-    assert.equal(fs.readFileSync(archivePath, 'utf-8'), rawBefore);
+    assert.equal(readArchiveJsonFromDb(), rawArchiveBefore);
     const againBoot = store.getBootstrap(targetReg.user, nextMonday);
     assert.equal(
       (againBoot.notifications ?? []).filter((n) => n.kind === 'weekly_settlement').length,

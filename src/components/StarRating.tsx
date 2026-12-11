@@ -109,6 +109,36 @@ export const SCORE_LABELS: Record<number, string> = {
   10: '10分 · 今日MVP，无解统治',
 };
 
+export interface StarTierBadge {
+  shortTag: string;
+  label: string;
+}
+
+const STAR_TIER_SHORT_TAGS: Record<number, string> = {
+  0: '没收呼吸',
+  1: '对面卧底',
+  2: '建议歇歇',
+  3: '手感冰凉',
+  4: '铁匠预警',
+  5: '功过相抵',
+  6: '养生划水',
+  7: '低调输出',
+  8: '稳健大腿',
+  9: '准MVP级',
+  10: '园区乔丹',
+};
+
+/**
+ * 将 0~5 星（步长 0.5）映射为 4 字趣味档位梗标签与完整文案，用轻松熟人调侃给中段分脱敏。
+ */
+export function getStarTierBadge(stars: number): StarTierBadge {
+  const score = Number.isFinite(stars) ? Math.max(0, Math.min(10, Math.round(stars * 2))) : 0;
+  return {
+    shortTag: STAR_TIER_SHORT_TAGS[score] ?? '正常发挥',
+    label: SCORE_LABELS[score] ?? `${score}分`,
+  };
+}
+
 interface InteractiveStarRatingProps {
   value: number | null; // null = unset, 0 to 5 in 0.5 steps (0 to 10 score)
   onChange: (stars: number) => void;

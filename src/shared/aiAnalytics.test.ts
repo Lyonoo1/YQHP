@@ -205,3 +205,90 @@ test('parseStructuredText safely parses headings, bullets, ordered lists, bold, 
     assert.equal(blocks[1].runs.some((r) => r.code && r.text === '9.6分'), true);
   }
 });
+
+test('buildAiAnalytics computes healthAlerts for high-error preset tags and overall error spikes', () => {
+  const anchorMs = Date.parse('2026-12-02T08:00:00.000Z');
+  const makeLog = (overrides: Partial<AiUsageLogRecord>): AiUsageLogRecord => ({
+    id: 'h1',
+    userId: 'u1',
+    nickname: '科比',
+    account: 'YY08',
+    jerseyNumber: '08',
+    role: 'player',
+    model: 'qwen3.7-flash',
+    enableThinking: false,
+    promptTokens: 200,
+    completionTokens: 100,
+    reasoningTokens: 0,
+    totalTokens: 300,
+    usageSource: 'exact',
+    ttftMs: 400,
+    durationMs: 1200,
+    status: 'completed',
+    presetTag: '追问推荐',
+    estimatedCostCny: 0.0003,
+    createdAt: '2026-12-02T04:00:00.000Z',
+    ...overrides,
+  });
+
+  // Per-tag alerts: 追问推荐 3/3 error (100%), 每日词库 1/4 error (25%), 榜单分析 0/4 error (0%), 自由提问 1/2 error (below min calls 3)
+  const logs: AiUsageLogRecord[] = [
+    makeLog({ id: 'a1', presetTag: '追问推荐', status: 'error', errorMessage: '旧错误', createdAt: '2026-12-02T04:00:00.000Z' }),
+    makeLog({ id: 'a2', presetTag: '追问推荐', status: 'error', errorMessage: 'JSON解析为空', createdAt: '2026-12-02T05:00:00.000Z' }),
+    makeLog({ id: 'a3', presetTag: '追问推荐', status: 'error', errorMessage: '追问截断失败', createdAt: '2026-12-02T06:00:00.000Z' }),
+    makeLog({ id: 'b1', presetTag: '每日词库与称号', status: 'completed' }),
+    makeLog({ id: 'b2', presetTag: '每日词库与称号', status: 'completed' }),
+    makeLog({ id: 'b3', presetTag: '每日词库与称号', status: 'completed' }),
+    makeLog({ id: 'b4', presetTag: '每日词库与称号', status: 'error', errorMessage: '模型接口响应超时' }),
+    makeLog({ id: 'c1', presetTag: '榜单分析', status: 'completed' }),
+    makeLog({ id: 'c2', presetTag: '榜单分析', status: 'completed' }),
+    makeLog({ id: 'c3', presetTag: '榜单分析', status: 'completed' }),
+    makeLog({ id: 'c4', presetTag: '榜单分析', status: 'completed' }),
+    makeLog({ id: 'd1', presetTag: '自由提问', status: 'completed' }),
+    makeLog({ id: 'd2', presetTag: '自由提问', status: 'error', errorMessage: '单次抖动' }),
+  ];
+
+  const res = buildAiAnalytics({ logs, period: 'daily', offset: 0, disabledUserIds: [], nowMs: anchorMs });
+  assert.ok(Array.isArray(res.healthAlerts));
+  assert.equal(res.healthAlerts!.length, 2);
+  assert.equal(res.healthAlerts![0].tag, '追问推荐');
+  assert.equal(res.healthAlerts![0].calls, 3);
+  assert.equal(res.healthAlerts![0].errorCalls, 3);
+  assert.equal(res.healthAlerts![0].errorRate, 1);
+  assert.equal(res.healthAlerts![0].latestError, '追问截断失败');
+  assert.equal(res.healthAlerts![1].tag, '每日词库与称号');
+  assert.equal(res.healthAlerts![1].errorRate, 0.25);
+
+  // Spread across small tags (<3 calls each) -> triggers overall alert when total >= 3 and overall >= 15%
+  const spreadLogs: AiUsageLogRecord[] = [
+    makeLog({ id: 's1', presetTag: '标签A', status: 'error', errorMessage: '上游502', createdAt: '2026-12-02T05:00:00.000Z' }),
+    makeLog({ id: 's2', presetTag: '标签B', status: 'completed' }),
+    makeLog({ id: 's3', presetTag: '标签C', status: 'completed' }),
+    makeLog({ id: 's4', presetTag: '标签D', status: 'completed' }),
+  ];
+  const spreadRes = buildAiAnalytics({
+    logs: spreadLogs,
+    period: 'daily',
+    offset: 0,
+    disabledUserIds: [],
+    nowMs: anchorMs,
+  });
+  assert.equal(spreadRes.healthAlerts?.length, 1);
+  assert.equal(spreadRes.healthAlerts?.[0].tag, '整体调用');
+  assert.equal(spreadRes.healthAlerts?.[0].errorRate, 0.25);
+  assert.equal(spreadRes.healthAlerts?.[0].latestError, '上游502');
+
+  // Healthy logs -> empty healthAlerts
+  const healthyRes = buildAiAnalytics({
+    logs: [
+      makeLog({ id: 'ok1', status: 'completed' }),
+      makeLog({ id: 'ok2', status: 'completed' }),
+      makeLog({ id: 'ok3', status: 'completed' }),
+    ],
+    period: 'daily',
+    offset: 0,
+    disabledUserIds: [],
+    nowMs: anchorMs,
+  });
+  assert.deepEqual(healthyRes.healthAlerts, []);
+});

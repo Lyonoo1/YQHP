@@ -17,6 +17,7 @@ import {
 import type {
   AnalyticsAiMemberItem,
   AnalyticsAiMemberPageItem,
+  AnalyticsAiSceneStats,
   AnalyticsAiScoutBreakdown,
   AnalyticsAiSourcePageItem,
   AnalyticsDistributionItem,
@@ -24,6 +25,7 @@ import type {
   AnalyticsFeatureItem,
   AnalyticsFeatureModuleGroup,
   AnalyticsFeaturesResponse,
+  AnalyticsLikeSurfaceBreakdown,
   AnalyticsMemberFeatureItem,
   AnalyticsMemberItem,
   AnalyticsMemberPageItem,
@@ -127,6 +129,7 @@ export interface RoleDayBucket {
   deviceEnvs: Record<string, DeviceEnvRecord>;
   aiBySourcePage?: Record<string, AiSourcePageDayBucket>;
   members?: Record<string, MemberDayBucket>;
+  likeSurfaces?: AnalyticsLikeSurfaceBreakdown;
 }
 
 export interface DailyAnalyticsSnapshot {
@@ -289,6 +292,12 @@ export function aggregateDayEvents(
     >();
     const lastAiSourceBySession = new Map<string, string>();
     const deviceEnvs: Record<string, DeviceEnvRecord> = {};
+    const likeSurfaces: AnalyticsLikeSurfaceBreakdown = {
+      feed: 0,
+      detail: 0,
+      detail_dbltap: 0,
+      other: 0,
+    };
 
     const ensurePage = (pageKey: string) => {
       let entry = pageMap.get(pageKey);
@@ -505,20 +514,69 @@ export function aggregateDayEvents(
           member.features[evt.event] = (member.features[evt.event] ?? 0) + 1;
         }
 
-        if (
+        if (evt.event === 'rating_comment_like') {
+          const rawSurface =
+            typeof evt.props?.surface === 'string' ? evt.props.surface.trim() : '';
+          if (rawSurface === 'feed') {
+            likeSurfaces.feed += 1;
+          } else if (rawSurface === 'detail') {
+            likeSurfaces.detail += 1;
+          } else if (rawSurface === 'detail_dbltap') {
+            likeSurfaces.detail_dbltap += 1;
+          } else {
+            likeSurfaces.other += 1;
+          }
+        }
+
+        const isChatAiEvent =
           evt.event === 'ai_bubble_click' ||
           evt.event === 'ai_chat_open' ||
           evt.event === 'ai_message_send' ||
-          evt.event === 'ai_suggestion_use'
-        ) {
-          let sourcePage = resolveAiSourcePage(evt);
+          evt.event === 'ai_suggestion_use' ||
+          evt.event === 'ai_leaderboard_digest_click' ||
+          evt.event === 'ai_player_scout_open';
+        const isAssistAiEvent =
+          evt.event === 'ai_comment_assist_open' ||
+          evt.event === 'ai_comment_assist_pick';
+
+        if (isChatAiEvent || isAssistAiEvent) {
+          const defaultSceneSource =
+            evt.event === 'ai_leaderboard_digest_click'
+              ? 'leaderboard_digest'
+              : evt.event === 'ai_player_scout_open'
+                ? 'player_detail_scout'
+                : isAssistAiEvent
+                  ? 'player_detail_assist'
+                  : null;
+          const rawSourcePage =
+            typeof evt.props?.source_page === 'string' ? evt.props.source_page.trim() : '';
+          const hasExplicitSource = Boolean(
+            rawSourcePage && rawSourcePage !== 'sheet_ai_chat' && !isAdminPage(rawSourcePage),
+          );
+          const rawEntry = typeof evt.props?.entry === 'string' ? evt.props.entry.trim() : '';
+
+          let sourcePage: string;
+          if (defaultSceneSource && !hasExplicitSource && !rawEntry) {
+            sourcePage = defaultSceneSource;
+          } else {
+            sourcePage = resolveAiSourcePage(evt);
+            if (
+              defaultSceneSource &&
+              (sourcePage === 'unknown_source' || sourcePage === 'legacy_header')
+            ) {
+              sourcePage = defaultSceneSource;
+            }
+          }
+
           if (
+            isChatAiEvent &&
             (sourcePage === 'unknown_source' || sourcePage === 'legacy_header') &&
             aiContextKey &&
             lastAiSourceBySession.has(aiContextKey)
           ) {
             sourcePage = lastAiSourceBySession.get(aiContextKey)!;
           } else if (
+            isChatAiEvent &&
             sourcePage !== 'unknown_source' &&
             sourcePage !== 'legacy_header' &&
             aiContextKey
@@ -532,7 +590,12 @@ export function aggregateDayEvents(
           }
           const memberAi = member ? ensureMemberAiPage(member, sourcePage) : null;
 
-          if (evt.event === 'ai_bubble_click') {
+          if (
+            evt.event === 'ai_bubble_click' ||
+            evt.event === 'ai_leaderboard_digest_click' ||
+            evt.event === 'ai_player_scout_open' ||
+            evt.event === 'ai_comment_assist_open'
+          ) {
             aiSrc.clicks += 1;
             if (memberAi) memberAi.clicks += 1;
           } else if (evt.event === 'ai_chat_open') {
@@ -541,7 +604,10 @@ export function aggregateDayEvents(
           } else if (evt.event === 'ai_message_send') {
             aiSrc.messages += 1;
             if (memberAi) memberAi.messages += 1;
-          } else if (evt.event === 'ai_suggestion_use') {
+          } else if (
+            evt.event === 'ai_suggestion_use' ||
+            evt.event === 'ai_comment_assist_pick'
+          ) {
             aiSrc.suggestions += 1;
             if (memberAi) memberAi.suggestions += 1;
           }
@@ -633,6 +699,9 @@ export function aggregateDayEvents(
       continue;
     }
 
+    const hasLikeSurfaces =
+      likeSurfaces.feed + likeSurfaces.detail + likeSurfaces.detail_dbltap + likeSurfaces.other > 0;
+
     byRole[role] = {
       pv,
       deviceIds: Array.from(deviceIdSet),
@@ -649,6 +718,7 @@ export function aggregateDayEvents(
       deviceEnvs,
       aiBySourcePage,
       members,
+      ...(hasLikeSurfaces ? { likeSurfaces } : {}),
     };
   }
 
@@ -1056,10 +1126,28 @@ export function buildFeaturesAnalytics(
       aiByPage: Map<string, MemberAiPageDayBucket>;
     }
   >();
+  const likeSurfaces: AnalyticsLikeSurfaceBreakdown = {
+    feed: 0,
+    detail: 0,
+    detail_dbltap: 0,
+    other: 0,
+  };
 
   for (const snap of periodSnapshots) {
     for (const bucket of getMatchingRoleBuckets(snap, role)) {
       for (const id of bucket.actorIds) activeActorSet.add(id);
+
+      if (bucket.likeSurfaces) {
+        likeSurfaces.feed += Number(bucket.likeSurfaces.feed) || 0;
+        likeSurfaces.detail += Number(bucket.likeSurfaces.detail) || 0;
+        likeSurfaces.detail_dbltap += Number(bucket.likeSurfaces.detail_dbltap) || 0;
+        likeSurfaces.other += Number(bucket.likeSurfaces.other) || 0;
+      } else {
+        const legacyLikeCount = bucket.features?.rating_comment_like?.count ?? 0;
+        if (legacyLikeCount > 0) {
+          likeSurfaces.other += legacyLikeCount;
+        }
+      }
 
       for (const [eventKey, data] of Object.entries(bucket.clicks ?? {})) {
         if (data.count <= 0) continue;
@@ -1224,11 +1312,26 @@ export function buildFeaturesAnalytics(
 
   // Fallback totals from featureAggMap when reading legacy v1 snapshots without aiBySourcePage
   if (aiSourceAggMap.size === 0) {
-    totalAiClicks = featureAggMap.get('ai_bubble_click')?.count ?? 0;
+    totalAiClicks =
+      (featureAggMap.get('ai_bubble_click')?.count ?? 0) +
+      (featureAggMap.get('ai_leaderboard_digest_click')?.count ?? 0) +
+      (featureAggMap.get('ai_player_scout_open')?.count ?? 0) +
+      (featureAggMap.get('ai_comment_assist_open')?.count ?? 0);
     totalAiOpens = featureAggMap.get('ai_chat_open')?.count ?? 0;
     totalAiMessages = featureAggMap.get('ai_message_send')?.count ?? 0;
-    totalAiSuggestions = featureAggMap.get('ai_suggestion_use')?.count ?? 0;
-    for (const evtName of ['ai_bubble_click', 'ai_chat_open', 'ai_message_send', 'ai_suggestion_use']) {
+    totalAiSuggestions =
+      (featureAggMap.get('ai_suggestion_use')?.count ?? 0) +
+      (featureAggMap.get('ai_comment_assist_pick')?.count ?? 0);
+    for (const evtName of [
+      'ai_bubble_click',
+      'ai_chat_open',
+      'ai_message_send',
+      'ai_suggestion_use',
+      'ai_leaderboard_digest_click',
+      'ai_player_scout_open',
+      'ai_comment_assist_open',
+      'ai_comment_assist_pick',
+    ]) {
       for (const id of featureAggMap.get(evtName)?.actorSet ?? []) {
         aiAllActorSet.add(id);
       }
@@ -1321,6 +1424,32 @@ export function buildFeaturesAnalytics(
     members: aiMembers,
   };
 
+  const readSceneMetric = (eventName: string) => {
+    const agg = featureAggMap.get(eventName);
+    return {
+      count: agg?.count ?? 0,
+      users: agg?.actorSet.size ?? 0,
+    };
+  };
+  const playerScout = readSceneMetric('ai_player_scout_open');
+  const commentAssistOpen = readSceneMetric('ai_comment_assist_open');
+  const commentAssistPick = readSceneMetric('ai_comment_assist_pick');
+  const leaderboardDigest = readSceneMetric('ai_leaderboard_digest_click');
+  const leaderboardAward = readSceneMetric('leaderboard_award_click');
+
+  const aiScenes: AnalyticsAiSceneStats = {
+    playerScoutOpens: playerScout.count,
+    playerScoutUsers: playerScout.users,
+    commentAssistOpens: commentAssistOpen.count,
+    commentAssistUsers: commentAssistOpen.users,
+    commentAssistPicks: commentAssistPick.count,
+    commentAssistPickUsers: commentAssistPick.users,
+    leaderboardDigestClicks: leaderboardDigest.count,
+    leaderboardDigestUsers: leaderboardDigest.users,
+    leaderboardAwardClicks: leaderboardAward.count,
+    leaderboardAwardUsers: leaderboardAward.users,
+  };
+
   return {
     trackingEnabled,
     period,
@@ -1333,6 +1462,8 @@ export function buildFeaturesAnalytics(
     features,
     modules,
     aiScout,
+    likeSurfaces,
+    aiScenes,
   };
 }
 

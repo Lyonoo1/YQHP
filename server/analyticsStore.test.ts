@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   ANALYTICS_DEVICE_RATE_LIMIT_PER_MINUTE,
   ANALYTICS_RATE_WINDOW_MS,
@@ -157,12 +158,49 @@ test('AnalyticsStore validates batch size, drops unregistered/oversized/invalid 
     assert.equal(res.dropped, 6);
     assert.equal(res.rateLimited, 0);
 
-    // Inspect persisted JSONL line
-    const jsonlPath = path.join(dir, 'events-2026-12-10.jsonl');
-    const lines = fs.readFileSync(jsonlPath, 'utf8').trim().split('\n');
-    assert.equal(lines.length, 1);
+    // Inspect persisted SQLite track_events row
+    const anaDb = new DatabaseSync(path.join(dir, 'analytics.db'), { readOnly: true });
+    let saved: TrackEvent;
+    let firstSeenDate: string | undefined;
+    try {
+      const rows = anaDb
+        .prepare('SELECT * FROM track_events WHERE date_key = ? ORDER BY id ASC')
+        .all('2026-12-10') as Array<{
+        ts: number;
+        event: string;
+        device_id: string;
+        user_id: string | null;
+        role: string;
+        session_id: string;
+        page: string | null;
+        referrer_page: string | null;
+        props_json: string | null;
+        env_json: string;
+        source: string;
+      }>;
+      assert.equal(rows.length, 1);
+      const r = rows[0];
+      saved = {
+        event: r.event,
+        ts: Number(r.ts),
+        device_id: r.device_id,
+        ...(r.user_id ? { user_id: r.user_id } : {}),
+        role: r.role as TrackEvent['role'],
+        session_id: r.session_id,
+        ...(r.page ? { page: r.page } : {}),
+        ...(r.referrer_page ? { referrer_page: r.referrer_page } : {}),
+        ...(r.props_json ? { props: JSON.parse(r.props_json) } : {}),
+        env: JSON.parse(r.env_json),
+        source: r.source === 'server' ? 'server' : 'client',
+      };
+      const fsRow = anaDb
+        .prepare('SELECT first_date_key FROM device_first_seen WHERE device_id = ?')
+        .get('dev_client_0001') as { first_date_key?: string } | undefined;
+      firstSeenDate = fsRow?.first_date_key;
+    } finally {
+      anaDb.close();
+    }
 
-    const saved = JSON.parse(lines[0]) as TrackEvent;
     assert.equal(saved.event, 'rating_star_submit');
     assert.equal(saved.ts, fixedNow);
     assert.equal(saved.source, 'client');
@@ -178,12 +216,8 @@ test('AnalyticsStore validates batch size, drops unregistered/oversized/invalid 
     assert.equal(saved.env.standalone, true);
     assert.equal(saved.env.in_wechat, false);
 
-    // Verify device-first-seen.json recorded earliest date
-    const firstSeenDisk = JSON.parse(
-      fs.readFileSync(path.join(dir, 'device-first-seen.json'), 'utf8'),
-    ) as { version: number; devices: Record<string, string> };
-    assert.equal(firstSeenDisk.version, 1);
-    assert.equal(firstSeenDisk.devices.dev_client_0001, '2026-12-10');
+    // Verify device_first_seen table recorded earliest date
+    assert.equal(firstSeenDate, '2026-12-10');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -319,15 +353,21 @@ test('Disabling trackingEnabled rejects client batches with 403, silences record
     });
     assert.equal(srvSkipped, false);
 
-    // Reload from disk -> config remains disabled, only original 1 event in JSONL
+    // Reload from SQLite -> config remains disabled, only original 1 event stored
     const store2 = new AnalyticsStore({ dataDir: dir, nowFn: () => t0 + 3000 });
     assert.equal(store2.isTrackingEnabled(), false);
 
-    const jsonlLines = fs
-      .readFileSync(path.join(dir, 'events-2026-12-10.jsonl'), 'utf8')
-      .trim()
-      .split('\n');
-    assert.equal(jsonlLines.length, 1);
+    const anaDb = new DatabaseSync(path.join(dir, 'analytics.db'), { readOnly: true });
+    let storedCount = 0;
+    try {
+      const cntRow = anaDb
+        .prepare('SELECT COUNT(*) AS cnt FROM track_events WHERE date_key = ?')
+        .get('2026-12-10') as { cnt?: number } | undefined;
+      storedCount = Number(cntRow?.cnt ?? 0);
+    } finally {
+      anaDb.close();
+    }
+    assert.equal(storedCount, 1);
 
     // Historical metrics still queryable while disabled
     const features = store2.getFeatures({ period: 'daily', offset: 0, role: 'all', nowMs: t0 });
@@ -397,29 +437,30 @@ test('AnalyticsStore replays today JSONL on restart while skipping blank and cor
   }
 });
 
-test('runMaintenance archives historical JSONL into daily snapshots, deletes JSONL strictly > 90 days while keeping <= 90 days and preserving daily/*.json forever', () => {
+test('runMaintenance archives historical track_events into daily_snapshots, deletes raw events strictly > 365 days while keeping <= 365 days and preserving daily_snapshots forever', () => {
   const dir = createTempDir();
   try {
+    assert.equal(ANALYTICS_RETENTION_DAYS, 365);
     const todayMs = Date.parse('2026-12-10T04:00:00.000Z'); // 2026-12-10 CST
     const todayKey = getShanghaiDateKey(todayMs);
-    const day91Ago = addDaysToDateKey(todayKey, -91); // 2026-09-10 -> strictly > 90 days -> delete JSONL
-    const day90Ago = addDaysToDateKey(todayKey, -90); // 2026-09-11 -> <= 90 days -> keep JSONL
-    const day1Ago = addDaysToDateKey(todayKey, -1); // 2026-12-09 -> archive to daily & keep JSONL
+    const dayExpired = addDaysToDateKey(todayKey, -(ANALYTICS_RETENTION_DAYS + 1)); // strictly > 365 days -> prune
+    const dayBoundary = addDaysToDateKey(todayKey, -ANALYTICS_RETENTION_DAYS); // <= 365 days -> keep
+    const day1Ago = addDaysToDateKey(todayKey, -1); // 2026-12-09 -> archive to daily & keep
 
     const store = new AnalyticsStore({ dataDir: dir, nowFn: () => todayMs });
 
     const tsForDate = (dateKey: string) => Date.parse(`${dateKey}T04:00:00.000Z`);
 
-    // Ingest events across 91d ago, 90d ago, 1d ago, and today
+    // Ingest events across 366d ago, 365d ago, 1d ago, and today
     store.ingestClientBatch(
-      [makeRawClientEvent({ device_id: 'dev_91d', session_id: 'sess_91d', page: 'tab_ratings' })],
+      [makeRawClientEvent({ device_id: 'dev_366d', session_id: 'sess_366d', page: 'tab_ratings' })],
       { user: samplePlayer },
-      tsForDate(day91Ago),
+      tsForDate(dayExpired),
     );
     store.ingestClientBatch(
-      [makeRawClientEvent({ device_id: 'dev_90d', session_id: 'sess_90d', page: 'tab_rooms' })],
+      [makeRawClientEvent({ device_id: 'dev_365d', session_id: 'sess_365d', page: 'tab_rooms' })],
       { user: samplePlayer },
-      tsForDate(day90Ago),
+      tsForDate(dayBoundary),
     );
     store.ingestClientBatch(
       [makeRawClientEvent({ device_id: 'dev_1d', session_id: 'sess_1d', page: 'tab_leaderboard' })],
@@ -434,34 +475,55 @@ test('runMaintenance archives historical JSONL into daily snapshots, deletes JSO
 
     const maintenance = store.runMaintenance(todayMs);
     assert.equal(maintenance.dateKey, todayKey);
-    assert.deepEqual(maintenance.aggregatedDates, [day91Ago, day90Ago, day1Ago]);
-    assert.deepEqual(maintenance.prunedJsonlDates, [day91Ago]);
+    assert.deepEqual(maintenance.aggregatedDates, [dayExpired, dayBoundary, day1Ago]);
+    assert.deepEqual(maintenance.prunedJsonlDates, [dayExpired]);
 
-    // >90d JSONL deleted, <=90d and today JSONL preserved
-    assert.equal(fs.existsSync(path.join(dir, `events-${day91Ago}.jsonl`)), false);
-    assert.equal(fs.existsSync(path.join(dir, `events-${day90Ago}.jsonl`)), true);
-    assert.equal(fs.existsSync(path.join(dir, `events-${day1Ago}.jsonl`)), true);
-    assert.equal(fs.existsSync(path.join(dir, `events-${todayKey}.jsonl`)), true);
+    const queryDb = () => {
+      const db = new DatabaseSync(path.join(dir, 'analytics.db'), { readOnly: true });
+      const countEvents = (dk: string): number => {
+        const row = db
+          .prepare('SELECT COUNT(*) AS cnt FROM track_events WHERE date_key = ?')
+          .get(dk) as { cnt?: number } | undefined;
+        return Number(row?.cnt ?? 0);
+      };
+      const hasSnapshot = (dk: string): boolean => {
+        return Boolean(
+          db.prepare('SELECT 1 FROM daily_snapshots WHERE date_key = ? LIMIT 1').get(dk),
+        );
+      };
+      return { db, countEvents, hasSnapshot };
+    };
 
-    // All historical daily/*.json snapshots exist (forever retained); today is NOT frozen into daily/*.json
-    assert.equal(fs.existsSync(path.join(dir, 'daily', `${day91Ago}.json`)), true);
-    assert.equal(fs.existsSync(path.join(dir, 'daily', `${day90Ago}.json`)), true);
-    assert.equal(fs.existsSync(path.join(dir, 'daily', `${day1Ago}.json`)), true);
-    assert.equal(fs.existsSync(path.join(dir, 'daily', `${todayKey}.json`)), false);
+    // >365d raw events deleted, <=365d and today raw events preserved
+    const q1 = queryDb();
+    try {
+      assert.equal(q1.countEvents(dayExpired), 0);
+      assert.equal(q1.countEvents(dayBoundary), 1);
+      assert.equal(q1.countEvents(day1Ago), 1);
+      assert.equal(q1.countEvents(todayKey), 1);
 
-    // Guard check: even if someone has a >90d JSONL whose daily JSON could not exist before maintenance,
-    // verify retention queries and historical overview still work from permanent daily/*.json after JSONL deletion
+      // All historical daily_snapshots exist (forever retained); today is NOT frozen into daily_snapshots
+      assert.equal(q1.hasSnapshot(dayExpired), true);
+      assert.equal(q1.hasSnapshot(dayBoundary), true);
+      assert.equal(q1.hasSnapshot(day1Ago), true);
+      assert.equal(q1.hasSnapshot(todayKey), false);
+    } finally {
+      q1.db.close();
+    }
+
+    // Verify historical overview still works from permanent daily_snapshots after >365d raw events pruning
+    // (shiftShanghaiPeriod clamps daily offset to -120, so query via monthly offset=-12 covering 2025-12: both dayExpired & dayBoundary)
     const oldMonthOverview = store.getOverview({
-      period: 'daily',
-      offset: -91,
+      period: 'monthly',
+      offset: -12,
       role: 'all',
       nowMs: todayMs,
     });
-    assert.equal(oldMonthOverview.summary.pv, 1);
-    assert.equal(oldMonthOverview.summary.uv, 1);
-    assert.equal(oldMonthOverview.summary.newDevices, 1);
+    assert.equal(oldMonthOverview.summary.pv, 2);
+    assert.equal(oldMonthOverview.summary.uv, 2);
+    assert.equal(oldMonthOverview.summary.newDevices, 2);
 
-    // Cross-day rollover during ingestion automatically archives todayKey into daily/${todayKey}.json
+    // Cross-day rollover during ingestion automatically archives todayKey into daily_snapshots
     const tomorrowMs = Date.parse('2026-12-11T04:00:00.000Z');
     const rolloverRes = store.ingestClientBatch(
       [makeRawClientEvent({ device_id: 'dev_tomorrow', session_id: 'sess_tomorrow', page: 'tab_ratings' })],
@@ -469,8 +531,6 @@ test('runMaintenance archives historical JSONL into daily snapshots, deletes JSO
       tomorrowMs,
     );
     assert.equal(rolloverRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dir, 'daily', `${todayKey}.json`)), true);
-    assert.equal(fs.existsSync(path.join(dir, 'daily', '2026-12-11.json')), false);
 
     // Server event fallback IDs & unregistered event silence
     assert.equal(
@@ -485,21 +545,35 @@ test('runMaintenance archives historical JSONL into daily snapshots, deletes JSO
       store.recordServerEvent({ event: 'room_join', user: samplePlayer, nowMs: tomorrowMs }),
       true,
     );
-    const tomorrowLines = fs
-      .readFileSync(path.join(dir, 'events-2026-12-11.jsonl'), 'utf8')
-      .trim()
-      .split('\n')
-      .map((l) => JSON.parse(l) as TrackEvent);
-    const anonSrv = tomorrowLines.find((e) => e.event === 'auth_logout')!;
-    assert.equal(anonSrv.device_id, 'srv_anonymous');
-    assert.equal(anonSrv.session_id, 'srv_sess_2026-12-11');
-    assert.equal(anonSrv.role, 'anonymous');
-    assert.equal(anonSrv.source, 'server');
-    const playerSrv = tomorrowLines.find((e) => e.event === 'room_join')!;
-    assert.equal(playerSrv.device_id, `srv_u_${samplePlayer.id}`);
-    assert.equal(playerSrv.session_id, 'srv_sess_2026-12-11');
-    assert.equal(playerSrv.user_id, samplePlayer.id);
-    assert.equal(playerSrv.role, 'player');
+
+    const q2 = queryDb();
+    try {
+      assert.equal(q2.hasSnapshot(todayKey), true);
+      assert.equal(q2.hasSnapshot('2026-12-11'), false);
+
+      const tomorrowRows = q2.db
+        .prepare('SELECT event, device_id, user_id, role, session_id, source FROM track_events WHERE date_key = ?')
+        .all('2026-12-11') as Array<{
+        event: string;
+        device_id: string;
+        user_id: string | null;
+        role: string;
+        session_id: string;
+        source: string;
+      }>;
+      const anonSrv = tomorrowRows.find((e) => e.event === 'auth_logout')!;
+      assert.equal(anonSrv.device_id, 'srv_anonymous');
+      assert.equal(anonSrv.session_id, 'srv_sess_2026-12-11');
+      assert.equal(anonSrv.role, 'anonymous');
+      assert.equal(anonSrv.source, 'server');
+      const playerSrv = tomorrowRows.find((e) => e.event === 'room_join')!;
+      assert.equal(playerSrv.device_id, `srv_u_${samplePlayer.id}`);
+      assert.equal(playerSrv.session_id, 'srv_sess_2026-12-11');
+      assert.equal(playerSrv.user_id, samplePlayer.id);
+      assert.equal(playerSrv.role, 'player');
+    } finally {
+      q2.db.close();
+    }
 
     // Scheduler & flushSync smoke check
     store.startScheduler({ intervalMs: 60_000, runOnStart: true });
@@ -803,55 +877,69 @@ test('ingestClientBatch drops admin_* page events, strips admin_* referrers, and
     assert.equal(membersToday.members[0].aiClicks, 1);
     assert.equal(membersToday.members[0].aiByPage[0].page, 'tab_rooms');
 
-    // 2. Write a legacy v1 snapshot alongside a historical 2026-12-08 JSONL containing AI click & verify automatic v2 upgrade
-    const rawEvent = {
-      ts: histMs,
-      event: 'ai_bubble_click',
-      device_id: 'dev_hist_1',
-      user_id: samplePlayer.id,
-      role: 'player',
-      session_id: 'sess_hist_1',
-      page: 'tab_ratings',
-      props: { source_page: 'tab_ratings' },
-      env: { standalone: false, os: 'ios', browser: 'safari', in_wechat: false, viewport: '390x844' },
-      source: 'client',
-    };
-    fs.writeFileSync(path.join(dir, 'events-2026-12-08.jsonl'), `${JSON.stringify(rawEvent)}\n`, 'utf8');
-    fs.mkdirSync(path.join(dir, 'daily'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'daily', '2026-12-08.json'),
-      JSON.stringify({
-        dateKey: '2026-12-08',
-        version: 1,
-        updatedAt: histMs,
-        roles: {},
-      }),
-      'utf8',
-    );
+    // 2. Seed a legacy v1 snapshot alongside a historical 2026-12-08 JSONL in a fresh dir & verify automatic migration + v2 upgrade
+    const legacyDir = createTempDir();
+    try {
+      const rawEvent = {
+        ts: histMs,
+        event: 'ai_bubble_click',
+        device_id: 'dev_hist_1',
+        user_id: samplePlayer.id,
+        role: 'player',
+        session_id: 'sess_hist_1',
+        page: 'tab_ratings',
+        props: { source_page: 'tab_ratings' },
+        env: { standalone: false, os: 'ios', browser: 'safari', in_wechat: false, viewport: '390x844' },
+        source: 'client',
+      };
+      fs.writeFileSync(path.join(legacyDir, 'events-2026-12-08.jsonl'), `${JSON.stringify(rawEvent)}\n`, 'utf8');
+      fs.mkdirSync(path.join(legacyDir, 'daily'), { recursive: true });
+      fs.writeFileSync(
+        path.join(legacyDir, 'daily', '2026-12-08.json'),
+        JSON.stringify({
+          dateKey: '2026-12-08',
+          version: 1,
+          updatedAt: new Date(histMs).toISOString(),
+          byRole: {},
+        }),
+        'utf8',
+      );
 
-    const histFeatures = store.getFeatures({
-      period: 'daily',
-      offset: -1,
-      role: 'all',
-      nowMs: todayMs,
-      memberProfiles: {
-        [samplePlayer.id]: {
-          userId: samplePlayer.id,
-          nickname: samplePlayer.nickname,
-          account: samplePlayer.account,
-          jerseyNumber: samplePlayer.jerseyNumber ?? '',
-          role: samplePlayer.role ?? 'player',
+      const migratedStore = new AnalyticsStore({ dataDir: legacyDir, nowFn: () => todayMs });
+      const histFeatures = migratedStore.getFeatures({
+        period: 'daily',
+        offset: -1,
+        role: 'all',
+        nowMs: todayMs,
+        memberProfiles: {
+          [samplePlayer.id]: {
+            userId: samplePlayer.id,
+            nickname: samplePlayer.nickname,
+            account: samplePlayer.account,
+            jerseyNumber: samplePlayer.jerseyNumber ?? '',
+            role: samplePlayer.role ?? 'player',
+          },
         },
-      },
-    });
-    assert.equal(histFeatures.aiScout.summary.clicks, 1);
-    assert.equal(histFeatures.aiScout.bySourcePage[0].page, 'tab_ratings');
-    assert.equal(histFeatures.aiScout.members[0].userId, samplePlayer.id);
+      });
+      assert.equal(histFeatures.aiScout.summary.clicks, 1);
+      assert.equal(histFeatures.aiScout.bySourcePage[0].page, 'tab_ratings');
+      assert.equal(histFeatures.aiScout.members[0].userId, samplePlayer.id);
 
-    const upgradedSnap = JSON.parse(
-      fs.readFileSync(path.join(dir, 'daily', '2026-12-08.json'), 'utf8'),
-    ) as { version: number };
-    assert.equal(upgradedSnap.version, 2);
+      const anaDb = new DatabaseSync(path.join(legacyDir, 'analytics.db'), { readOnly: true });
+      let upgradedVersion = 0;
+      try {
+        const snapRow = anaDb
+          .prepare('SELECT version FROM daily_snapshots WHERE date_key = ?')
+          .get('2026-12-08') as { version?: number } | undefined;
+        upgradedVersion = Number(snapRow?.version ?? 0);
+      } finally {
+        anaDb.close();
+      }
+      assert.equal(upgradedVersion, 2);
+      migratedStore.close();
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

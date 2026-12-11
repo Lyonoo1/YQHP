@@ -1,5 +1,6 @@
 import type {
   AiAnalyticsResponse,
+  AiHealthAlertItem,
   AiTopPromptStat,
   AiUsageLogRecord,
   AiUsagePeriod,
@@ -453,8 +454,15 @@ export function buildAiAnalytics(params: {
       return b.totalTokens - a.totalTokens || b.calls - a.calls;
     });
 
-  // Top prompt tags
+  // Top prompt tags & per-tag health alerts
   const promptMap = new Map<string, AiTopPromptStat>();
+  const tagHealthMap = new Map<
+    string,
+    { calls: number; errorCalls: number; latestError?: string; latestErrorAt: string }
+  >();
+  let latestOverallError: string | undefined;
+  let latestOverallErrorAt = '';
+
   for (const log of periodLogs) {
     const tag = log.presetTag?.trim() || '自由提问';
     const current = promptMap.get(tag);
@@ -464,10 +472,67 @@ export function buildAiAnalytics(params: {
       current.calls += 1;
       current.totalTokens += log.totalTokens;
     }
+
+    const health = tagHealthMap.get(tag) ?? {
+      calls: 0,
+      errorCalls: 0,
+      latestError: undefined,
+      latestErrorAt: '',
+    };
+    health.calls += 1;
+    if (log.status === 'error') {
+      health.errorCalls += 1;
+      const errMsg = log.errorMessage?.trim();
+      if (errMsg && (!health.latestErrorAt || log.createdAt >= health.latestErrorAt)) {
+        health.latestError = errMsg;
+        health.latestErrorAt = log.createdAt;
+      }
+      if (errMsg && (!latestOverallErrorAt || log.createdAt >= latestOverallErrorAt)) {
+        latestOverallError = errMsg;
+        latestOverallErrorAt = log.createdAt;
+      }
+    }
+    tagHealthMap.set(tag, health);
   }
   const topPrompts = Array.from(promptMap.values())
     .sort((a, b) => b.calls - a.calls || b.totalTokens - a.totalTokens)
     .slice(0, 6);
+
+  const HEALTH_ALERT_MIN_CALLS = 3;
+  const HEALTH_ALERT_ERROR_RATE_THRESHOLD = 0.15;
+  const roundRate = (num: number, den: number): number =>
+    den > 0 ? Math.round((num / den) * 10_000) / 10_000 : 0;
+
+  const healthAlerts: AiHealthAlertItem[] = [];
+  for (const [tag, stat] of tagHealthMap.entries()) {
+    if (stat.calls < HEALTH_ALERT_MIN_CALLS || stat.errorCalls <= 0) continue;
+    const errorRate = roundRate(stat.errorCalls, stat.calls);
+    if (errorRate >= HEALTH_ALERT_ERROR_RATE_THRESHOLD) {
+      healthAlerts.push({
+        tag,
+        calls: stat.calls,
+        errorCalls: stat.errorCalls,
+        errorRate,
+        ...(stat.latestError ? { latestError: stat.latestError } : {}),
+      });
+    }
+  }
+  healthAlerts.sort(
+    (a, b) => b.errorRate - a.errorRate || b.errorCalls - a.errorCalls || b.calls - a.calls,
+  );
+
+  if (healthAlerts.length === 0 && summary.totalCalls >= HEALTH_ALERT_MIN_CALLS && summary.errorCalls > 0) {
+    const overallErrorRate = roundRate(summary.errorCalls, summary.totalCalls);
+    if (overallErrorRate >= HEALTH_ALERT_ERROR_RATE_THRESHOLD) {
+      healthAlerts.push({
+        tag: '整体调用',
+        calls: summary.totalCalls,
+        errorCalls: summary.errorCalls,
+        errorRate: overallErrorRate,
+        ...(latestOverallError ? { latestError: latestOverallError } : {}),
+      });
+    }
+  }
 
   return {
     period,
@@ -478,6 +543,7 @@ export function buildAiAnalytics(params: {
     trend,
     users,
     topPrompts,
+    healthAlerts,
     mockLogCount: totalMockCount,
   };
 }

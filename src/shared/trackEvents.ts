@@ -147,6 +147,30 @@ export const EVENT_DICT: Record<string, TrackEventDef> = {
   ai_message_send: { name: 'ai_message_send', label: '发送AI消息', category: 'feature', module: 'ai' },
   ai_suggestion_use: { name: 'ai_suggestion_use', label: '使用猜你想问', category: 'feature', module: 'ai' },
   ai_bubble_click: { name: 'ai_bubble_click', label: '点击AI气泡入口', category: 'feature', module: 'ai' },
+  ai_leaderboard_digest_click: {
+    name: 'ai_leaderboard_digest_click',
+    label: '点击榜单AI锐评',
+    category: 'feature',
+    module: 'ai',
+  },
+  ai_player_scout_open: {
+    name: 'ai_player_scout_open',
+    label: '详情页唤起AI球探',
+    category: 'feature',
+    module: 'ai',
+  },
+  ai_comment_assist_open: {
+    name: 'ai_comment_assist_open',
+    label: '触发AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  },
+  ai_comment_assist_pick: {
+    name: 'ai_comment_assist_pick',
+    label: '采纳AI帮写短评',
+    category: 'feature',
+    module: 'ai',
+  },
 
   // 海报 (poster)
   poster_player_generate: { name: 'poster_player_generate', label: '生成球员海报', category: 'feature', module: 'poster' },
@@ -166,6 +190,12 @@ export const EVENT_DICT: Record<string, TrackEventDef> = {
   // 其他 (other)
   player_search: { name: 'player_search', label: '搜索球员', category: 'feature', module: 'other' },
   leaderboard_dimension_switch: { name: 'leaderboard_dimension_switch', label: '切换排行榜维度', category: 'feature', module: 'other' },
+  leaderboard_award_click: {
+    name: 'leaderboard_award_click',
+    label: '点击荣誉看板卡片',
+    category: 'feature',
+    module: 'other',
+  },
   archive_view: { name: 'archive_view', label: '查看往期周榜', category: 'feature', module: 'other' },
   notification_open: { name: 'notification_open', label: '打开消息提醒', category: 'feature', module: 'other' },
 };
@@ -227,6 +257,10 @@ const AI_ENTRY_TO_PAGE: Record<string, string> = {
   ratings_header: 'tab_ratings',
   profile_header: 'tab_profile',
   leaderboard_header: 'tab_leaderboard',
+  leaderboard_digest: 'leaderboard_digest',
+  player_detail_scout: 'player_detail_scout',
+  player_detail_assist: 'player_detail_assist',
+  sheet_player_detail: 'sheet_player_detail',
 };
 
 const AI_SOURCE_PAGE_LABELS: Record<string, string> = {
@@ -234,6 +268,10 @@ const AI_SOURCE_PAGE_LABELS: Record<string, string> = {
   tab_rooms: '约球房页',
   tab_profile: '我的页',
   tab_leaderboard: '热度榜页',
+  sheet_player_detail: '球员详情页',
+  leaderboard_digest: '榜单 AI 锐评',
+  player_detail_scout: '详情页 AI 球探',
+  player_detail_assist: '详情页 AI 帮写',
   legacy_header: '顶部栏（历史未分页面）',
   unknown_source: '未记录来源页',
 };

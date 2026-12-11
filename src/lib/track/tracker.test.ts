@@ -790,3 +790,158 @@ test('enterPage ignores admin_* pages and admin pageType without emitting page_v
 
   resetTrackerForTest();
 });
+
+test('base tab entering after child sheet_invite_link inserts paused at stack bottom without 0ms page_leave', async () => {
+  resetTrackerForTest();
+  const storage = new MemoryStorage();
+  const doc = new MockDocument();
+  const win = new MockWindow();
+  const clock = createClock(60_000_000);
+  const sentEvents: TrackEvent[] = [];
+
+  initTracker({
+    storage,
+    documentRef: doc,
+    windowRef: win,
+    now: clock.now,
+    transport: async (req) => {
+      sentEvents.push(...req.events);
+      return { ok: true, status: 200 };
+    },
+  });
+
+  // Simulate React initial render on ?room=xxx: child InviteLinkDialog effect fires before parent App tab effect
+  enterPage('sheet_invite_link', 'sheet');
+  enterPage('tab_rooms', 'tab');
+
+  // Active page must remain sheet_invite_link and NO 0ms page_leave should be emitted
+  assert.equal(getTrackingHeaders()['X-Track-Page'], 'sheet_invite_link');
+
+  await flushTrackQueue();
+  assert.equal(
+    sentEvents.filter((e) => e.event === 'page_leave').length,
+    0,
+    'must not emit 0ms page_leave for sheet_invite_link when base tab enters after it',
+  );
+
+  // Events fired while sheet is open attach sheet page and backfilled tab_rooms referrer
+  clock.advance(4_000);
+  assert.equal(track('room_join', { room_id: 'r1' }), true);
+
+  // Stay 8s more (total 12s) then close sheet_invite_link -> resumes tab_rooms below
+  clock.advance(8_000);
+  leavePage('sheet_invite_link');
+  assert.equal(getTrackingHeaders()['X-Track-Page'], 'tab_rooms');
+
+  // Stay on resumed tab_rooms for 7s, then switch to tab_ratings
+  clock.advance(7_000);
+  enterPage('tab_ratings', 'tab');
+
+  await flushTrackQueue();
+
+  const views = sentEvents.filter((e) => e.event === 'page_view');
+  assert.deepEqual(
+    views.map((v) => ({
+      page: v.page,
+      referrer: v.referrer_page,
+      pageType: v.props?.page_type,
+    })),
+    [
+      { page: 'sheet_invite_link', referrer: undefined, pageType: 'sheet' },
+      { page: 'tab_rooms', referrer: undefined, pageType: 'tab' },
+      { page: 'tab_ratings', referrer: 'tab_rooms', pageType: 'tab' },
+    ],
+  );
+
+  const joinEvt = sentEvents.find((e) => e.event === 'room_join');
+  assert.ok(joinEvt);
+  assert.equal(joinEvt.page, 'sheet_invite_link');
+  assert.equal(joinEvt.referrer_page, 'tab_rooms');
+
+  const leaves = sentEvents.filter((e) => e.event === 'page_leave');
+  assert.deepEqual(
+    leaves.map((l) => ({
+      page: l.page,
+      referrer: l.referrer_page,
+      duration_ms: l.props?.duration_ms,
+      page_type: l.props?.page_type,
+    })),
+    [
+      {
+        page: 'sheet_invite_link',
+        referrer: 'tab_rooms',
+        duration_ms: 12_000,
+        page_type: 'sheet',
+      },
+      {
+        page: 'tab_rooms',
+        referrer: undefined,
+        duration_ms: 7_000,
+        page_type: 'tab',
+      },
+    ],
+  );
+
+  resetTrackerForTest();
+});
+
+test('nested sheets mounted before base tab preserve dwell chain and later tab switches still close sheets', async () => {
+  resetTrackerForTest();
+  const storage = new MemoryStorage();
+  const doc = new MockDocument();
+  const win = new MockWindow();
+  const clock = createClock(70_000_000);
+  const sentEvents: TrackEvent[] = [];
+
+  initTracker({
+    storage,
+    documentRef: doc,
+    windowRef: win,
+    now: clock.now,
+    transport: async (req) => {
+      sentEvents.push(...req.events);
+      return { ok: true, status: 200 };
+    },
+  });
+
+  // Two sheets enter before base tab mounts
+  enterPage('sheet_invite_link', 'sheet');
+  clock.advance(2_000);
+  enterPage('sheet_auth', 'sheet');
+  enterPage('tab_rooms', 'tab');
+
+  // Hide document for 10s -> must NOT count toward sheet_auth
+  clock.advance(3_000);
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  clock.advance(10_000);
+  doc.visibilityState = 'visible';
+  doc.dispatch('visibilitychange');
+
+  // Close sheet_auth after 1s more (3s + 1s = 4s) -> resumes sheet_invite_link
+  clock.advance(1_000);
+  leavePage('sheet_auth');
+
+  // Stay 5s on sheet_invite_link (2s + 5s = 7s), then switch base tab directly to tab_ratings
+  // Because base tab_rooms already exists in stack, switching to tab_ratings closes both sheet and old tab
+  clock.advance(5_000);
+  enterPage('tab_ratings', 'tab');
+
+  await flushTrackQueue();
+
+  const leaves = sentEvents.filter((e) => e.event === 'page_leave');
+  assert.deepEqual(
+    leaves.map((l) => ({
+      page: l.page,
+      referrer: l.referrer_page,
+      duration_ms: l.props?.duration_ms,
+    })),
+    [
+      { page: 'sheet_auth', referrer: 'sheet_invite_link', duration_ms: 4_000 },
+      { page: 'sheet_invite_link', referrer: 'tab_rooms', duration_ms: 7_000 },
+      { page: 'tab_rooms', referrer: undefined, duration_ms: 0 },
+    ],
+  );
+
+  resetTrackerForTest();
+});

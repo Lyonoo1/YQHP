@@ -6,6 +6,8 @@ import type {
   AiAnalyticsResponse,
   AiCallStatus,
   AiChatMessagePayload,
+  AiCommentAssistResponse,
+  AiLeaderboardDigestResponse,
   AiLogsResponse,
   AiSuggestionsRequest,
   AiSuggestionsResponse,
@@ -32,6 +34,7 @@ import type {
   RoomStatus,
   RoomTeamSlot,
   SiteConfigResponse,
+  SiteFeatureFlags,
   TrackPeriod,
   TrackRoleFilter,
   UserRole,
@@ -328,15 +331,23 @@ export const api = {
     });
   },
 
-  toggleCommentLike(commentId: string): Promise<BootstrapResponse> {
+  toggleCommentLike(
+    commentId: string,
+    options?: { surface?: 'feed' | 'detail' | 'detail_dbltap' },
+  ): Promise<BootstrapResponse> {
     return request(`/api/comments/${encodeURIComponent(commentId)}/like`, {
       method: 'POST',
+      ...(options?.surface ? { body: JSON.stringify({ surface: options.surface }) } : {}),
     });
   },
 
-  toggleCommentLikeCompact(commentId: string): Promise<PlayerPatchResponse> {
+  toggleCommentLikeCompact(
+    commentId: string,
+    options?: { surface?: 'feed' | 'detail' | 'detail_dbltap' },
+  ): Promise<PlayerPatchResponse> {
     return request(`/api/comments/${encodeURIComponent(commentId)}/like?compact=1`, {
       method: 'POST',
+      ...(options?.surface ? { body: JSON.stringify({ surface: options.surface }) } : {}),
     });
   },
 
@@ -847,6 +858,30 @@ export const api = {
     });
   },
 
+  getLeaderboardDigest(): Promise<AiLeaderboardDigestResponse> {
+    return request<AiLeaderboardDigestResponse>('/api/ai/leaderboard-digest');
+  },
+
+  refreshLeaderboardDigest(): Promise<AiLeaderboardDigestResponse> {
+    return request<AiLeaderboardDigestResponse>('/api/admin/ai/leaderboard-digest/refresh', {
+      method: 'POST',
+    });
+  },
+
+  getAiCommentAssist(
+    playerId: string,
+    params?: { stars?: number | null; refresh?: boolean },
+  ): Promise<AiCommentAssistResponse> {
+    return request<AiCommentAssistResponse>('/api/ai/comment-assist', {
+      method: 'POST',
+      body: JSON.stringify({
+        playerId,
+        stars: params?.stars ?? null,
+        refresh: Boolean(params?.refresh),
+      }),
+    });
+  },
+
   adminGetAnalyticsConfig(): Promise<AnalyticsConfigResponse> {
     return request<AnalyticsConfigResponse>('/api/admin/analytics/config');
   },
@@ -864,9 +899,9 @@ export const api = {
     return request<SiteConfigResponse>('/api/admin/site-config');
   },
 
-  adminUpdateSiteConfig(payload: {
-    installBannerEnabled: boolean;
-  }): Promise<SiteConfigResponse & { bootstrap: BootstrapResponse }> {
+  adminUpdateSiteConfig(
+    payload: Partial<SiteFeatureFlags>,
+  ): Promise<SiteConfigResponse & { bootstrap: BootstrapResponse }> {
     return request('/api/admin/site-config', {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -957,6 +992,7 @@ export async function streamAiChat(params: {
   enableThinking: boolean;
   presetTag?: string;
   sourcePage?: string;
+  focusPlayerId?: string;
   signal: AbortSignal;
   onThinking: (delta: string) => void;
   onContent: (delta: string) => void;
@@ -992,6 +1028,7 @@ export async function streamAiChat(params: {
       enableThinking: params.enableThinking,
       presetTag: params.presetTag,
       ...(params.sourcePage ? { sourcePage: params.sourcePage } : {}),
+      ...(params.focusPlayerId ? { focusPlayerId: params.focusPlayerId } : {}),
     }),
   });
   syncRefreshedSessionToken(res);
