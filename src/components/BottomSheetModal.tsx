@@ -11,6 +11,7 @@ import {
   IOS_FLOATING_ACCESSORY_OFFSET_PX,
   isIOSDevice,
   isWeChatBrowser,
+  needsIOSAccessoryClearance,
 } from '../lib/visualViewport';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 
@@ -375,7 +376,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   };
 
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
-  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && isIOS && !isWeChat;
+  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && needsIOSAccessoryClearance(isIOS, isWeChat);
 
   const backdropStyle: React.CSSProperties = {
     margin: 0,

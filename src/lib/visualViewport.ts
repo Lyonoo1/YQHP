@@ -73,14 +73,16 @@ export function isWeChatBrowser(): boolean {
 }
 
 /**
- * True when the iOS keyboard accessory capsule overlaps the bottom of visualViewport
- * (Standalone PWA / Safari), i.e. bottom-anchored UI must be lifted above it.
+ * Whether bottom-anchored UI must be lifted above the iOS keyboard (^ v ✓) accessory capsule.
+ * Field-verified on iOS 26 (WeChat WKWebView AND Standalone PWA): visualViewport already ends
+ * ABOVE the accessory bar, so any extra lift only leaves an empty gap. Kept as a single switch
+ * (always false) so the floating code path can be re-enabled if a future iOS regresses.
  */
 export function needsIOSAccessoryClearance(
-  isIOS: boolean = isIOSDevice(),
-  isWeChat: boolean = isWeChatBrowser(),
+  _isIOS: boolean = isIOSDevice(),
+  _isWeChat: boolean = isWeChatBrowser(),
 ): boolean {
-  return isIOS && !isWeChat;
+  return false;
 }
 
 /**

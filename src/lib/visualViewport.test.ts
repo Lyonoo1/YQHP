@@ -4,7 +4,6 @@ import {
   computeComposerViewportPlacement,
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
-  IOS_FLOATING_ACCESSORY_OFFSET_PX,
   needsIOSAccessoryClearance,
 } from './visualViewport';
 
@@ -71,8 +70,8 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) bar on Standalone PWA/Safari and stays docked compact on WeChat & Android', () => {
-  // iOS Standalone PWA / Safari + keyboard open -> capsule overlaps visualViewport, lift floating card
+test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat), Android and desktop', () => {
+  // iOS Standalone PWA + keyboard open -> visualViewport already ends above the (^ v ✓) bar, dock flush
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
@@ -83,9 +82,9 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
       floatingMinPx: 10,
     }),
     {
-      floating: true,
-      floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
-      paddingBottom: '10px',
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: '8px',
     },
   );
 
@@ -135,8 +134,8 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
   );
 });
 
-test('needsIOSAccessoryClearance only on non-WeChat iOS', () => {
-  assert.equal(needsIOSAccessoryClearance(true, false), true);
+test('needsIOSAccessoryClearance is disabled (visualViewport already excludes the accessory bar)', () => {
+  assert.equal(needsIOSAccessoryClearance(true, false), false);
   assert.equal(needsIOSAccessoryClearance(true, true), false);
   assert.equal(needsIOSAccessoryClearance(false, false), false);
 });

@@ -131,6 +131,9 @@ export function useVisualViewportLock({
       schedule();
       timers.push(window.setTimeout(schedule, 120));
       timers.push(window.setTimeout(schedule, 320));
+      // iOS keyboard / accessory bar can settle late (e.g. after returning from the photo picker)
+      timers.push(window.setTimeout(schedule, 650));
+      timers.push(window.setTimeout(schedule, 1100));
     };
 
     const handleVisibilityOrPageShow = () => {
