@@ -17,11 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
+import { useIOSFilePickerOpened } from '../hooks/useVisualViewportLock';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
   computeComposerViewportPlacement,
   isIOSDevice,
+  isStandalonePWA,
   isWeChatBrowser,
 } from '../lib/visualViewport';
 import {
@@ -107,17 +109,21 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const filePickerOpened = useIOSFilePickerOpened();
   const composerPlacement = useMemo(
     () =>
       computeComposerViewportPlacement({
         isKeyboardOpen,
         isIOS,
         isWeChat,
+        isStandalone,
+        filePickerOpened,
         restingMinPx: 12,
         keyboardMinPx: 10,
         floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isWeChat],
+    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened],
   );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
@@ -1549,6 +1555,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       zIndexClass="z-[65]"
       showHandle={!isFullscreen && !isKeyboardOpen}
       dragDisabled={isFullscreen || isKeyboardOpen}
+      handlesOwnKeyboardAccessory
       onKeyboardChange={handleKeyboardChange}
       panelClassName={
         isFullscreen
@@ -2012,7 +2019,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         {showJumpToBottom && messages.length > 0 && (
           <div
             className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
-              composerPlacement.floating ? 'bottom-[142px]' : 'bottom-3'
+              composerPlacement.floating ? 'bottom-[146px]' : 'bottom-3'
             }`}
           >
             <button
@@ -2035,11 +2042,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         )}
       </div>
 
-      {/* Subtle bottom scrim when floating over chat transcript on non-standalone iOS */}
+      {/* Soft bottom frost scrim when floating over chat transcript above iOS (^ v ✓) capsule */}
       {composerPlacement.floating ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[72px] bg-gradient-to-t from-black/[0.05] via-white/35 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[76px] bg-gradient-to-t from-white/95 via-white/80 to-transparent"
         />
       ) : null}
 

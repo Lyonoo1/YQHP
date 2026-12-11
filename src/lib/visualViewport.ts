@@ -20,6 +20,18 @@ export interface ComposerViewportPlacementOptions {
    * accessory bar, so no extra clearance is needed there.
    */
   isWeChat?: boolean;
+  /**
+   * True in iOS / mobile Standalone PWA mode (added to Home Screen).
+   */
+  isStandalone?: boolean;
+  /**
+   * True once `<input type="file">` (PHPickerViewController) has been opened in this session.
+   * Field-verified on iOS 26 Standalone PWA: before opening the native photo picker,
+   * visualViewport already excludes the (^ v ✓) Liquid Glass bar; after presenting & dismissing
+   * PHPickerViewController, visualViewport stops subtracting the ~60px accessory bar for all
+   * subsequent keyboard opens in that WebView session.
+   */
+  filePickerOpened?: boolean;
   restingMinPx?: number;
   keyboardMinPx?: number;
   floatingMinPx?: number;
@@ -27,10 +39,10 @@ export interface ComposerViewportPlacementOptions {
 
 export interface ComposerViewportPlacement {
   /**
-   * True on iOS Standalone PWA / Safari (not WeChat) while the software keyboard is open,
-   * where iOS 26 floats Liquid Glass (^ v ✓) capsules over the bottom ~60px of visualViewport.
-   * Detaching the composer into a floating rounded card lifted above that zone avoids both
-   * capsule occlusion (Apple keyboard) and a solid white bottom slab (WeType / subtracted viewport).
+   * True when the iOS 26 floating Liquid Glass (^ v ✓) accessory bar overlaps the bottom ~60px
+   * of visualViewport (specifically iOS Standalone PWA after opening `<input type="file">`).
+   * Detaching the composer into a floating rounded card lifted above that zone prevents the
+   * native capsule from covering the bottom action row (配图/匿名/发送).
    */
   floating: boolean;
   /** Vertical lift (px) from the bottom edge of visualViewport when floating is true; 0 when docked. */
@@ -43,11 +55,50 @@ const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
 
 /**
- * Vertical clearance (px) for the iOS 26 floating Liquid Glass (^ v ✓) accessory capsules
- * in iOS Standalone PWA / Safari (WeChat already excludes it from visualViewport). Applied as a transparent lift
- * under a floating composer card rather than solid white footer padding.
+ * Vertical clearance (px) for the iOS 26 floating Liquid Glass (^ v ✓) accessory capsule
+ * (~59pt from the top of the keyboard to the top of the glass pill on iPhone, plus ~5pt breathing
+ * room). Applied as a transparent lift under a floating composer card or modal backdrop padding.
  */
-export const IOS_FLOATING_ACCESSORY_OFFSET_PX = 60;
+export const IOS_FLOATING_ACCESSORY_OFFSET_PX = 64;
+
+let iosFilePickerOpenedInSession = false;
+const iosFilePickerListeners = new Set<() => void>();
+
+/**
+ * Returns whether an `<input type="file">` native picker has been opened in this page session.
+ */
+export function hasIOSFilePickerOpenedInSession(): boolean {
+  return iosFilePickerOpenedInSession;
+}
+
+/**
+ * Marks that `<input type="file">` was triggered in this page session so iOS Standalone PWA
+ * overlays can compensate for WebKit's post-PHPicker visualViewport accessory-bar desync.
+ */
+export function markIOSFilePickerOpened(): void {
+  if (iosFilePickerOpenedInSession) return;
+  iosFilePickerOpenedInSession = true;
+  for (const listener of iosFilePickerListeners) {
+    listener();
+  }
+}
+
+/**
+ * Subscribes to `markIOSFilePickerOpened()` transitions (compatible with React `useSyncExternalStore`).
+ */
+export function subscribeIOSFilePickerOpened(listener: () => void): () => void {
+  iosFilePickerListeners.add(listener);
+  return () => {
+    iosFilePickerListeners.delete(listener);
+  };
+}
+
+/**
+ * Resets session file-picker state (for automated tests only).
+ */
+export function resetIOSFilePickerOpenedForTest(): void {
+  iosFilePickerOpenedInSession = false;
+}
 
 /**
  * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders
@@ -63,9 +114,7 @@ export function isIOSDevice(): boolean {
 /**
  * Detects WeChat's in-app browser (WKWebView on iOS).
  * Field-verified on iOS 26: WeChat resizes its WebView so visualViewport ends ABOVE the native
- * (^ v ✓) keyboard accessory bar — lifting the composer there leaves a ~60px empty gap.
- * Standalone PWA / Safari instead extend visualViewport UNDER the floating accessory capsule,
- * which then covers the composer's bottom row unless we lift it.
+ * (^ v ✓) keyboard accessory bar — lifting the composer there leaves an empty gap.
  */
 export function isWeChatBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -73,22 +122,7 @@ export function isWeChatBrowser(): boolean {
 }
 
 /**
- * Whether bottom-anchored UI must be lifted above the iOS keyboard (^ v ✓) accessory capsule.
- * Field-verified on iOS 26 (WeChat WKWebView AND Standalone PWA): visualViewport already ends
- * ABOVE the accessory bar, so any extra lift only leaves an empty gap. Kept as a single switch
- * (always false) so the floating code path can be re-enabled if a future iOS regresses.
- */
-export function needsIOSAccessoryClearance(
-  _isIOS: boolean = isIOSDevice(),
-  _isWeChat: boolean = isWeChatBrowser(),
-): boolean {
-  return false;
-}
-
-/**
  * Detects iOS / mobile Standalone PWA mode (added to Home Screen).
- * Note: on iOS 26 Standalone PWA the floating (^ v ✓) accessory capsule DOES overlap
- * visualViewport (see needsIOSAccessoryClearance).
  */
 export function isStandalonePWA(): boolean {
   if (typeof window === 'undefined') return false;
@@ -101,13 +135,30 @@ export function isStandalonePWA(): boolean {
 }
 
 /**
+ * Whether bottom-anchored UI must be lifted above the iOS keyboard (^ v ✓) accessory capsule.
+ * Field-verified on iOS 26:
+ * - Normal typing (WeChat WKWebView AND Standalone PWA before `<input type="file">`):
+ *   `visualViewport.height` already excludes the accessory bar -> return false (dock flush).
+ * - Standalone PWA AFTER opening `<input type="file">` (`PHPickerViewController`):
+ *   WebApp.app stops subtracting the ~60px Liquid Glass (^ v ✓) bar from `visualViewport.height`
+ *   for every subsequent keyboard open in the session -> return true to lift above it.
+ */
+export function needsIOSAccessoryClearance(
+  isIOS: boolean = isIOSDevice(),
+  isWeChat: boolean = isWeChatBrowser(),
+  isStandalone: boolean = isStandalonePWA(),
+  filePickerOpened: boolean = hasIOSFilePickerOpenedInSession(),
+): boolean {
+  return isIOS && !isWeChat && isStandalone && filePickerOpened;
+}
+
+/**
  * Computes how a sticky/bottom composer should sit relative to the active visualViewport.
  * - Keyboard closed: docked flush at the bottom with safe-area-inset-bottom.
- * - Keyboard open on WeChat / Android / Desktop: docked flush with compact padding (no white gap),
- *   because visualViewport already ends above any native accessory bar.
- * - Keyboard open on iOS Standalone PWA / Safari: detached floating card lifted
- *   above the bottom 60px floating-capsule danger zone with compact internal padding (zero occlusion,
- *   zero solid white slab regardless of Apple Keyboard vs WeType).
+ * - Keyboard open with accurate visualViewport (WeChat, pre-picker PWA, Android, Desktop):
+ *   docked flush with compact padding (zero gap).
+ * - Keyboard open on iOS Standalone PWA after `<input type="file">`: detached floating card
+ *   lifted above the bottom 64px floating-capsule danger zone with compact internal padding.
  */
 export function computeComposerViewportPlacement(
   options: ComposerViewportPlacementOptions,
@@ -116,6 +167,8 @@ export function computeComposerViewportPlacement(
     isKeyboardOpen,
     isIOS = isIOSDevice(),
     isWeChat = isWeChatBrowser(),
+    isStandalone = isStandalonePWA(),
+    filePickerOpened = hasIOSFilePickerOpenedInSession(),
     restingMinPx = 8,
     keyboardMinPx = restingMinPx,
     floatingMinPx = 10,
@@ -129,7 +182,7 @@ export function computeComposerViewportPlacement(
     };
   }
 
-  if (needsIOSAccessoryClearance(isIOS, isWeChat)) {
+  if (needsIOSAccessoryClearance(isIOS, isWeChat, isStandalone, filePickerOpened)) {
     return {
       floating: true,
       floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
@@ -153,11 +206,15 @@ export function getComposerKeyboardPaddingBottom(
   isIOS: boolean = isIOSDevice(),
   restingMinPx = 8,
   isWeChat: boolean = isWeChatBrowser(),
+  isStandalone: boolean = isStandalonePWA(),
+  filePickerOpened: boolean = hasIOSFilePickerOpenedInSession(),
 ): string {
   return computeComposerViewportPlacement({
     isKeyboardOpen,
     isIOS,
     isWeChat,
+    isStandalone,
+    filePickerOpened,
     restingMinPx,
     keyboardMinPx: restingMinPx,
     floatingMinPx: restingMinPx,

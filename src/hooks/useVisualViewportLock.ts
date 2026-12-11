@@ -1,5 +1,23 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import {
+  computeModalViewportLayout,
+  hasIOSFilePickerOpenedInSession,
+  subscribeIOSFilePickerOpened,
+  type ModalViewportLayout,
+} from '../lib/visualViewport';
+
+/**
+ * Reactively tracks whether an `<input type="file">` native picker has been opened in this
+ * session, allowing iOS Standalone PWA overlays to lift above the floating (^ v ✓) accessory bar
+ * immediately once WebKit enters its post-PHPicker visualViewport desync state.
+ */
+export function useIOSFilePickerOpened(): boolean {
+  return useSyncExternalStore(
+    subscribeIOSFilePickerOpened,
+    hasIOSFilePickerOpenedInSession,
+    () => false,
+  );
+}
 
 interface UseVisualViewportLockOptions {
   backdropRef: RefObject<HTMLDivElement | null>;

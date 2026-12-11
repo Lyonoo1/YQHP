@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { markIOSFilePickerOpened } from '../lib/visualViewport';
 
 interface UseImagePickerGuardOptions {
   fileInputRef: RefObject<HTMLInputElement | null>;
@@ -72,6 +73,7 @@ export function useImagePickerGuard({
   const markFileChangeHandled = useCallback(
     (hasFiles: boolean) => {
       clearFallbackTimer();
+      markIOSFilePickerOpened();
       const wasPicking = isPickingRef.current;
       isPickingRef.current = false;
       setIsPickingImage(false);
@@ -88,6 +90,7 @@ export function useImagePickerGuard({
     const input = fileInputRef.current;
     if (!input) return;
     clearFallbackTimer();
+    markIOSFilePickerOpened();
     isPickingRef.current = true;
     pickStartedAtRef.current = Date.now();
     setIsPickingImage(true);

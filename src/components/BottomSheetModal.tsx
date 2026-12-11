@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useVisualViewportLock } from '../hooks/useVisualViewportLock';
+import { useIOSFilePickerOpened, useVisualViewportLock } from '../hooks/useVisualViewportLock';
 import {
   computeBackdropOpacity,
   computeDragOffset,
@@ -10,6 +10,7 @@ import {
 import {
   IOS_FLOATING_ACCESSORY_OFFSET_PX,
   isIOSDevice,
+  isStandalonePWA,
   isWeChatBrowser,
   needsIOSAccessoryClearance,
 } from '../lib/visualViewport';
@@ -26,11 +27,16 @@ interface BottomSheetModalProps {
   dragDisabled?: boolean;
   /**
    * Renders the panel as a centered floating card inside the dimmed backdrop rather than
-   * pinning it to the bottom edge. On non-standalone iOS with keyboard open, reserves clearance
-   * on the transparent backdrop so iOS 26 floating (^ v ✓) capsules never overlap the card
-   * and no white bottom gap appears inside the card.
+   * pinning it to the bottom edge. When iOS 26's floating (^ v ✓) accessory bar overlaps
+   * visualViewport (Standalone PWA after `<input type="file">`), reserves clearance on the
+   * transparent backdrop so the capsule never overlaps the card.
    */
   floatingCard?: boolean;
+  /**
+   * Set true when the child manages its own floating composer lift (e.g. AiChatSheet) so
+   * BottomSheetModal does not double-pad the bottom of the panel.
+   */
+  handlesOwnKeyboardAccessory?: boolean;
   viewportSyncRef?: React.MutableRefObject<(() => void) | null>;
   onDismissAttempt?: () => void;
   onKeyboardChange?: (isOpen: boolean) => void;
@@ -68,6 +74,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   dismissDisabled = false,
   dragDisabled = false,
   floatingCard = false,
+  handlesOwnKeyboardAccessory = false,
   viewportSyncRef,
   onDismissAttempt,
   onKeyboardChange,
@@ -89,6 +96,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const pendingOffsetRef = useRef<number>(0);
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const filePickerOpened = useIOSFilePickerOpened();
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -376,7 +385,9 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   };
 
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
-  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && needsIOSAccessoryClearance(isIOS, isWeChat);
+  const needsAccessoryClearance =
+    isKeyboardOpen && needsIOSAccessoryClearance(isIOS, isWeChat, isStandalone, filePickerOpened);
+  const reserveFloatingAccessorySpace = floatingCard && needsAccessoryClearance;
 
   const backdropStyle: React.CSSProperties = {
     margin: 0,
@@ -412,7 +423,10 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ? { maxHeight: '100%' }
         : {
             maxHeight: '100%',
-            paddingBottom: '0px',
+            paddingBottom:
+              needsAccessoryClearance && !handlesOwnKeyboardAccessory
+                ? `${IOS_FLOATING_ACCESSORY_OFFSET_PX}px`
+                : '0px',
           }
       : {}),
   };

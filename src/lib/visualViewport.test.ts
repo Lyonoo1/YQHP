@@ -4,7 +4,12 @@ import {
   computeComposerViewportPlacement,
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
+  hasIOSFilePickerOpenedInSession,
+  IOS_FLOATING_ACCESSORY_OFFSET_PX,
+  markIOSFilePickerOpened,
   needsIOSAccessoryClearance,
+  resetIOSFilePickerOpenedForTest,
+  subscribeIOSFilePickerOpened,
 } from './visualViewport';
 
 test('computeModalViewportLayout keeps default inset-0 when no keyboard is open', () => {
@@ -70,13 +75,15 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat), Android and desktop', () => {
-  // iOS Standalone PWA + keyboard open -> visualViewport already ends above the (^ v ✓) bar, dock flush
+test('computeComposerViewportPlacement docks flush before file picker and floats above (^ v ✓) bar on iOS Standalone PWA after file picker', () => {
+  // iOS Standalone PWA BEFORE file picker -> visualViewport already ends above (^ v ✓), dock flush
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: true,
       isWeChat: false,
+      isStandalone: true,
+      filePickerOpened: false,
       restingMinPx: 8,
       keyboardMinPx: 8,
       floatingMinPx: 10,
@@ -88,12 +95,33 @@ test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat
     },
   );
 
-  // iOS WeChat + keyboard open -> WebView already ends above the accessory bar, dock flush
+  // iOS Standalone PWA AFTER file picker -> WebApp.app stops excluding (^ v ✓), float above it
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isWeChat: false,
+      isStandalone: true,
+      filePickerOpened: true,
+      restingMinPx: 8,
+      keyboardMinPx: 8,
+      floatingMinPx: 10,
+    }),
+    {
+      floating: true,
+      floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
+      paddingBottom: '10px',
+    },
+  );
+
+  // iOS WeChat (even after file picker) -> WebView still ends above accessory bar, dock flush
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: true,
       isWeChat: true,
+      isStandalone: false,
+      filePickerOpened: true,
       restingMinPx: 8,
     }),
     {
@@ -109,6 +137,8 @@ test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat
       isKeyboardOpen: true,
       isIOS: false,
       isWeChat: false,
+      isStandalone: true,
+      filePickerOpened: true,
       restingMinPx: 6,
     }),
     {
@@ -118,12 +148,14 @@ test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat
     },
   );
 
-  // Keyboard closed on any device -> docked with safe-area-inset-bottom
+  // Keyboard closed on iOS Standalone PWA (even after file picker) -> docked with safe-area-inset-bottom
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: false,
       isIOS: true,
       isWeChat: false,
+      isStandalone: true,
+      filePickerOpened: true,
       restingMinPx: 8,
     }),
     {
@@ -134,18 +166,42 @@ test('computeComposerViewportPlacement docks composer flush on iOS (PWA & WeChat
   );
 });
 
-test('needsIOSAccessoryClearance is disabled (visualViewport already excludes the accessory bar)', () => {
-  assert.equal(needsIOSAccessoryClearance(true, false), false);
-  assert.equal(needsIOSAccessoryClearance(true, true), false);
-  assert.equal(needsIOSAccessoryClearance(false, false), false);
+test('needsIOSAccessoryClearance activates only on iOS Standalone PWA after file picker opens', () => {
+  assert.equal(needsIOSAccessoryClearance(true, false, true, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, true), false);
+  assert.equal(needsIOSAccessoryClearance(true, true, false, true), false);
+  assert.equal(needsIOSAccessoryClearance(false, false, true, true), false);
+});
+
+test('markIOSFilePickerOpened notifies subscribers once and updates session flag', () => {
+  resetIOSFilePickerOpenedForTest();
+  assert.equal(hasIOSFilePickerOpenedInSession(), false);
+
+  let notifications = 0;
+  const unsubscribe = subscribeIOSFilePickerOpened(() => {
+    notifications += 1;
+  });
+
+  markIOSFilePickerOpened();
+  assert.equal(hasIOSFilePickerOpenedInSession(), true);
+  assert.equal(notifications, 1);
+
+  // Idempotent on repeat calls
+  markIOSFilePickerOpened();
+  assert.equal(notifications, 1);
+
+  unsubscribe();
+  resetIOSFilePickerOpenedForTest();
 });
 
 test('getComposerKeyboardPaddingBottom never returns a hardcoded 68px white bottom slab', () => {
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false), '6px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, false), '8px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, true), '8px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true, false, true), '8px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false, false, false), '6px');
   assert.equal(
-    getComposerKeyboardPaddingBottom(false, true, 6, false),
+    getComposerKeyboardPaddingBottom(false, true, 6, false, true, true),
     'max(6px, env(safe-area-inset-bottom, 0px))',
   );
 });

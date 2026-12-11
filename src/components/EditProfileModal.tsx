@@ -20,6 +20,7 @@ import {
   type LoadedAvatarSource,
   type PreparedAvatarUpload,
 } from '../lib/avatarUpload';
+import { markIOSFilePickerOpened } from '../lib/visualViewport';
 import {
   isUploadedAvatarPreset,
   normalizeUploadedAvatarPreset,
@@ -460,11 +461,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   // --- Avatar upload & crop handlers ---
   const triggerFilePicker = (target: 'main' | 'avatar') => {
     if (processingUpload || saving) return;
+    markIOSFilePickerOpened();
     fileUploadTargetRef.current = target;
     fileInputRef.current?.click();
   };
 
   const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    markIOSFilePickerOpened();
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;

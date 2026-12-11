@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
-import { useVisualViewportLock } from '../hooks/useVisualViewportLock';
+import { useIOSFilePickerOpened, useVisualViewportLock } from '../hooks/useVisualViewportLock';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import {
@@ -29,6 +29,7 @@ import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   computeComposerViewportPlacement,
   isIOSDevice,
+  isStandalonePWA,
   isWeChatBrowser,
 } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
@@ -184,6 +185,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   // VisualViewport keyboard synchronization via direct DOM updates (zero React re-renders during scroll)
   const isIOS = useMemo(() => isIOSDevice(), []);
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const filePickerOpened = useIOSFilePickerOpened();
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
     backdropRef,
@@ -194,11 +197,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         isKeyboardOpen,
         isIOS,
         isWeChat,
+        isStandalone,
+        filePickerOpened,
         restingMinPx: 8,
         keyboardMinPx: 8,
         floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isWeChat],
+    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened],
   );
 
   useEffect(() => {
@@ -290,10 +295,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const handleImagePickStart = useCallback(() => {
     dispatchComposer({ type: 'IMAGE_PICK_START' });
   }, []);
-  // iOS restores the keyboard on its own after the photo picker closes, but in Standalone PWA the
-  // restored keyboard's (^ v ✓) accessory bar is NOT subtracted from visualViewport, so it covers
-  // the composer's bottom row. Dismiss the restored keyboard (composer stays expanded via
-  // keepExpanded); the next user tap opens a fresh keyboard with correct viewport geometry.
+  // Dismiss any iOS auto-restored keyboard right after the photo picker closes so the user gets
+  // a clean view of their attached thumbnail before choosing to send or type; when they tap to
+  // type next, `markIOSFilePickerOpened` keeps the composer lifted above the (^ v ✓) bar.
   const dismissRestoredKeyboardAfterPick = useCallback(() => {
     if (!isIOS) return;
     const input = inputRef.current;
@@ -1698,14 +1702,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </section>
             </>
           )}
-          {composerPlacement.floating && <div className="h-[210px] shrink-0" aria-hidden="true" />}
+          {composerPlacement.floating && <div className="h-[260px] shrink-0" aria-hidden="true" />}
         </div>
 
-        {/* Subtle non-interactive bottom scrim when composer detaches above iOS floating (^ v ✓) capsules */}
+        {/* Soft non-interactive bottom frost scrim when composer detaches above iOS floating (^ v ✓) capsule */}
         {composerPlacement.floating ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-[55] h-[72px] bg-gradient-to-t from-black/[0.06] via-white/35 to-transparent"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-[55] h-[76px] bg-gradient-to-t from-white/95 via-white/80 to-transparent"
           />
         ) : null}
 
@@ -1721,7 +1725,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           onTouchCancelCapture={handleFooterPressEnd}
           className={
             composerPlacement.floating
-              ? 'absolute inset-x-2 z-[56] max-h-[calc(100%-116px)] overflow-y-auto no-scrollbar overscroll-y-contain rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 pt-2'
+              ? 'absolute inset-x-2 z-[56] max-h-[calc(100%-120px-env(safe-area-inset-top,0px))] overflow-y-auto no-scrollbar overscroll-y-contain rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 pt-2'
               : `shrink-0 max-h-[calc(100%-52px)] overflow-y-auto no-scrollbar overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
                   isKeyboardOpen ? 'pt-1.5' : 'pt-2'
                 }`
