@@ -12,6 +12,11 @@ import {
   recordIOSKeyboardHeightDrop,
   resetIOSFilePickerOpenedForTest,
   subscribeIOSFilePickerOpened,
+  classifySafariViewportExcludesAccessory,
+  clearSafariKeyboardViewportState,
+  isSafariViewportExcludingAccessory,
+  recordSafariKeyboardViewport,
+  resetSafariKeyboardViewportForTest,
 } from './visualViewport';
 
 test('computeModalViewportLayout keeps default inset-0 when no keyboard is open', () => {
@@ -285,4 +290,42 @@ test('getComposerKeyboardPaddingBottom returns compact padding when cleared and 
     getComposerKeyboardPaddingBottom(false, true, 6, false, false, true, false),
     'max(6px, env(safe-area-inset-bottom, 0px))',
   );
+});
+
+test('Safari two-state detector: keeps clearance until a taller settled keyboard viewport proves URL-pill state', () => {
+  resetSafariKeyboardViewportForTest();
+  // No reference yet -> safe default (keep clearance)
+  assert.equal(classifySafariViewportExcludesAccessory(undefined, 400), false);
+
+  // First open lands in URL-pill state A (400): no taller reference -> keep clearance
+  recordSafariKeyboardViewport(393, 400, true);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+
+  // State B (504) observed & settled -> becomes reference, still clearance
+  recordSafariKeyboardViewport(393, 504, true);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+
+  // Back to state A (400 <= 504 - 80) -> drop clearance
+  recordSafariKeyboardViewport(393, 400, false);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+
+  // Slightly taller keyboard in state B (460 > 504 - 80) -> keep clearance
+  recordSafariKeyboardViewport(393, 460, false);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+
+  // Unsettled animation frame never becomes the reference
+  recordSafariKeyboardViewport(393, 760, false);
+  recordSafariKeyboardViewport(393, 400, false);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+
+  // Different width (landscape) has its own reference -> safe default
+  recordSafariKeyboardViewport(852, 150, false);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+
+  // Keyboard closed -> reset to safe default
+  recordSafariKeyboardViewport(393, 400, false);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+  clearSafariKeyboardViewportState();
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+  resetSafariKeyboardViewportForTest();
 });

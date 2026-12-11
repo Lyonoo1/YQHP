@@ -38,10 +38,10 @@ export interface ComposerViewportPlacementOptions {
    */
   accessoryInsetRecovered?: boolean;
   /**
-   * Opt-in for full-screen overlays that extend a solid filler below the visual viewport
-   * (PlayerDetailSheet). Field-verified on iOS 26 Safari (non-standalone): visualViewport already
-   * ends ABOVE the floating URL pill + (^ v ✓) bar, so the extra clearance only renders as an empty
-   * white band. When true, iOS Safari (non-standalone) gets the compact `keyboardMinPx` padding.
+   * True only when iOS Safari (non-standalone) is detected to be in the "URL pill shown" keyboard
+   * state (see `recordSafariKeyboardViewport`): visualViewport already ends ABOVE the floating URL
+   * pill + (^ v ✓) bar, so the extra clearance would render as an empty white band. In the other
+   * Safari state (no URL pill) the bar overlaps visualViewport and clearance is kept.
    * Standalone PWA / WeChat behaviour is unchanged.
    */
   safariViewportExcludesAccessory?: boolean;
@@ -187,6 +187,109 @@ export function resetIOSFilePickerOpenedForTest(): void {
   iosFilePickerOpenedInSession = false;
   prePickerKeyboardDrop = null;
   postPickerAccessoryInsetRecovered = false;
+}
+
+/*
+ * iOS 26 Safari (non-standalone tab) has TWO keyboard-open states, field-verified by screenshots:
+ *  A) Floating URL pill shown above the keyboard -> visualViewport ends ABOVE pill + (^ v ✓) bar.
+ *     Extra clearance here only renders as an empty white band.
+ *  B) No URL pill -> visualViewport reaches the keyboard top and the (^ v ✓) bar overlaps its
+ *     bottom ~60px. Clearance is REQUIRED or the action row is hidden.
+ * With the same keyboard, state A's visualViewport is ~100pt shorter than state B's. We remember
+ * the largest *settled* keyboard-open visualViewport height per viewport width (state B, or the
+ * smallest keyboard) and treat the current state as A only when it is clearly shorter.
+ * Unknown / ambiguous -> state B (keep clearance): worst case is a blank band, never a hidden button.
+ */
+export const SAFARI_URL_PILL_DROP_THRESHOLD_PX = 80;
+const SAFARI_KB_STORAGE_KEY = 'yqhp:safari-kb-vv-max:v1';
+let safariKbMaxByWidth: Record<string, number> | null = null;
+let safariViewportExcludesAccessoryNow = false;
+const safariKbListeners = new Set<() => void>();
+
+function loadSafariKbMax(): Record<string, number> {
+  if (safariKbMaxByWidth) return safariKbMaxByWidth;
+  safariKbMaxByWidth = {};
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SAFARI_KB_STORAGE_KEY) : null;
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) safariKbMaxByWidth[k] = v;
+      }
+    }
+  } catch {
+    // ignore storage errors (private mode etc.)
+  }
+  return safariKbMaxByWidth;
+}
+
+function setSafariViewportExcludesAccessory(next: boolean): void {
+  if (next === safariViewportExcludesAccessoryNow) return;
+  safariViewportExcludesAccessoryNow = next;
+  for (const listener of safariKbListeners) listener();
+}
+
+/**
+ * Pure classifier: true (state A, URL pill shown, no clearance needed) only when a reference
+ * settled keyboard-open height exists and the current height is clearly shorter than it.
+ */
+export function classifySafariViewportExcludesAccessory(
+  referenceMaxHeight: number | undefined,
+  currentHeight: number,
+): boolean {
+  if (typeof referenceMaxHeight !== 'number' || !Number.isFinite(referenceMaxHeight)) return false;
+  if (!Number.isFinite(currentHeight) || currentHeight <= 0) return false;
+  return currentHeight <= referenceMaxHeight - SAFARI_URL_PILL_DROP_THRESHOLD_PX;
+}
+
+/**
+ * Feeds a keyboard-open visualViewport sample (iOS Safari tab only). Only `settled` samples
+ * (unchanged for a while) update the reference, so keyboard open/close animation frames can't
+ * inflate it.
+ */
+export function recordSafariKeyboardViewport(
+  viewportWidth: number,
+  visualHeight: number,
+  settled: boolean,
+): void {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return;
+  if (!Number.isFinite(visualHeight) || visualHeight <= 0) return;
+  const store = loadSafariKbMax();
+  const key = String(Math.round(viewportWidth));
+  const rounded = Math.round(visualHeight);
+  if (settled && (store[key] === undefined || rounded > store[key])) {
+    store[key] = rounded;
+    try {
+      localStorage.setItem(SAFARI_KB_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  setSafariViewportExcludesAccessory(
+    classifySafariViewportExcludesAccessory(store[key], rounded),
+  );
+}
+
+/** Keyboard closed: drop back to the safe default (keep clearance) for the next open. */
+export function clearSafariKeyboardViewportState(): void {
+  setSafariViewportExcludesAccessory(false);
+}
+
+export function isSafariViewportExcludingAccessory(): boolean {
+  return safariViewportExcludesAccessoryNow;
+}
+
+export function subscribeSafariViewportExcludesAccessory(listener: () => void): () => void {
+  safariKbListeners.add(listener);
+  return () => {
+    safariKbListeners.delete(listener);
+  };
+}
+
+/** For automated tests only. */
+export function resetSafariKeyboardViewportForTest(): void {
+  safariKbMaxByWidth = {};
+  safariViewportExcludesAccessoryNow = false;
 }
 
 /**

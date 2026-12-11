@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import {
+  clearSafariKeyboardViewportState,
   computeModalViewportLayout,
   hasIOSFilePickerOpenedInSession,
   isIOSAccessoryInsetRecovered,
+  isIOSDevice,
+  isSafariViewportExcludingAccessory,
+  isStandalonePWA,
+  isWeChatBrowser,
   recordIOSKeyboardHeightDrop,
+  recordSafariKeyboardViewport,
   subscribeIOSFilePickerOpened,
+  subscribeSafariViewportExcludesAccessory,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
 
@@ -57,6 +64,18 @@ export function useIOSAccessoryInsetRecovered(): boolean {
   return useSyncExternalStore(
     subscribeIOSFilePickerOpened,
     isIOSAccessoryInsetRecovered,
+    () => false,
+  );
+}
+
+/**
+ * Reactively tracks whether iOS Safari (non-standalone tab) is currently in the "URL pill shown"
+ * keyboard state where visualViewport already ends above the (^ v ✓) bar.
+ */
+export function useSafariViewportExcludesAccessory(): boolean {
+  return useSyncExternalStore(
+    subscribeSafariViewportExcludesAccessory,
+    isSafariViewportExcludingAccessory,
     () => false,
   );
 }
@@ -119,6 +138,10 @@ export function useVisualViewportLock({
     let lastAppliedTop = -1;
     let lastAppliedHeight = -1;
     let lastAppliedKbd = false;
+    const isSafariTab = isIOSDevice() && !isWeChatBrowser() && !isStandalonePWA();
+    const SAFARI_SETTLE_MS = 250;
+    let safariSampleHeight = -1;
+    let safariSampleSince = 0;
 
     const clearBlurRecoveryTimer = () => {
       if (blurRecoveryTimer !== null) {
@@ -196,6 +219,30 @@ export function useVisualViewportLock({
 
       if (next.isKeyboardOpen) {
         recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight);
+      }
+
+      if (isSafariTab) {
+        if (next.isKeyboardOpen) {
+          const now = Date.now();
+          if (Math.abs(visualHeight - safariSampleHeight) > 2) {
+            safariSampleHeight = visualHeight;
+            safariSampleSince = now;
+            // Re-sample once the value has had time to settle (keyboard / URL pill animation).
+            timers.push(window.setTimeout(schedule, SAFARI_SETTLE_MS + 60));
+          }
+          recordSafariKeyboardViewport(
+            vv?.width ?? curW,
+            visualHeight,
+            // Reference only from a settled, focused, full-height keyboard (drop >= 200px) so
+            // animation frames or iOS stuck-viewport glitches can never become the reference.
+            now - safariSampleSince >= SAFARI_SETTLE_MS &&
+              isEditableActiveElement() &&
+              baselineHeightRef.current - visualHeight >= 200,
+          );
+        } else {
+          safariSampleHeight = -1;
+          clearSafariKeyboardViewportState();
+        }
       }
 
       applyBackdropBox(next);

@@ -15,6 +15,7 @@ import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
 import {
   useIOSAccessoryInsetRecovered,
+  useSafariViewportExcludesAccessory,
   useIOSFilePickerOpened,
   useVisualViewportLock,
 } from '../hooks/useVisualViewportLock';
@@ -192,6 +193,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
+  const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
     backdropRef,
@@ -205,11 +207,19 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         isStandalone,
         filePickerOpened,
         accessoryInsetRecovered,
-        safariViewportExcludesAccessory: true,
+        safariViewportExcludesAccessory,
         restingMinPx: 8,
         keyboardMinPx: 8,
       }),
-    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened, accessoryInsetRecovered],
+    [
+      isKeyboardOpen,
+      isIOS,
+      isWeChat,
+      isStandalone,
+      filePickerOpened,
+      accessoryInsetRecovered,
+      safariViewportExcludesAccessory,
+    ],
   );
 
   useEffect(() => {
