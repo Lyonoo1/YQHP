@@ -1733,6 +1733,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </span>
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setReplyTarget(null)}
                 aria-label="取消回复"
                 className="p-0.5 text-[#6B7280] hover:text-[#141518] shrink-0"
@@ -1793,6 +1794,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   <span className="truncate">{aiAssistError}</span>
                   <button
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => void fetchAiCommentAssist(true)}
                     className="text-[#C60100] font-semibold shrink-0 hover:underline"
                   >

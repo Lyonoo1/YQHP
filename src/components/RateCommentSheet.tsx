@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, ImagePlus, X } from 'lucide-react';
 import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { shouldBlockOverlayDismiss } from '../lib/composerState';
 import { track, usePageView } from '../lib/track';
+import { isIOSDevice } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   applyQuickCommentSentence,
@@ -81,12 +82,24 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const playerMyStarsRef = useRef(player.myStars ?? null);
   playerMyStarsRef.current = player.myStars ?? null;
 
+  const isIOS = useMemo(() => isIOSDevice(), []);
+
   const handleViewportResync = useCallback(() => {
     viewportSyncRef.current?.();
   }, []);
 
+  const dismissRestoredKeyboardAfterPick = useCallback(() => {
+    if (!isIOS) return;
+    const input = inputRef.current;
+    if (input && document.activeElement === input) {
+      input.blur();
+    }
+  }, [isIOS]);
+
   const { isPickingImage, triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
     fileInputRef,
+    onPickChange: dismissRestoredKeyboardAfterPick,
+    onPickCancel: dismissRestoredKeyboardAfterPick,
     onViewportResync: handleViewportResync,
   });
 
@@ -384,6 +397,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
 
           <button
             type="submit"
+            onMouseDown={(e) => e.preventDefault()}
             disabled={!canSubmit}
             className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A60100] active:scale-95 disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF] text-white text-[13px] font-semibold transition-colors shrink-0"
           >

@@ -3,7 +3,13 @@ import {
   computeModalViewportLayout,
   hasIOSFilePickerOpenedInSession,
   isIOSAccessoryInsetRecovered,
+  isIOSDevice,
+  isIOSSafariFloatingAccessoryBrowser,
+  isIPadDevice,
+  isStandalonePWA,
+  isWeChatBrowser,
   recordIOSKeyboardHeightDrop,
+  resolveSessionBaselineHeight,
   subscribeIOSFilePickerOpened,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
@@ -86,12 +92,6 @@ export function useVisualViewportLock({
   applyKeyboardTopPadding = false,
   onKeyboardChange,
 }: UseVisualViewportLockOptions): UseVisualViewportLockResult {
-  const baselineHeightRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerHeight : 0,
-  );
-  const baselineWidthRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerWidth : 0,
-  );
   const onKeyboardChangeRef = useRef(onKeyboardChange);
   onKeyboardChangeRef.current = onKeyboardChange;
   const scheduleFocusSyncRef = useRef<(() => void) | null>(null);
@@ -99,11 +99,20 @@ export function useVisualViewportLock({
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const vv = window.visualViewport;
+    const curW = window.innerWidth;
+    const curH = window.innerHeight;
+    const visualHeight = vv?.height ?? curH;
+    const baselineHeight = resolveSessionBaselineHeight({
+      layoutWidth: curW,
+      layoutHeight: curH,
+      visualHeight,
+      hasEditableFocus: isEditableActiveElement(),
+    });
     return computeModalViewportLayout({
-      layoutHeight: window.innerHeight,
-      visualHeight: vv?.height ?? window.innerHeight,
+      layoutHeight: curH,
+      visualHeight,
       visualOffsetTop: vv?.offsetTop ?? 0,
-      baselineHeight: window.innerHeight,
+      baselineHeight,
     }).isKeyboardOpen;
   });
   const prevKeyboardOpenRef = useRef<boolean>(isKeyboardOpen);
@@ -166,22 +175,23 @@ export function useVisualViewportLock({
       rafId = 0;
       const curW = window.innerWidth;
       const curH = window.innerHeight;
-      if (Math.abs(curW - baselineWidthRef.current) > 40) {
-        baselineWidthRef.current = curW;
-        baselineHeightRef.current = curH;
-      } else if (curH > baselineHeightRef.current) {
-        baselineHeightRef.current = curH;
-      }
-
       const visualHeight = vv?.height ?? curH;
+      const hasFocus = isEditableActiveElement();
+      const baselineHeight = resolveSessionBaselineHeight({
+        layoutWidth: curW,
+        layoutHeight: curH,
+        visualHeight,
+        hasEditableFocus: hasFocus,
+      });
+
       const rawNext = computeModalViewportLayout({
         layoutHeight: curH,
         visualHeight,
         visualOffsetTop: vv?.offsetTop ?? 0,
-        baselineHeight: baselineHeightRef.current,
+        baselineHeight,
       });
 
-      if (!rawNext.isKeyboardOpen || isEditableActiveElement()) {
+      if (!rawNext.isKeyboardOpen || hasFocus) {
         forceKeyboardClosed = false;
       }
 
@@ -195,7 +205,18 @@ export function useVisualViewportLock({
         : rawNext;
 
       if (next.isKeyboardOpen) {
-        recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight);
+        const tracksWebKitPickerInset =
+          isStandalonePWA() ||
+          (isIOSDevice() &&
+            !isIPadDevice() &&
+            !isWeChatBrowser() &&
+            !isIOSSafariFloatingAccessoryBrowser());
+        recordIOSKeyboardHeightDrop(
+          curW,
+          baselineHeight - visualHeight,
+          tracksWebKitPickerInset,
+          baselineHeight,
+        );
       }
 
       applyBackdropBox(next);
@@ -204,7 +225,10 @@ export function useVisualViewportLock({
         prevKeyboardOpenRef.current = next.isKeyboardOpen;
         setIsKeyboardOpen(next.isKeyboardOpen);
         onKeyboardChangeRef.current?.(next.isKeyboardOpen);
-        if (!next.isKeyboardOpen && (window.scrollY > 0 || (vv?.offsetTop ?? 0) > 1)) {
+        if (
+          !next.isKeyboardOpen &&
+          (window.scrollY > 0 || window.scrollX > 0 || (vv?.offsetTop ?? 0) > 1)
+        ) {
           window.scrollTo(0, 0);
         }
       }
@@ -251,6 +275,7 @@ export function useVisualViewportLock({
 
     scheduleFocusSyncRef.current = scheduleFocusSync;
     sync();
+    const unsubscribePicker = subscribeIOSFilePickerOpened(schedule);
     vv?.addEventListener('resize', schedule);
     vv?.addEventListener('scroll', schedule);
     window.addEventListener('resize', schedule);
@@ -261,6 +286,7 @@ export function useVisualViewportLock({
 
     return () => {
       scheduleFocusSyncRef.current = null;
+      unsubscribePicker();
       clearBlurRecoveryTimer();
       if (rafId) window.cancelAnimationFrame(rafId);
       for (const t of timers) window.clearTimeout(t);
