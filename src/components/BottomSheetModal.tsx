@@ -214,12 +214,20 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       timers.push(window.setTimeout(scheduleSync, 320));
     };
 
+    const handleVisibilityOrPageShow = () => {
+      if (document.visibilityState !== 'hidden') {
+        scheduleFocusSync();
+      }
+    };
+
     syncViewport();
     vv?.addEventListener('resize', scheduleSync);
     vv?.addEventListener('scroll', scheduleSync);
     window.addEventListener('resize', scheduleSync);
     window.addEventListener('focusin', scheduleFocusSync);
     window.addEventListener('focusout', scheduleFocusSync);
+    window.addEventListener('pageshow', handleVisibilityOrPageShow);
+    document.addEventListener('visibilitychange', handleVisibilityOrPageShow);
     return () => {
       if (syncRaf) window.cancelAnimationFrame(syncRaf);
       for (const t of timers) window.clearTimeout(t);
@@ -228,6 +236,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       window.removeEventListener('resize', scheduleSync);
       window.removeEventListener('focusin', scheduleFocusSync);
       window.removeEventListener('focusout', scheduleFocusSync);
+      window.removeEventListener('pageshow', handleVisibilityOrPageShow);
+      document.removeEventListener('visibilitychange', handleVisibilityOrPageShow);
     };
   }, [onKeyboardChange]);
 

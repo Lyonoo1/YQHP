@@ -20,6 +20,7 @@ import {
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
   isIOSDevice,
+  isStandalonePWA,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
@@ -180,6 +181,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     typeof window !== 'undefined' ? window.innerWidth : 0,
   );
   const isIOS = useMemo(() => isIOSDevice(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const syncViewportRef = useRef<(() => void) | null>(null);
+  const prevKeyboardOpenRef = useRef<boolean>(false);
   const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
     if (typeof window === 'undefined') {
       return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
@@ -222,6 +226,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           ? prev
           : next,
       );
+      if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
+        prevKeyboardOpenRef.current = next.isKeyboardOpen;
+        if (!next.isKeyboardOpen && window.scrollY > 0) {
+          window.scrollTo(0, 0);
+        }
+      }
     };
     const schedule = () => {
       if (!rafId) rafId = window.requestAnimationFrame(sync);
@@ -231,13 +241,22 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       timers.push(window.setTimeout(schedule, 120));
       timers.push(window.setTimeout(schedule, 320));
     };
+    const handleVisibilityOrPageShow = () => {
+      if (document.visibilityState !== 'hidden') {
+        scheduleFocusSync();
+      }
+    };
+    syncViewportRef.current = scheduleFocusSync;
     sync();
     vv?.addEventListener('resize', schedule);
     vv?.addEventListener('scroll', schedule);
     window.addEventListener('resize', schedule);
     window.addEventListener('focusin', scheduleFocusSync);
     window.addEventListener('focusout', scheduleFocusSync);
+    window.addEventListener('pageshow', handleVisibilityOrPageShow);
+    document.addEventListener('visibilitychange', handleVisibilityOrPageShow);
     return () => {
+      syncViewportRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
       for (const t of timers) window.clearTimeout(t);
       vv?.removeEventListener('resize', schedule);
@@ -245,6 +264,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       window.removeEventListener('resize', schedule);
       window.removeEventListener('focusin', scheduleFocusSync);
       window.removeEventListener('focusout', scheduleFocusSync);
+      window.removeEventListener('pageshow', handleVisibilityOrPageShow);
+      document.removeEventListener('visibilitychange', handleVisibilityOrPageShow);
     };
   }, []);
 
@@ -340,6 +361,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setQuickTags(fresh);
   }, [player.id]);
 
+  const isComposerKeyboardActive =
+    viewportLayout.isKeyboardOpen || (isComposerFocused && isIOS && !isStandalone);
+
   const isComposerExpanded =
     isComposerFocused ||
     Boolean(replyTarget) ||
@@ -355,10 +379,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const el = inputRef.current;
     if (!el) return;
     const minH = isComposerExpanded ? 44 : 36;
-    const maxH = isComposerExpanded ? 104 : 36;
+    const maxH = isComposerExpanded ? (isComposerKeyboardActive ? 76 : 104) : 36;
     el.style.height = 'auto';
     el.style.height = `${Math.min(Math.max(el.scrollHeight, minH), maxH)}px`;
-  }, [composerText, isComposerExpanded]);
+  }, [composerText, isComposerExpanded, isComposerKeyboardActive]);
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
@@ -821,12 +845,18 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       onToast(`每条最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张配图`);
       return;
     }
+    // Dismiss software keyboard cleanly before opening iOS native photo picker
+    // to avoid WKWebView viewport/focus desync when returning from the sheet.
+    inputRef.current?.blur();
     fileInputRef.current?.click();
   };
 
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0) {
+      syncViewportRef.current?.();
+      return;
+    }
     const remaining = Math.max(
       0,
       COMMENT_IMAGE_MAX_COUNT - composerImages.length - uploadingImageCount,
@@ -834,6 +864,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const batchCount = Math.min(files.length, remaining);
     if (batchCount <= 0) {
       e.target.value = '';
+      syncViewportRef.current?.();
       return;
     }
     setUploadingImageCount((c) => c + batchCount);
@@ -848,6 +879,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     } finally {
       setUploadingImageCount((c) => Math.max(0, c - batchCount));
       e.target.value = '';
+      syncViewportRef.current?.();
     }
   };
 
@@ -1410,7 +1442,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Scrollable Content */}
         <div
           ref={detailScrollRef}
-          className="flex-1 overflow-y-auto app-scroll bg-white scroll-pt-12 sheet-scroll-layer will-change-transform"
+          className="flex-1 min-h-0 overflow-y-auto app-scroll bg-white scroll-pt-12 sheet-scroll-layer will-change-transform"
         >
           {/* Ultra-Compact 园区红 Scorecard (maximizes visible comments above the fold) */}
           <section className="px-3 pt-1.5 pb-2 bg-white">
@@ -1588,12 +1620,15 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
         {/* Compact Sticky Bottom Comment / Reply Composer Bar */}
         <footer
-          className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 pt-2"
+          className={`shrink-0 max-h-[calc(100%-52px)] overflow-y-auto bg-white border-t border-[#ECEEF2] px-3 ${
+            isComposerKeyboardActive ? 'pt-1.5' : 'pt-2'
+          }`}
           style={{
             paddingBottom: getComposerKeyboardPaddingBottom(
-              viewportLayout.isKeyboardOpen,
+              isComposerKeyboardActive,
               isIOS,
               8,
+              isStandalone,
             ),
           }}
         >
@@ -1737,6 +1772,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             images={composerImages}
             uploadingCount={uploadingImageCount}
             disabled={submittingComment}
+            compact={isComposerKeyboardActive}
             onRemove={(filename) =>
               setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
             }
@@ -1754,7 +1790,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
           <form
             onSubmit={handleSubmitComposer}
-            className={isComposerExpanded ? 'space-y-2' : 'flex items-center gap-1.5'}
+            className={isComposerExpanded ? (isComposerKeyboardActive ? 'space-y-1.5' : 'space-y-2') : 'flex items-center gap-1.5'}
           >
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
@@ -1796,7 +1832,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   composerText.length > 0 ? 'pr-8' : 'pr-3.5'
                 } border text-[#141518] resize-none overflow-y-auto focus:outline-none transition-colors ${
                   isComposerExpanded
-                    ? 'min-h-[44px] max-h-[104px] py-2.5 rounded-[14px] bg-white border-[#C60100]/45 text-[14.5px] leading-[1.45]'
+                    ? `min-h-[44px] ${
+                        isComposerKeyboardActive ? 'max-h-[76px]' : 'max-h-[104px]'
+                      } py-2.5 rounded-[14px] bg-white border-[#C60100]/45 text-[14.5px] leading-[1.45]`
                     : 'h-[36px] min-h-[36px] max-h-[36px] py-[8px] rounded-[18px] bg-[#F5F6F8] border-transparent text-[13px] leading-[1.45] overflow-hidden'
                 }`}
               />

@@ -14,7 +14,7 @@ export interface ModalViewportLayout {
 
 const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
-export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 64;
+export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 68;
 
 /**
  * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders

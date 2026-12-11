@@ -19,6 +19,11 @@ import {
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
+  getComposerKeyboardPaddingBottom,
+  isIOSDevice,
+  isStandalonePWA,
+} from '../lib/visualViewport';
+import {
   loadAiChatHistory,
   saveAiChatHistory,
   type AiLocalChatMessage,
@@ -99,6 +104,9 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const isIOS = useMemo(() => isIOSDevice(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
   const [openingLlmItems, setOpeningLlmItems] = useState<AiPromptSuggestion[]>([]);
@@ -2011,7 +2019,17 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       </div>
 
       {/* Pure White Floating Composer Dock */}
-      <div className="relative z-10 px-3.5 pt-2 pb-3 bg-white shrink-0">
+      <div
+        className="relative z-10 px-3.5 pt-2 bg-white shrink-0"
+        style={{
+          paddingBottom: getComposerKeyboardPaddingBottom(
+            isKeyboardOpen || (isInputFocused && isIOS && !isStandalone),
+            isIOS,
+            12,
+            isStandalone,
+          ),
+        }}
+      >
         <div className={isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}>
           {aiStatus.userDisabled ? (
             <div className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-3.5 py-3 text-xs text-[#C60100] font-medium text-center">
@@ -2028,6 +2046,8 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 rows={1}
                 value={input}
                 maxLength={1000}
+                onFocus={() => setIsInputFocused(true)}
+                onBlur={() => setIsInputFocused(false)}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {

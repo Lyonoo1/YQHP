@@ -3,7 +3,11 @@ import { Eye, EyeOff, ImagePlus, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { track, usePageView } from '../lib/track';
-import { getComposerKeyboardPaddingBottom, isIOSDevice } from '../lib/visualViewport';
+import {
+  getComposerKeyboardPaddingBottom,
+  isIOSDevice,
+  isStandalonePWA,
+} from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   applyQuickCommentSentence,
@@ -59,6 +63,9 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [isFocused, setIsFocused] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const isIOS = useMemo(() => isIOSDevice(), []);
+  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const isComposerKeyboardActive =
+    isKeyboardOpen || (isFocused && isIOS && !isStandalone);
   const placeholderText = isSelfCard
     ? `给 ${player.nickname} 留下一句场边回应或复盘...`
     : getCommentInputPlaceholder(player.id, currentDate);
@@ -105,6 +112,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
       onToast(`每条评论最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张图片`);
       return;
     }
+    inputRef.current?.blur();
     fileInputRef.current?.click();
   };
 
@@ -218,12 +226,13 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     >
       <form
         onSubmit={handleSubmit}
-        className="px-3.5 pt-3 pb-2.5 space-y-2.5"
+        className="px-3.5 pt-3 pb-2.5 space-y-2.5 overflow-y-auto"
         style={{
           paddingBottom: getComposerKeyboardPaddingBottom(
-            isKeyboardOpen,
+            isComposerKeyboardActive,
             isIOS,
             10,
+            isStandalone,
           ),
         }}
       >
@@ -308,6 +317,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
           images={uploadedImages}
           uploadingCount={uploadingImageCount}
           disabled={submitting}
+          compact={isComposerKeyboardActive}
           onRemove={(filename) =>
             setUploadedImages((prev) => prev.filter((img) => img.filename !== filename))
           }

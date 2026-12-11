@@ -268,6 +268,7 @@ interface CommentComposerImageStripProps {
   images: CommentImageRecord[];
   uploadingCount: number;
   disabled?: boolean;
+  compact?: boolean;
   onRemove: (filename: string) => void;
   onTriggerAdd: () => void;
 }
@@ -276,18 +277,20 @@ export const CommentComposerImageStrip: React.FC<CommentComposerImageStripProps>
   images,
   uploadingCount,
   disabled = false,
+  compact = false,
   onRemove,
   onTriggerAdd,
 }) => {
   const total = images.length + uploadingCount;
   if (total === 0) return null;
+  const tileSizeClass = compact ? 'w-11 h-11 rounded-lg' : 'w-14 h-14 rounded-xl';
 
   return (
-    <div className="mb-2 flex items-center gap-2 overflow-x-auto pb-0.5">
+    <div className={`${compact ? 'mb-1.5 gap-1.5' : 'mb-2 gap-2'} flex items-center overflow-x-auto pb-0.5`}>
       {images.map((img, idx) => (
         <div
           key={img.filename}
-          className="relative w-14 h-14 rounded-xl overflow-hidden bg-[#F5F6F8] border border-black/[0.07] shrink-0 group"
+          className={`relative ${tileSizeClass} overflow-hidden bg-[#F5F6F8] border border-black/[0.07] shrink-0 group`}
         >
           <img
             src={resolveCommentImageSrc(img.filename)}
@@ -311,7 +314,7 @@ export const CommentComposerImageStrip: React.FC<CommentComposerImageStripProps>
       {Array.from({ length: uploadingCount }).map((_, idx) => (
         <div
           key={`uploading-${idx}`}
-          className="w-14 h-14 rounded-xl bg-[#F5F6F8] border border-dashed border-[#D1D5DB] flex items-center justify-center shrink-0"
+          className={`${tileSizeClass} bg-[#F5F6F8] border border-dashed border-[#D1D5DB] flex items-center justify-center shrink-0`}
           aria-label="图片上传中"
         >
           <Loader2 className="w-4 h-4 text-[#C60100] animate-spin" />
@@ -325,9 +328,9 @@ export const CommentComposerImageStrip: React.FC<CommentComposerImageStripProps>
           onMouseDown={(e) => e.preventDefault()}
           onClick={onTriggerAdd}
           aria-label="继续添加图片"
-          className="w-14 h-14 rounded-xl bg-[#F8F9FB] hover:bg-[#F0F2F5] border border-dashed border-[#D1D5DB] text-[#6B7280] flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40"
+          className={`${tileSizeClass} bg-[#F8F9FB] hover:bg-[#F0F2F5] border border-dashed border-[#D1D5DB] text-[#6B7280] flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40`}
         >
-          <ImagePlus className="w-4 h-4" />
+          <ImagePlus className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
           <span className="text-[10px] tabular-nums">
             {total}/{COMMENT_IMAGE_MAX_COUNT}
           </span>
