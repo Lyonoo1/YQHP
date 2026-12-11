@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, ImagePlus, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { track, usePageView } from '../lib/track';
+import { getComposerKeyboardPaddingBottom, isIOSDevice } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   applyQuickCommentSentence,
@@ -55,6 +56,12 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [uploadedImages, setUploadedImages] = useState<CommentImageRecord[]>([]);
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
+  const isIOS = useMemo(() => isIOSDevice(), []);
+  const placeholderText = isSelfCard
+    ? `给 ${player.nickname} 留下一句场边回应或复盘...`
+    : getCommentInputPlaceholder(player.id, currentDate);
   const [quickTags, setQuickTags] = useState<string[]>(() =>
     sampleHotCommentTags({ count: 6, stars: player.myStars ?? null }),
   );
@@ -213,9 +220,11 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
         onSubmit={handleSubmit}
         className="px-3.5 pt-3 pb-2.5 space-y-2.5"
         style={{
-          paddingBottom: isKeyboardOpen
-            ? '10px'
-            : 'max(12px, env(safe-area-inset-bottom, 0px))',
+          paddingBottom: getComposerKeyboardPaddingBottom(
+            isKeyboardOpen || (isFocused && isIOS),
+            isIOS,
+            10,
+          ),
         }}
       >
         {/* Strict Single-Line Hot Comment Tags (zero wrap, zero horizontal scroll) */}
@@ -241,6 +250,15 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             id="quick-card-comment-input"
             autoFocus={autoFocusComment}
             value={commentText}
+            aria-placeholder={placeholderText}
+            placeholder=""
+            onFocus={() => setIsFocused(true)}
+            onBlur={() => {
+              setIsFocused(false);
+              setIsComposing(false);
+            }}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
             onChange={(e) => {
               setCommentText(e.target.value);
               if (autoQuickPick && e.target.value.trim() !== autoQuickPick.sentence) {
@@ -255,15 +273,18 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             }}
             maxLength={200}
             rows={2}
-            placeholder={
-              isSelfCard
-                ? `给 ${player.nickname} 留下一句场边回应或复盘...`
-                : getCommentInputPlaceholder(player.id, currentDate)
-            }
-            className={`w-full bg-transparent text-[14px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none focus:outline-none ${
+            className={`w-full bg-transparent text-[14.5px] leading-[1.45] text-[#141518] resize-none focus:outline-none ${
               commentText.length > 0 ? 'pr-6' : ''
             }`}
           />
+          {commentText.length === 0 && !isComposing && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute left-3 right-3 top-2 text-[14.5px] leading-[1.45] text-[#9CA3AF] truncate whitespace-nowrap"
+            >
+              {placeholderText}
+            </span>
+          )}
           {commentText.length > 0 && (
             <button
               type="button"

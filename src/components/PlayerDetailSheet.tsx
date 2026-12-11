@@ -16,7 +16,12 @@ import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import type { ShowToastFn } from '../lib/toast';
 import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
-import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
+import {
+  computeModalViewportLayout,
+  getComposerKeyboardPaddingBottom,
+  isIOSDevice,
+  type ModalViewportLayout,
+} from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   getCommentInputPlaceholder,
@@ -171,6 +176,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const baselineHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 0,
   );
+  const baselineWidthRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 0,
+  );
+  const isIOS = useMemo(() => isIOSDevice(), []);
   const [viewportLayout, setViewportLayout] = useState<ModalViewportLayout>(() => {
     if (typeof window === 'undefined') {
       return { isKeyboardOpen: false, shouldLockViewport: false, top: 0, height: 0 };
@@ -188,10 +197,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
     let rafId = 0;
+    const timers: number[] = [];
     const sync = () => {
       rafId = 0;
+      const curW = window.innerWidth;
       const curH = window.innerHeight;
-      if (curH > baselineHeightRef.current) baselineHeightRef.current = curH;
+      if (Math.abs(curW - baselineWidthRef.current) > 40) {
+        baselineWidthRef.current = curW;
+        baselineHeightRef.current = curH;
+      } else if (curH > baselineHeightRef.current) {
+        baselineHeightRef.current = curH;
+      }
       const next = computeModalViewportLayout({
         layoutHeight: curH,
         visualHeight: vv?.height ?? curH,
@@ -210,15 +226,25 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const schedule = () => {
       if (!rafId) rafId = window.requestAnimationFrame(sync);
     };
+    const scheduleFocusSync = () => {
+      schedule();
+      timers.push(window.setTimeout(schedule, 120));
+      timers.push(window.setTimeout(schedule, 320));
+    };
     sync();
     vv?.addEventListener('resize', schedule);
     vv?.addEventListener('scroll', schedule);
     window.addEventListener('resize', schedule);
+    window.addEventListener('focusin', scheduleFocusSync);
+    window.addEventListener('focusout', scheduleFocusSync);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      for (const t of timers) window.clearTimeout(t);
       vv?.removeEventListener('resize', schedule);
       vv?.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
+      window.removeEventListener('focusin', scheduleFocusSync);
+      window.removeEventListener('focusout', scheduleFocusSync);
     };
   }, []);
 
@@ -243,6 +269,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
+  const [isComposerFocused, setIsComposerFocused] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
   const [replyTarget, setReplyTarget] = useState<{
     commentId: string;
     replyToUserId?: string;
@@ -312,12 +340,25 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setQuickTags(fresh);
   }, [player.id]);
 
+  const isComposerExpanded =
+    isComposerFocused ||
+    Boolean(replyTarget) ||
+    composerText.length > 0 ||
+    composerImages.length > 0 ||
+    uploadingImageCount > 0;
+
+  const composerPlaceholder = replyTarget
+    ? `回复 @${replyTarget.replyToNickname}...`
+    : getCommentInputPlaceholder(player.id, currentDate);
+
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    const minH = isComposerExpanded ? 44 : 36;
+    const maxH = isComposerExpanded ? 104 : 36;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 88)}px`;
-  }, [composerText]);
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, minH), maxH)}px`;
+  }, [composerText, isComposerExpanded]);
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
@@ -1547,11 +1588,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
         {/* Compact Sticky Bottom Comment / Reply Composer Bar */}
         <footer
-          className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 py-1.5"
+          className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 pt-2"
           style={{
-            paddingBottom: viewportLayout.isKeyboardOpen
-              ? '6px'
-              : 'max(6px, env(safe-area-inset-bottom, 0px))',
+            paddingBottom: getComposerKeyboardPaddingBottom(
+              viewportLayout.isKeyboardOpen || (isComposerFocused && isIOS),
+              isIOS,
+              6,
+            ),
           }}
         >
           {replyTarget && (
@@ -1709,24 +1752,36 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             onChange={handleImageFileChange}
           />
 
-          <form onSubmit={handleSubmitComposer} className="flex items-end gap-1.5">
+          <form
+            onSubmit={handleSubmitComposer}
+            className={isComposerExpanded ? 'space-y-2' : 'flex items-center gap-1.5'}
+          >
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
                 ? `回复 ${replyTarget.replyToNickname}`
                 : `评论 ${player.nickname}`}
             </label>
-            <div className="relative flex-1 min-w-0 flex items-end">
+            <div className="relative flex-1 min-w-0 flex items-center">
               <textarea
                 ref={inputRef}
                 id="hupu-comment-composer"
                 rows={1}
                 value={composerText}
+                aria-placeholder={composerPlaceholder}
+                placeholder=""
                 onFocus={() => {
                   if (!currentUser) {
                     onRequireAuth();
                     return;
                   }
+                  setIsComposerFocused(true);
                 }}
+                onBlur={() => {
+                  setIsComposerFocused(false);
+                  setIsComposing(false);
+                }}
+                onCompositionStart={() => setIsComposing(true)}
+                onCompositionEnd={() => setIsComposing(false)}
                 onChange={(e) => {
                   setComposerText(e.target.value);
                 }}
@@ -1736,16 +1791,27 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     void handleSubmitComposer(e);
                   }
                 }}
-                placeholder={
-                  replyTarget
-                    ? `回复 @${replyTarget.replyToNickname}...`
-                    : getCommentInputPlaceholder(player.id, currentDate)
-                }
                 maxLength={240}
-                className={`w-full min-w-0 min-h-[36px] max-h-[88px] py-2 pl-3.5 ${
+                className={`w-full min-w-0 pl-3.5 ${
                   composerText.length > 0 ? 'pr-8' : 'pr-3.5'
-                } rounded-[18px] bg-[#F5F6F8] border border-transparent focus:border-[#C60100]/55 focus:bg-white text-[13px] leading-[1.45] text-[#141518] placeholder:text-[#9CA3AF] resize-none overflow-y-auto focus:outline-none`}
+                } border text-[#141518] resize-none overflow-y-auto focus:outline-none transition-colors ${
+                  isComposerExpanded
+                    ? 'min-h-[44px] max-h-[104px] py-2.5 rounded-[14px] bg-white border-[#C60100]/45 text-[14.5px] leading-[1.45]'
+                    : 'h-[36px] min-h-[36px] max-h-[36px] py-[8px] rounded-[18px] bg-[#F5F6F8] border-transparent text-[13px] leading-[1.45] overflow-hidden'
+                }`}
               />
+              {composerText.length === 0 && !isComposing && (
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none select-none absolute left-3.5 right-3.5 text-[#9CA3AF] truncate whitespace-nowrap leading-[1.45] ${
+                    isComposerExpanded
+                      ? 'top-2.5 text-[14.5px]'
+                      : 'top-1/2 -translate-y-1/2 text-[13px]'
+                  }`}
+                >
+                  {composerPlaceholder}
+                </span>
+              )}
               {composerText.length > 0 && (
                 <button
                   type="button"
@@ -1756,64 +1822,126 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                     setComposerText('');
                     inputRef.current?.focus();
                   }}
-                  className="absolute right-2 bottom-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all"
+                  className={`absolute right-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-all ${
+                    isComposerExpanded ? 'top-2.5' : 'top-1/2 -translate-y-1/2'
+                  }`}
                 >
                   <X className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />
                 </button>
               )}
             </div>
 
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleTriggerImagePick}
-              disabled={
-                submittingComment ||
-                composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
-              }
-              aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
-              className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40 ${
-                composerImages.length > 0
-                  ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
-                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-              }`}
-            >
-              <ImagePlus className="w-4 h-4 shrink-0" />
-              {composerImages.length > 0 && (
-                <span className="text-[11px] font-semibold tabular-nums">
-                  {composerImages.length}
-                </span>
-              )}
-            </button>
+            {isComposerExpanded ? (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleTriggerImagePick}
+                    disabled={
+                      submittingComment ||
+                      composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
+                    }
+                    aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
+                    className={`h-8 px-2.5 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors disabled:opacity-40 ${
+                      composerImages.length > 0
+                        ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
+                        : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+                    }`}
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="tabular-nums">
+                      {composerImages.length > 0
+                        ? `配图 ${composerImages.length}/${COMMENT_IMAGE_MAX_COUNT}`
+                        : '配图'}
+                    </span>
+                  </button>
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={commentAnonymous}
-              aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setCommentAnonymous((v) => !v)}
-              className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
-                commentAnonymous
-                  ? 'border-[#141518] bg-[#141518] text-white'
-                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-              }`}
-            >
-              <EyeOff className="w-3.5 h-3.5 shrink-0" />
-              <span>匿名</span>
-            </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={commentAnonymous}
+                    aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setCommentAnonymous((v) => !v)}
+                    className={`h-8 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+                      commentAnonymous
+                        ? 'border-[#141518] bg-[#141518] text-white'
+                        : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+                    }`}
+                  >
+                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                    <span>匿名</span>
+                  </button>
 
-            <button
-              type="submit"
-              disabled={
-                submittingComment ||
-                uploadingImageCount > 0 ||
-                (!composerText.trim() && composerImages.length === 0)
-              }
-              className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
-            >
-              {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
-            </button>
+                  <span className="text-[11px] text-[#9CA3AF] tabular-nums pl-0.5">
+                    {composerText.length}/240
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  onMouseDown={(e) => e.preventDefault()}
+                  disabled={
+                    submittingComment ||
+                    uploadingImageCount > 0 ||
+                    (!composerText.trim() && composerImages.length === 0)
+                  }
+                  className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-[13px] font-semibold shrink-0 transition-all disabled:opacity-45"
+                >
+                  {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleTriggerImagePick}
+                  disabled={
+                    submittingComment ||
+                    composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
+                  }
+                  aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
+                  className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40 ${
+                    composerImages.length > 0
+                      ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
+                      : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+                  }`}
+                >
+                  <ImagePlus className="w-4 h-4 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={commentAnonymous}
+                  aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setCommentAnonymous((v) => !v)}
+                  className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+                    commentAnonymous
+                      ? 'border-[#141518] bg-[#141518] text-white'
+                      : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+                  }`}
+                >
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                  <span>匿名</span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={
+                    submittingComment ||
+                    uploadingImageCount > 0 ||
+                    (!composerText.trim() && composerImages.length === 0)
+                  }
+                  className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
+                >
+                  {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
+                </button>
+              </>
+            )}
           </form>
         </footer>
       </div>

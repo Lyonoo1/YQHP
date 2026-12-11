@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeModalViewportLayout } from './visualViewport';
+import {
+  computeModalViewportLayout,
+  getComposerKeyboardPaddingBottom,
+  IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX,
+} from './visualViewport';
 
 test('computeModalViewportLayout keeps default inset-0 when no keyboard is open', () => {
   const desktop = computeModalViewportLayout({
@@ -50,4 +54,16 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.shouldLockViewport, true);
   assert.equal(androidResized.top, 0);
   assert.equal(androidResized.height, 460);
+});
+
+test('getComposerKeyboardPaddingBottom reserves clearance above iOS floating accessory bar', () => {
+  assert.equal(
+    getComposerKeyboardPaddingBottom(true, true, 6),
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px`,
+  );
+  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6), '6px');
+  assert.equal(
+    getComposerKeyboardPaddingBottom(false, true, 6),
+    'max(6px, env(safe-area-inset-bottom, 0px))',
+  );
 });

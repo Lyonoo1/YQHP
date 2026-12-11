@@ -151,9 +151,13 @@ import type {
   RoomTeamSlot,
   SiteFeatureFlagKey,
   SiteFeatureFlags,
+  SummaryDigestCommentItem,
   SummaryDigestKind,
   SummaryDigestPersonalStats,
   SummaryDigestRecord,
+  SummaryDigestRoomsSummary,
+  SummaryDigestSpotlightItem,
+  SummaryDigestStarBucket,
   SummaryDigestTopPlayer,
   UserNotification,
   UserRole,
@@ -9063,16 +9067,44 @@ export class ParkHupuStore {
     if (!userId) return null;
     if (digest.kind === 'weekly') {
       const archive = this.getWeeklyArchive(digest.periodKey);
-      if (!archive) return null;
-      const idx = archive.players.findIndex((p) => p.id === userId);
-      const found = idx >= 0 ? archive.players[idx] : null;
-      if (!found || found.ratingCount <= 0) return null;
-      return {
-        averageScore: found.averageScore,
-        ratingCount: found.ratingCount,
-        rank: idx + 1,
-        commentCount: found.commentCount,
-      };
+      const givenRows = toPlainRows<{ stars: number }>(
+        this.sqlite
+          .prepare('SELECT stars FROM ratings WHERE week_key = ? AND author_id = ?')
+          .all(digest.periodKey, userId),
+      );
+      const givenRatingCount = givenRows.length;
+      const givenAverageScore =
+        givenRatingCount > 0
+          ? Math.round(
+              (givenRows.reduce((s, r) => s + normalizeStars(Number(r.stars)) * 2, 0) /
+                givenRatingCount) *
+                10,
+            ) / 10
+          : null;
+
+      if (archive) {
+        const idx = archive.players.findIndex((p) => p.id === userId);
+        const found = idx >= 0 ? archive.players[idx] : null;
+        if (found && found.ratingCount > 0) {
+          return {
+            averageScore: found.averageScore,
+            ratingCount: found.ratingCount,
+            rank: idx + 1,
+            commentCount: found.commentCount,
+            givenRatingCount,
+            givenAverageScore,
+          };
+        }
+      }
+      if (givenRatingCount > 0) {
+        return {
+          averageScore: null,
+          ratingCount: 0,
+          givenRatingCount,
+          givenAverageScore,
+        };
+      }
+      return null;
     }
 
     const dayKey = digest.periodKey;
@@ -9081,11 +9113,29 @@ export class ParkHupuStore {
         .prepare('SELECT stars FROM ratings WHERE rating_date = ? AND player_id = ?')
         .all(dayKey, userId),
     );
-    if (rows.length === 0) return null;
+    const givenRows = toPlainRows<{ stars: number }>(
+      this.sqlite
+        .prepare('SELECT stars FROM ratings WHERE rating_date = ? AND author_id = ?')
+        .all(dayKey, userId),
+    );
+    const givenRatingCount = givenRows.length;
+    const givenAverageScore =
+      givenRatingCount > 0
+        ? Math.round(
+            (givenRows.reduce((s, r) => s + normalizeStars(Number(r.stars)) * 2, 0) /
+              givenRatingCount) *
+              10,
+          ) / 10
+        : null;
+
+    if (rows.length === 0 && givenRatingCount === 0) return null;
     const avg =
-      Math.round(
-        (rows.reduce((sum, r) => sum + normalizeStars(Number(r.stars)) * 2, 0) / rows.length) * 10,
-      ) / 10;
+      rows.length > 0
+        ? Math.round(
+            (rows.reduce((sum, r) => sum + normalizeStars(Number(r.stars)) * 2, 0) / rows.length) *
+              10,
+          ) / 10
+        : null;
     const weekKeyOfDay = getShanghaiWeekKeyFromDateKey(dayKey);
     const commentRows = toPlainRows<{ created_at: string }>(
       this.sqlite
@@ -9098,10 +9148,358 @@ export class ParkHupuStore {
     const exactDayComments = commentRows.filter(
       (c) => getShanghaiDateKey(new Date(c.created_at)) === dayKey,
     ).length;
+
+    let rank: number | undefined;
+    if (rows.length > 0 && digest.topPlayers.length > 0) {
+      const topIdx = digest.topPlayers.findIndex((p) => p.playerId === userId);
+      if (topIdx >= 0) rank = topIdx + 1;
+    }
+
     return {
       averageScore: avg,
       ratingCount: rows.length,
+      ...(rank !== undefined ? { rank } : {}),
       commentCount: exactDayComments,
+      givenRatingCount,
+      givenAverageScore,
+    };
+  }
+
+  private computeSummaryDigestEnrichment(
+    kind: SummaryDigestKind,
+    periodKey: string,
+    usersById?: Map<string, StoredUser>,
+  ): {
+    parkAverageScore: number | null;
+    ratedPlayerCount: number;
+    fullScoreCount: number;
+    starDistribution: SummaryDigestStarBucket[];
+    spotlights: SummaryDigestSpotlightItem[];
+    topPlayers: SummaryDigestTopPlayer[];
+    hotComments: SummaryDigestCommentItem[];
+    roomsSummary: SummaryDigestRoomsSummary | null;
+  } {
+    const userMap =
+      usersById ?? new Map<string, StoredUser>(this.getAllUsers().map((u) => [u.id, u]));
+
+    const ratingRows = toPlainRows<{ player_id: string; author_id: string; stars: number }>(
+      kind === 'weekly'
+        ? this.sqlite
+            .prepare('SELECT player_id, author_id, stars FROM ratings WHERE week_key = ?')
+            .all(periodKey)
+        : this.sqlite
+            .prepare('SELECT player_id, author_id, stars FROM ratings WHERE rating_date = ?')
+            .all(periodKey),
+    );
+
+    const bucketCounts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    let totalScoreSum = 0;
+    let fullScoreCount = 0;
+
+    const playerStats = new Map<
+      string,
+      { sum: number; count: number; minScore: number; maxScore: number }
+    >();
+    const raterCounts = new Map<string, number>();
+
+    for (const row of ratingRows) {
+      const normStars = normalizeStars(Number(row.stars));
+      const score = normStars * 2;
+      totalScoreSum += score;
+      if (normStars >= 5) fullScoreCount += 1;
+      const bucket = Math.min(5, Math.max(1, Math.round(normStars)));
+      bucketCounts[bucket] = (bucketCounts[bucket] ?? 0) + 1;
+
+      raterCounts.set(row.author_id, (raterCounts.get(row.author_id) ?? 0) + 1);
+
+      const cur = playerStats.get(row.player_id);
+      if (!cur) {
+        playerStats.set(row.player_id, {
+          sum: score,
+          count: 1,
+          minScore: score,
+          maxScore: score,
+        });
+      } else {
+        cur.sum += score;
+        cur.count += 1;
+        cur.minScore = Math.min(cur.minScore, score);
+        cur.maxScore = Math.max(cur.maxScore, score);
+      }
+    }
+
+    const totalRatings = ratingRows.length;
+    const parkAverageScore =
+      totalRatings > 0 ? Math.round((totalScoreSum / totalRatings) * 10) / 10 : null;
+
+    const starDistribution: SummaryDigestStarBucket[] = [5, 4, 3, 2, 1].map((stars) => ({
+      stars,
+      count: bucketCounts[stars] ?? 0,
+      percent:
+        totalRatings > 0 ? Math.round(((bucketCounts[stars] ?? 0) / totalRatings) * 100) : 0,
+    }));
+
+    const rosterEntries = Array.from(playerStats.entries())
+      .map(([pid, st]) => {
+        const u = userMap.get(pid);
+        if (!u || !isRosterUser(u)) return null;
+        return {
+          user: u,
+          averageScore: Math.round((st.sum / st.count) * 10) / 10,
+          ratingCount: st.count,
+          minScore: st.minScore,
+          maxScore: st.maxScore,
+          spread: Math.round((st.maxScore - st.minScore) * 10) / 10,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const sortedByScore = [...rosterEntries].sort((a, b) => {
+      if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
+      return b.ratingCount - a.ratingCount;
+    });
+
+    const topPlayers: SummaryDigestTopPlayer[] = sortedByScore.slice(0, 5).map((entry) => ({
+      playerId: entry.user.id,
+      nickname: entry.user.nickname,
+      jerseyNumber: formatJerseyNumber(entry.user.jerseyNumber),
+      avatarBg: entry.user.avatarBg,
+      avatarPreset: resolveUserAvatarPreset(entry.user),
+      averageScore: entry.averageScore,
+      ratingCount: entry.ratingCount,
+    }));
+
+    const spotlights: SummaryDigestSpotlightItem[] = [];
+    const buildSpotlight = (
+      itemKind: SummaryDigestSpotlightItem['kind'],
+      badge: string,
+      u: StoredUser,
+      metricText: string,
+    ): SummaryDigestSpotlightItem => ({
+      kind: itemKind,
+      badge,
+      playerId: u.id,
+      nickname: u.nickname,
+      jerseyNumber: formatJerseyNumber(u.jerseyNumber),
+      avatarBg: u.avatarBg,
+      avatarPreset: resolveUserAvatarPreset(u),
+      metricText,
+    });
+
+    // 1. Most rated player (人气焦点)
+    const mostRated = [...rosterEntries].sort((a, b) => {
+      if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
+      return b.averageScore - a.averageScore;
+    })[0];
+    if (mostRated && mostRated.ratingCount >= 2) {
+      spotlights.push(
+        buildSpotlight(
+          'most_rated',
+          '人气焦点',
+          mostRated.user,
+          `${mostRated.ratingCount}人打分 · 均分${mostRated.averageScore.toFixed(1)}`,
+        ),
+      );
+    }
+
+    // 2. Most active rater (最勤快裁判)
+    const topRaterEntry = Array.from(raterCounts.entries())
+      .map(([uid, count]) => ({ user: userMap.get(uid) ?? null, count }))
+      .filter((x): x is { user: StoredUser; count: number } => Boolean(x.user && !x.user.hiddenFromRoster))
+      .sort((a, b) => b.count - a.count)[0];
+    if (topRaterEntry && topRaterEntry.count >= 2) {
+      spotlights.push(
+        buildSpotlight(
+          'active_rater',
+          '最勤快裁判',
+          topRaterEntry.user,
+          `出手 ${topRaterEntry.count} 次评分`,
+        ),
+      );
+    }
+
+    // 3. Most controversial (争议焦点) or most consistent (口碑最稳)
+    const multiRated = rosterEntries.filter((e) => e.ratingCount >= 2);
+    const mostControversial = [...multiRated].sort((a, b) => {
+      if (b.spread !== a.spread) return b.spread - a.spread;
+      return b.ratingCount - a.ratingCount;
+    })[0];
+    if (mostControversial && mostControversial.spread >= 2) {
+      spotlights.push(
+        buildSpotlight(
+          'most_controversial',
+          '争议焦点',
+          mostControversial.user,
+          `最高${mostControversial.maxScore.toFixed(0)} · 最低${mostControversial.minScore.toFixed(0)}`,
+        ),
+      );
+    } else if (multiRated.length > 0) {
+      const mostConsistent = [...multiRated].sort((a, b) => {
+        if (a.spread !== b.spread) return a.spread - b.spread;
+        if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
+        return b.ratingCount - a.ratingCount;
+      })[0];
+      if (mostConsistent && mostConsistent.spread <= 1) {
+        spotlights.push(
+          buildSpotlight(
+            'most_consistent',
+            '口碑最稳',
+            mostConsistent.user,
+            `${mostConsistent.ratingCount}人齐赞 · 均分${mostConsistent.averageScore.toFixed(1)}`,
+          ),
+        );
+      }
+    }
+
+    // 4. Needs warmup (待找回手感) — only when score <= 6.5 and not #1
+    const lowestEntry = sortedByScore[sortedByScore.length - 1];
+    if (
+      lowestEntry &&
+      sortedByScore.length >= 2 &&
+      lowestEntry.user.id !== sortedByScore[0].user.id &&
+      lowestEntry.averageScore <= 6.5
+    ) {
+      spotlights.push(
+        buildSpotlight(
+          'needs_warmup',
+          '待找回手感',
+          lowestEntry.user,
+          `均分 ${lowestEntry.averageScore.toFixed(1)} · 下场反弹`,
+        ),
+      );
+    }
+
+    // Comments spotlight (up to 3)
+    const targetWeekKey =
+      kind === 'weekly' ? periodKey : getShanghaiWeekKeyFromDateKey(periodKey);
+    const weekComments = this.loadCommentsForWeek(targetWeekKey);
+    const periodComments =
+      kind === 'weekly'
+        ? weekComments
+        : weekComments.filter((c) => getShanghaiDateKey(new Date(c.createdAt)) === periodKey);
+
+    const hotComments: SummaryDigestCommentItem[] = [...periodComments]
+      .sort((a, b) => {
+        if (b.likedBy.length !== a.likedBy.length) return b.likedBy.length - a.likedBy.length;
+        return b.createdAt.localeCompare(a.createdAt);
+      })
+      .slice(0, 3)
+      .map((c) => {
+        const target = userMap.get(c.playerId);
+        return {
+          playerId: c.playerId,
+          playerNickname: target?.nickname ?? '球手',
+          authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
+          anonymous: Boolean(c.anonymous),
+          content: c.content,
+          imageCount: c.images?.length ?? 0,
+          likeCount: c.likedBy.length,
+        };
+      });
+
+    // Rooms activity summary for that period
+    const roomRows = toPlainRows<{
+      id: string;
+      room_kind: string;
+      status: string;
+      scheduled_at: string | null;
+      started_at: string | null;
+      ended_at: string | null;
+      created_at: string;
+    }>(
+      this.sqlite
+        .prepare(
+          `SELECT id, room_kind, status, scheduled_at, started_at, ended_at, created_at
+           FROM rooms
+           WHERE status != 'cancelled'`,
+        )
+        .all(),
+    );
+
+    const matchedRoomIds: string[] = [];
+    let basketballCount = 0;
+    let diningCount = 0;
+    for (const r of roomRows) {
+      const anchorIso = r.ended_at || r.started_at || r.scheduled_at || r.created_at;
+      if (!anchorIso) continue;
+      const anchorDate = getShanghaiDateKey(new Date(anchorIso));
+      const matches =
+        kind === 'weekly'
+          ? getShanghaiWeekKeyFromDateKey(anchorDate) === periodKey
+          : anchorDate === periodKey;
+      if (!matches) continue;
+      matchedRoomIds.push(r.id);
+      if (r.room_kind === 'dining') diningCount += 1;
+      else basketballCount += 1;
+    }
+
+    let roomsSummary: SummaryDigestRoomsSummary | null = null;
+    if (matchedRoomIds.length > 0) {
+      const placeholders = matchedRoomIds.map(() => '?').join(',');
+      const countRow = toPlainRow<{ cnt: number }>(
+        this.sqlite
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM room_participants WHERE room_id IN (${placeholders})`,
+          )
+          .get(...matchedRoomIds),
+      );
+      roomsSummary = {
+        basketballCount,
+        diningCount,
+        participantCount: Number(countRow?.cnt ?? 0),
+      };
+    }
+
+    return {
+      parkAverageScore,
+      ratedPlayerCount: rosterEntries.length,
+      fullScoreCount,
+      starDistribution,
+      spotlights: spotlights.slice(0, 4),
+      topPlayers,
+      hotComments,
+      roomsSummary,
+    };
+  }
+
+  private hydrateSummaryDigestRecord(
+    parsed: SummaryDigestRecord,
+    currentUser: StoredUser | PublicPlayer | null,
+  ): SummaryDigestRecord {
+    const needsEnrichment =
+      parsed.parkAverageScore === undefined ||
+      parsed.starDistribution === undefined ||
+      parsed.spotlights === undefined ||
+      parsed.hotComments === undefined;
+
+    let enriched = parsed;
+    if (needsEnrichment && parsed.periodKey) {
+      const extra = this.computeSummaryDigestEnrichment(parsed.kind, parsed.periodKey);
+      enriched = {
+        ...parsed,
+        topPlayers:
+          extra.topPlayers.length > parsed.topPlayers.length
+            ? extra.topPlayers
+            : parsed.topPlayers,
+        parkAverageScore: parsed.parkAverageScore ?? extra.parkAverageScore,
+        ratedPlayerCount: parsed.ratedPlayerCount ?? extra.ratedPlayerCount,
+        fullScoreCount: parsed.fullScoreCount ?? extra.fullScoreCount,
+        starDistribution: parsed.starDistribution ?? extra.starDistribution,
+        spotlights: parsed.spotlights ?? extra.spotlights,
+        hotComments:
+          parsed.hotComments ??
+          (extra.hotComments.length > 0
+            ? extra.hotComments
+            : parsed.brightestComment
+              ? [parsed.brightestComment]
+              : []),
+        roomsSummary: parsed.roomsSummary !== undefined ? parsed.roomsSummary : extra.roomsSummary,
+      };
+    }
+
+    return {
+      ...enriched,
+      myStats: this.computePersonalDigestStats(enriched, currentUser?.id ?? null),
     };
   }
 
@@ -9117,10 +9515,7 @@ export class ParkHupuStore {
     if (!row?.payload_json) return null;
     try {
       const parsed = JSON.parse(row.payload_json) as SummaryDigestRecord;
-      return {
-        ...parsed,
-        myStats: this.computePersonalDigestStats(parsed, currentUser?.id ?? null),
-      };
+      return this.hydrateSummaryDigestRecord(parsed, currentUser);
     } catch {
       return null;
     }
@@ -9156,10 +9551,7 @@ export class ParkHupuStore {
     if (!chosen?.payload_json) return null;
     try {
       const parsed = JSON.parse(chosen.payload_json) as SummaryDigestRecord;
-      return {
-        ...parsed,
-        myStats: this.computePersonalDigestStats(parsed, currentUser?.id ?? null),
-      };
+      return this.hydrateSummaryDigestRecord(parsed, currentUser);
     } catch {
       return null;
     }
@@ -9209,6 +9601,7 @@ export class ParkHupuStore {
 
     let baseDigest: Omit<SummaryDigestRecord, 'aiLeadIn' | 'aiSource'> | null = null;
     let weeklyArchiveForPersonalRank: WeeklyArchive | null = null;
+    const enrichment = this.computeSummaryDigestEnrichment(kind, periodKey, usersById);
 
     if (kind === 'weekly') {
       const archive = this.getWeeklyArchive(periodKey);
@@ -9218,7 +9611,7 @@ export class ParkHupuStore {
       weeklyArchiveForPersonalRank = archive;
       const topPlayers: SummaryDigestTopPlayer[] = archive.players
         .filter((p) => p.averageScore !== null && p.ratingCount > 0)
-        .slice(0, 3)
+        .slice(0, 5)
         .map((p) => ({
           playerId: p.id,
           nickname: p.nickname,
@@ -9229,7 +9622,19 @@ export class ParkHupuStore {
           ratingCount: p.ratingCount,
           heatScore: p.heatScore,
         }));
-      const topC = archive.topComments[0] ?? null;
+      const archiveComments: SummaryDigestCommentItem[] = archive.topComments
+        .slice(0, 3)
+        .map((topC) => ({
+          playerId: topC.playerId,
+          playerNickname: topC.playerNickname,
+          authorNickname: topC.anonymous ? ANONYMOUS_DISPLAY_NAME : topC.authorNickname,
+          anonymous: topC.anonymous,
+          content: topC.content,
+          imageCount: topC.images?.length ?? 0,
+          likeCount: topC.likeCount,
+        }));
+      const mergedHotComments =
+        archiveComments.length > 0 ? archiveComments : enrichment.hotComments;
       baseDigest = {
         id: `digest_weekly_${periodKey}`,
         kind: 'weekly',
@@ -9240,17 +9645,16 @@ export class ParkHupuStore {
         raterCount: archive.raterCount,
         totalComments: archive.players.reduce((s, p) => s + (p.commentCount ?? 0), 0),
         topPlayers,
-        brightestComment: topC
-          ? {
-              playerId: topC.playerId,
-              playerNickname: topC.playerNickname,
-              authorNickname: topC.anonymous ? ANONYMOUS_DISPLAY_NAME : topC.authorNickname,
-              anonymous: topC.anonymous,
-              content: topC.content,
-              imageCount: topC.images?.length ?? 0,
-              likeCount: topC.likeCount,
-            }
-          : null,
+        brightestComment: mergedHotComments[0] ?? null,
+        hotComments: mergedHotComments,
+        parkAverageScore: enrichment.parkAverageScore,
+        ratedPlayerCount:
+          enrichment.ratedPlayerCount ||
+          archive.players.filter((p) => p.ratingCount > 0).length,
+        fullScoreCount: enrichment.fullScoreCount,
+        starDistribution: enrichment.starDistribution,
+        spotlights: enrichment.spotlights,
+        roomsSummary: enrichment.roomsSummary,
         weeklyMvpWinner: archive.weeklyVotes?.mvpWinner ?? null,
         weeklyDarkestWinner: archive.weeklyVotes?.darkestWinner ?? null,
       };
@@ -9262,46 +9666,15 @@ export class ParkHupuStore {
         return { created: false, skipped: 'zero_daily_ratings' };
       }
       const distinctRaters = new Set<string>();
-      const statsByPlayer = new Map<string, { sum: number; count: number }>();
       for (const r of dayRatings) {
         distinctRaters.add(r.author_id);
-        const cur = statsByPlayer.get(r.player_id) ?? { sum: 0, count: 0 };
-        cur.sum += normalizeStars(Number(r.stars)) * 2;
-        cur.count += 1;
-        statsByPlayer.set(r.player_id, cur);
       }
-
-      const topPlayers: SummaryDigestTopPlayer[] = Array.from(statsByPlayer.entries())
-        .map(([pid, st]): SummaryDigestTopPlayer | null => {
-          const u = usersById.get(pid);
-          if (!u || !isRosterUser(u)) return null;
-          return {
-            playerId: u.id,
-            nickname: u.nickname,
-            jerseyNumber: formatJerseyNumber(u.jerseyNumber),
-            avatarBg: u.avatarBg,
-            avatarPreset: resolveUserAvatarPreset(u),
-            averageScore: Math.round((st.sum / st.count) * 10) / 10,
-            ratingCount: st.count,
-          };
-        })
-        .filter((item): item is SummaryDigestTopPlayer => item !== null)
-        .sort((a, b) => {
-          if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
-          return b.ratingCount - a.ratingCount;
-        })
-        .slice(0, 3);
 
       const weekKeyOfDay = getShanghaiWeekKeyFromDateKey(periodKey);
       const allWeekComments = this.loadCommentsForWeek(weekKeyOfDay);
       const dayComments = allWeekComments.filter(
         (c) => getShanghaiDateKey(new Date(c.createdAt)) === periodKey,
       );
-      const brightest = [...dayComments].sort((a, b) => {
-        if (b.likedBy.length !== a.likedBy.length) return b.likedBy.length - a.likedBy.length;
-        return b.createdAt.localeCompare(a.createdAt);
-      })[0];
-      const brightestTarget = brightest ? usersById.get(brightest.playerId) : null;
 
       baseDigest = {
         id: `digest_daily_${periodKey}`,
@@ -9312,18 +9685,15 @@ export class ParkHupuStore {
         totalRatings: dayRatings.length,
         raterCount: distinctRaters.size,
         totalComments: dayComments.length,
-        topPlayers,
-        brightestComment: brightest
-          ? {
-              playerId: brightest.playerId,
-              playerNickname: brightestTarget?.nickname ?? '球手',
-              authorNickname: brightest.anonymous ? ANONYMOUS_DISPLAY_NAME : brightest.authorNickname,
-              anonymous: Boolean(brightest.anonymous),
-              content: brightest.content,
-              imageCount: brightest.images?.length ?? 0,
-              likeCount: brightest.likedBy.length,
-            }
-          : null,
+        topPlayers: enrichment.topPlayers,
+        brightestComment: enrichment.hotComments[0] ?? null,
+        hotComments: enrichment.hotComments,
+        parkAverageScore: enrichment.parkAverageScore,
+        ratedPlayerCount: enrichment.ratedPlayerCount,
+        fullScoreCount: enrichment.fullScoreCount,
+        starDistribution: enrichment.starDistribution,
+        spotlights: enrichment.spotlights,
+        roomsSummary: enrichment.roomsSummary,
       };
     }
 

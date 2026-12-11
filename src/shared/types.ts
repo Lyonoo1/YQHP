@@ -326,6 +326,41 @@ export interface SummaryDigestPersonalStats {
   ratingCount: number;
   rank?: number;
   commentCount?: number;
+  givenRatingCount?: number;
+  givenAverageScore?: number | null;
+}
+
+export interface SummaryDigestSpotlightItem {
+  kind: 'most_rated' | 'most_controversial' | 'most_consistent' | 'active_rater' | 'needs_warmup';
+  badge: string;
+  playerId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  metricText: string;
+}
+
+export interface SummaryDigestCommentItem {
+  playerId: string;
+  playerNickname: string;
+  authorNickname: string;
+  anonymous?: boolean;
+  content: string;
+  imageCount?: number;
+  likeCount: number;
+}
+
+export interface SummaryDigestStarBucket {
+  stars: number;
+  count: number;
+  percent: number;
+}
+
+export interface SummaryDigestRoomsSummary {
+  basketballCount: number;
+  diningCount: number;
+  participantCount: number;
 }
 
 export interface SummaryDigestRecord {
@@ -340,15 +375,14 @@ export interface SummaryDigestRecord {
   aiLeadIn: string;
   aiSource: 'ai' | 'fallback';
   topPlayers: SummaryDigestTopPlayer[];
-  brightestComment?: {
-    playerId: string;
-    playerNickname: string;
-    authorNickname: string;
-    anonymous?: boolean;
-    content: string;
-    imageCount?: number;
-    likeCount: number;
-  } | null;
+  brightestComment?: SummaryDigestCommentItem | null;
+  hotComments?: SummaryDigestCommentItem[];
+  parkAverageScore?: number | null;
+  ratedPlayerCount?: number;
+  fullScoreCount?: number;
+  starDistribution?: SummaryDigestStarBucket[];
+  spotlights?: SummaryDigestSpotlightItem[];
+  roomsSummary?: SummaryDigestRoomsSummary | null;
   weeklyMvpWinner?: WeeklyVoteWinnerSnapshot | null;
   weeklyDarkestWinner?: WeeklyVoteWinnerSnapshot | null;
   myStats?: SummaryDigestPersonalStats | null;

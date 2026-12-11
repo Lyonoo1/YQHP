@@ -55,7 +55,7 @@ export const CommentImageLightbox: React.FC<CommentImageLightboxProps> = ({
       ariaLabel={`查看配图 ${index + 1}/${images.length}`}
       onClose={onClose}
       zIndexClass="z-[80]"
-      panelClassName="w-full max-w-[480px] max-h-[90dvh] bg-[#141518] text-white rounded-t-3xl sm:rounded-2xl px-4 pt-3 pb-5 shadow-2xl flex flex-col overflow-hidden"
+      panelClassName="w-full max-w-[480px] max-h-[90dvh] bg-[#141518] text-white rounded-t-3xl sm:rounded-2xl px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] shadow-2xl flex flex-col overflow-hidden"
     >
       <div className="flex items-center justify-between px-1 pb-2.5 shrink-0">
         <span className="text-xs font-medium text-white/75 tabular-nums">

@@ -14,6 +14,33 @@ export interface ModalViewportLayout {
 
 const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
+export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 62;
+
+/**
+ * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders
+ * a floating keyboard accessory toolbar above the software keyboard.
+ */
+export function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+}
+
+/**
+ * Returns safe bottom padding for sticky bottom composers so iOS 26's floating
+ * Liquid Glass keyboard accessory capsule (^ v ✓) never overlaps the input or send button.
+ */
+export function getComposerKeyboardPaddingBottom(
+  isKeyboardOpen: boolean,
+  isIOS: boolean = isIOSDevice(),
+  restingMinPx = 8,
+): string {
+  if (isKeyboardOpen) {
+    return isIOS ? `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px` : `${restingMinPx}px`;
+  }
+  return `max(${restingMinPx}px, env(safe-area-inset-bottom, 0px))`;
+}
 
 /**
  * Computes the exact fixed backdrop box anchored to window.visualViewport so

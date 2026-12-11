@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   computeBackdropOpacity,
   computeDragOffset,
@@ -461,7 +462,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     transform: isClosing
       ? 'translate3d(0, 100%, 0)'
       : !isEntered
-        ? 'translate3d(0, 28px, 0)'
+        ? 'translate3d(0, 64px, 0)'
         : isDragging
           ? undefined
           : 'none',
@@ -470,7 +471,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       ? 'none'
       : isClosing
         ? 'transform 180ms ease-out, opacity 180ms ease-out'
-        : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
+        : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'transform' : 'auto',
     ...(viewportLayout.isKeyboardOpen
       ? {
@@ -480,7 +481,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       : {}),
   };
 
-  return (
+  const modalNode = (
     <div
       ref={backdropRef}
       data-keyboard-open={String(viewportLayout.isKeyboardOpen)}
@@ -519,4 +520,9 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

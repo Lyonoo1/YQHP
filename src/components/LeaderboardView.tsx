@@ -147,7 +147,6 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   weeklyArchives,
   weeklyVotes = null,
   sortMode,
-  onSwitchSortMode,
   focusArchiveRequest,
   onFocusArchiveHandled,
   onToast,
@@ -574,18 +573,6 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const isVoteTab = sortMode === 'vote';
   const hasVisibleDigest = isHeatTab && !isArchiveMode && showAiDigest && Boolean(digest);
   const hasVisibleAwards = isHeatTab && !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
-  const totalWeeklyVoteParticipants = Math.max(
-    weeklyVotes?.mvp.voterCount ?? 0,
-    weeklyVotes?.darkest.voterCount ?? 0,
-  );
-  const liveMvpLeader =
-    weeklyVotes?.mvp.candidates[0] && weeklyVotes.mvp.candidates[0].voteCount > 0
-      ? weeklyVotes.mvp.candidates[0]
-      : null;
-  const liveDarkestLeader =
-    weeklyVotes?.darkest.candidates[0] && weeklyVotes.darkest.candidates[0].voteCount > 0
-      ? weeklyVotes.darkest.candidates[0]
-      : null;
   const digestHighlights = useMemo(
     () => (Array.isArray(digest?.highlights) ? digest.highlights.slice(0, 3) : []),
     [digest],
@@ -693,82 +680,6 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         />
       ) : (
         <>
-          {/* Lightweight Weekly Vote Banner on 热度榜 (Live or Archived Winner Teaser) */}
-          {isHeatTab && !isArchiveMode && weeklyVotes && onSwitchSortMode && (
-            <button
-              type="button"
-              data-testid="leaderboard-vote-banner"
-              onClick={() => onSwitchSortMode('vote')}
-              className="w-full rounded-[16px] bg-white ring-1 ring-black/[0.05] shadow-[0_2px_8px_rgba(0,0,0,0.025)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] active:scale-[0.99] transition-all cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-7 h-7 rounded-lg bg-[#FEF0F0] text-[#C60100] flex items-center justify-center shrink-0">
-                  <Award className="w-4 h-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[13px] font-semibold text-[#1D1D1F] truncate leading-snug">
-                    本周「周最佳 MVP / 周最黑」票选
-                  </p>
-                  <p className="text-[11px] text-[#86868B] tabular-nums truncate">
-                    {!weeklyVotes.isOpen
-                      ? '仅周末开放 · 本周六 00:00 开启投票'
-                      : liveMvpLeader
-                        ? `最佳领跑 ${liveMvpLeader.nickname}(${liveMvpLeader.voteCount}票)${
-                            liveDarkestLeader ? ` · 最黑 ${liveDarkestLeader.nickname}` : ''
-                          }`
-                        : totalWeeklyVoteParticipants > 0
-                          ? `已有 ${totalWeeklyVoteParticipants} 人参与投票 · 去投一票`
-                          : '票选开放中 · 快来投出你的第一票'}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-0.5 text-[12px] font-semibold text-[#C60100] shrink-0">
-                <span>{weeklyVotes.isOpen ? '去投票' : '看榜单'}</span>
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-            </button>
-          )}
-
-          {isHeatTab &&
-            isArchiveMode &&
-            activeArchive?.weeklyVotes &&
-            (activeArchive.weeklyVotes.mvpWinner || activeArchive.weeklyVotes.darkestWinner) &&
-            onSwitchSortMode && (
-              <button
-                type="button"
-                data-testid="leaderboard-archive-vote-banner"
-                onClick={() => onSwitchSortMode('vote')}
-                className="w-full rounded-[16px] bg-white ring-1 ring-black/[0.05] shadow-[0_2px_8px_rgba(0,0,0,0.025)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] active:scale-[0.99] transition-all cursor-pointer"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-7 h-7 rounded-lg bg-[#FEF0F0] text-[#C60100] flex items-center justify-center shrink-0">
-                    <Award className="w-4 h-4" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-[#1D1D1F] truncate leading-snug">
-                      当周票选定榜结果
-                    </p>
-                    <p className="text-[11px] text-[#86868B] tabular-nums truncate">
-                      {[
-                        activeArchive.weeklyVotes.mvpWinner
-                          ? `MVP ${activeArchive.weeklyVotes.mvpWinner.nickname}(${activeArchive.weeklyVotes.mvpWinner.voteCount}票)`
-                          : null,
-                        activeArchive.weeklyVotes.darkestWinner
-                          ? `最黑 ${activeArchive.weeklyVotes.darkestWinner.nickname}(${activeArchive.weeklyVotes.darkestWinner.voteCount}票)`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-0.5 text-[12px] font-semibold text-[#C60100] shrink-0">
-                  <span>看详情</span>
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-              </button>
-            )}
-
           {/* 1. Hero Top 3 Podium (Content First — visible immediately above the fold) */}
           {ranked.length > 0 && (
             <section
