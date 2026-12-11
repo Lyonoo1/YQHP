@@ -1591,9 +1591,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 pt-2"
           style={{
             paddingBottom: getComposerKeyboardPaddingBottom(
-              viewportLayout.isKeyboardOpen || (isComposerFocused && isIOS),
+              viewportLayout.isKeyboardOpen,
               isIOS,
-              6,
+              8,
             ),
           }}
         >

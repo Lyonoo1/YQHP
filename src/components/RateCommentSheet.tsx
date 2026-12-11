@@ -221,7 +221,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
         className="px-3.5 pt-3 pb-2.5 space-y-2.5"
         style={{
           paddingBottom: getComposerKeyboardPaddingBottom(
-            isKeyboardOpen || (isFocused && isIOS),
+            isKeyboardOpen,
             isIOS,
             10,
           ),

@@ -14,7 +14,7 @@ export interface ModalViewportLayout {
 
 const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
-export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 62;
+export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 0;
 
 /**
  * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders
@@ -28,16 +28,18 @@ export function isIOSDevice(): boolean {
 }
 
 /**
- * Returns safe bottom padding for sticky bottom composers so iOS 26's floating
- * Liquid Glass keyboard accessory capsule (^ v ✓) never overlaps the input or send button.
+ * Returns safe bottom padding for sticky bottom composers.
+ * When the virtual keyboard is open, the container is already locked to
+ * window.visualViewport.height (which on iOS excludes the keyboard & accessory bar),
+ * so only minimal resting bottom padding is needed without extra blank gap.
  */
 export function getComposerKeyboardPaddingBottom(
   isKeyboardOpen: boolean,
-  isIOS: boolean = isIOSDevice(),
+  _isIOS: boolean = isIOSDevice(),
   restingMinPx = 8,
 ): string {
   if (isKeyboardOpen) {
-    return isIOS ? `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX}px` : `${restingMinPx}px`;
+    return `${restingMinPx}px`;
   }
   return `max(${restingMinPx}px, env(safe-area-inset-bottom, 0px))`;
 }
