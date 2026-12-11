@@ -689,6 +689,22 @@ export default function App() {
     [data?.currentUser, handlePlayerPatch, handleUndoDirectCardRate, openAuth, showToast],
   );
 
+  const handleLikeFeedTopComment = useCallback(
+    async (_player: PlayerSummary, commentId: string) => {
+      if (!data?.currentUser) {
+        openAuth('login');
+        return;
+      }
+      try {
+        const patch = await api.toggleCommentLikeCompact(commentId, { surface: 'feed' });
+        handlePlayerPatch(patch);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '点亮失败，请稍后重试');
+      }
+    },
+    [data?.currentUser, handlePlayerPatch, openAuth, showToast],
+  );
+
   const handleNotificationsMarkedRead = useCallback(
     (ids: string[], serverUnreadCount?: number) => {
       mutationSeqRef.current += 1;
@@ -1352,6 +1368,7 @@ export default function App() {
                     setSelectedPlayerId(id);
                   }}
                   onQuickRate={handleDirectCardRate}
+                  onLikeTopComment={handleLikeFeedTopComment}
                   onOpenCommentComposer={handleOpenCommentComposer}
                   onRequireAuth={handleRequireLogin}
                   onViewActivity={(id) => setActivityPlayerId(id)}
