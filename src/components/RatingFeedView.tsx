@@ -1,5 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Lightbulb } from 'lucide-react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
@@ -41,7 +40,6 @@ interface RatingFeedViewProps {
   onClearQuickFilter?: () => void;
   onSelectPlayer: (playerId: string) => void;
   onQuickRate: (player: PlayerSummary, stars: number) => void;
-  onLikeTopComment?: (player: PlayerSummary, commentId: string) => Promise<void> | void;
   onOpenCommentComposer: (player: PlayerSummary) => void;
   onRequireAuth: () => void;
   onViewActivity: (playerId: string) => void;
@@ -174,7 +172,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   onClearQuickFilter,
   onSelectPlayer,
   onQuickRate,
-  onLikeTopComment,
   onOpenCommentComposer,
   onRequireAuth,
   onViewActivity,
@@ -188,64 +185,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   refreshDisabled = false,
 }) => {
   const lastStarZoneInteractAtRef = useRef(0);
-  const [optimisticTopLikes, setOptimisticTopLikes] = useState<Record<string, boolean>>({});
-  const [poppingCommentId, setPoppingCommentId] = useState<string | null>(null);
-  const inFlightTopLikesRef = useRef<Set<string>>(new Set());
-  const popTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (popTimerRef.current !== null) {
-        window.clearTimeout(popTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleToggleTopCommentLike = async (
-    e: React.MouseEvent<HTMLButtonElement>,
-    player: PlayerSummary,
-    commentId: string,
-    currentlyLiked: boolean,
-  ) => {
-    e.stopPropagation();
-    if (!currentUserId) {
-      onRequireAuth();
-      return;
-    }
-    if (!onLikeTopComment || inFlightTopLikesRef.current.has(commentId)) {
-      return;
-    }
-
-    const nextLiked = !currentlyLiked;
-    inFlightTopLikesRef.current.add(commentId);
-    setOptimisticTopLikes((prev) => ({ ...prev, [commentId]: nextLiked }));
-
-    if (nextLiked) {
-      setPoppingCommentId(null);
-      window.requestAnimationFrame(() => {
-        setPoppingCommentId(commentId);
-        if (popTimerRef.current !== null) {
-          window.clearTimeout(popTimerRef.current);
-        }
-        popTimerRef.current = window.setTimeout(() => {
-          setPoppingCommentId((curr) => (curr === commentId ? null : curr));
-          popTimerRef.current = null;
-        }, 380);
-      });
-    }
-
-    try {
-      await onLikeTopComment(player, commentId);
-    } finally {
-      inFlightTopLikesRef.current.delete(commentId);
-      setOptimisticTopLikes((prev) => {
-        if (!(commentId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[commentId];
-        return copy;
-      });
-    }
-  };
   const {
     phase: pullPhase,
     pullDistance,
@@ -653,79 +592,27 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                   </div>
                 </div>
 
-                {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip + Quick Like Pill */}
-                {player.topComment ? (() => {
-                  const tc = player.topComment;
-                  const fallbackLiked = Boolean(
-                    currentUserId &&
-                      commentsByPlayer?.[player.id]
-                        ?.find((c) => c.id === tc.id)
-                        ?.likedBy.includes(currentUserId),
-                  );
-                  const baseLiked =
-                    tc.myLiked !== undefined ? Boolean(tc.myLiked) : fallbackLiked;
-                  const optimisticLiked = optimisticTopLikes[tc.id];
-                  const displayLiked =
-                    optimisticLiked !== undefined ? optimisticLiked : baseLiked;
-                  const countDelta =
-                    displayLiked === baseLiked ? 0 : displayLiked ? 1 : -1;
-                  const displayLikeCount = Math.max(0, (tc.likeCount ?? 0) + countDelta);
-                  const isPopping = poppingCommentId === tc.id;
-
-                  return (
-                    <div className="mt-[10px] flex items-center gap-2">
-                      <div className="min-w-0 flex-1 flex items-center">
-                        <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
-                          <svg
-                            viewBox="0 0 24 18"
-                            fill="none"
-                            aria-hidden="true"
-                            className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#F5E6DA]"
-                          >
-                            <path
-                              d="M9.7 2.2C6.8 3.2 4.9 5.5 4.4 8.6C5.1 8.2 5.9 8 6.7 8C8.9 8 10.6 9.7 10.6 11.9C10.6 14.2 8.8 16 6.4 16C3.6 16 1.5 13.7 1.5 10.4C1.5 5.6 4.4 2.1 8.8 0.8L9.7 2.2ZM21.3 2.2C18.4 3.2 16.5 5.5 16 8.6C16.7 8.2 17.5 8 18.3 8C20.5 8 22.2 9.7 22.2 11.9C22.2 14.2 20.4 16 18 16C15.2 16 13.1 13.7 13.1 10.4C13.1 5.6 16 2.1 20.4 0.8L21.3 2.2Z"
-                              fill="currentColor"
-                            />
-                          </svg>
-                          <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
-                            {tc.content}
-                          </span>
-                        </span>
-                      </div>
-
-                      {onLikeTopComment && (
-                        <button
-                          type="button"
-                          data-rating-hotspot="true"
-                          data-track=""
-                          data-testid={`feed-top-comment-like-${player.id}`}
-                          aria-pressed={displayLiked}
-                          aria-label={
-                            displayLiked
-                              ? `取消点亮 ${player.nickname} 的热评，当前 ${displayLikeCount} 亮`
-                              : `点亮 ${player.nickname} 的热评`
-                          }
-                          onClick={(e) =>
-                            void handleToggleTopCommentLike(e, player, tc.id, displayLiked)
-                          }
-                          className={`shrink-0 min-h-[26px] px-2 rounded-full border inline-flex items-center gap-1 text-[11px] leading-none tabular-nums whitespace-nowrap active:scale-95 transition-all ${
-                            displayLiked
-                              ? 'bg-[#FEF0F0] border-[#F6C8C8] text-[#C60100] font-semibold'
-                              : 'bg-[#F8F6F4] border-[#EFE8E1] text-[#8C6E5B] hover:text-[#C60100] hover:border-[#F2D5D5] font-medium'
-                          }`}
-                        >
-                          <Lightbulb
-                            className={`w-3 h-3 shrink-0 ${
-                              displayLiked ? 'fill-[#C60100]/18 text-[#C60100]' : ''
-                            } ${isPopping ? 'hupu-like-pop' : ''}`}
-                            aria-hidden="true"
-                          />
-                          <span>{displayLikeCount > 0 ? displayLikeCount : '亮了'}</span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })() : hasNoComments ? (
+                {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip */}
+                {player.topComment ? (
+                  <div className="mt-[10px] flex items-center">
+                    <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
+                      <svg
+                        viewBox="0 0 24 18"
+                        fill="none"
+                        aria-hidden="true"
+                        className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#F5E6DA]"
+                      >
+                        <path
+                          d="M9.7 2.2C6.8 3.2 4.9 5.5 4.4 8.6C5.1 8.2 5.9 8 6.7 8C8.9 8 10.6 9.7 10.6 11.9C10.6 14.2 8.8 16 6.4 16C3.6 16 1.5 13.7 1.5 10.4C1.5 5.6 4.4 2.1 8.8 0.8L9.7 2.2ZM21.3 2.2C18.4 3.2 16.5 5.5 16 8.6C16.7 8.2 17.5 8 18.3 8C20.5 8 22.2 9.7 22.2 11.9C22.2 14.2 20.4 16 18 16C15.2 16 13.1 13.7 13.1 10.4C13.1 5.6 16 2.1 20.4 0.8L21.3 2.2Z"
+                          fill="currentColor"
+                        />
+                      </svg>
+                      <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
+                        {player.topComment.content}
+                      </span>
+                    </span>
+                  </div>
+                ) : hasNoComments ? (
                   <div className="mt-[12px]">
                     <button
                       type="button"
