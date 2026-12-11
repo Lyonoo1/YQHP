@@ -2712,7 +2712,10 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
 }
 
 export async function startServer(options?: CreateAppServerOptions) {
-  const PORT = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
+  const PORT = isProd
+    ? Number(process.env.PORT) || 3000
+    : Number(process.env.DEV_PORT) || 3000;
   const BASE_PATH = normalizeBasePath(options?.basePath ?? process.env.BASE_PATH);
 
   const serverCtx = await createAppServer({
