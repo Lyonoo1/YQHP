@@ -2095,7 +2095,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               {streamingId ? (
                 <button
                   type="button"
-                  onMouseDown={(e) => e.preventDefault()}
                   onClick={stopGeneration}
                   aria-label="停止生成"
                   title="停止生成"
@@ -2107,7 +2106,6 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
                 <button
                   type="button"
                   disabled={!input.trim()}
-                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void sendPrompt(input)}
                   aria-label="发送消息"
                   title="发送消息"

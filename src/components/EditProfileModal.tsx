@@ -471,9 +471,6 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
     const target = activePane === 'avatar' ? 'avatar' : fileUploadTargetRef.current;
     setUploadError(null);
     setError(null);
