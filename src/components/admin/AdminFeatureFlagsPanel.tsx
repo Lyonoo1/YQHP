@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, Flame, LayoutGrid, Smartphone, Sparkles } from 'lucide-react';
+import { AlertCircle, Award, Flame, LayoutGrid, Smartphone, Sparkles } from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
   BootstrapResponse,
@@ -72,6 +72,21 @@ const SCENE_CARD_FLAG_ITEMS: ReadonlyArray<FlagItemDef> = [
     key: 'leaderboardAwards',
     label: '热度榜「本周荣誉·吃瓜看板」',
     desc: '纯数据实时计算的荣誉横滑卡（独立于 AI 总开关）',
+    dependsOnGlobalAi: false,
+  },
+];
+
+const WEEKLY_VOTE_FLAG_ITEMS: ReadonlyArray<FlagItemDef> = [
+  {
+    key: 'weeklyVoteWeekendOnly',
+    label: '周票选仅周末开放',
+    desc: '关闭=全周随时可投票；开启=仅周六 00:00 至周日 24:00 开放投票',
+    dependsOnGlobalAi: false,
+  },
+  {
+    key: 'weeklyVotePublic',
+    label: '公开周票选投票人',
+    desc: '关闭=匿名计票（仅显示票数）；开启=公开展示每位球手的投票人头像与昵称',
     dependsOnGlobalAi: false,
   },
 ];
@@ -194,7 +209,7 @@ export const AdminFeatureFlagsPanel: React.FC<AdminFeatureFlagsPanelProps> = ({
         >
           <AlertCircle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" aria-hidden="true" />
           <p>
-            全局「AI 助手」总开关当前已关闭，所有 AI 子开关已保留配置但暂不生效；「本周荣誉·吃瓜看板」和「桌面安装引导条」不受影响。
+            全局「AI 助手」总开关当前已关闭，所有 AI 子开关已保留配置但暂不生效；「本周荣誉·吃瓜看板」「周票选规则」和「桌面安装引导条」不受影响。
           </p>
         </div>
       )}
@@ -234,7 +249,18 @@ export const AdminFeatureFlagsPanel: React.FC<AdminFeatureFlagsPanelProps> = ({
         </div>
       </section>
 
-      {/* Group 3: General Site Display */}
+      {/* Group 3: Weekly Vote Rules */}
+      <section className="rounded-2xl bg-white border border-[#E6E8EC] shadow-[0_1px_3px_rgba(20,21,24,0.03)] px-4 pt-3.5 pb-1">
+        <div className="flex items-center gap-1.5 pb-2 border-b border-[#F1F2F6]">
+          <Award className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+          <h3 className="text-[13.5px] font-bold text-[#141518]">周票选规则（周最佳 / 周最黑）</h3>
+        </div>
+        <div className="divide-y divide-[#F1F2F6]">
+          {WEEKLY_VOTE_FLAG_ITEMS.map(renderFlagRow)}
+        </div>
+      </section>
+
+      {/* Group 4: General Site Display */}
       <section className="rounded-2xl bg-white border border-[#E6E8EC] shadow-[0_1px_3px_rgba(20,21,24,0.03)] px-4 pt-3.5 pb-1">
         <div className="flex items-center gap-1.5 pb-2 border-b border-[#F1F2F6]">
           <Smartphone className="w-4 h-4 text-[#10B981] shrink-0" aria-hidden="true" />

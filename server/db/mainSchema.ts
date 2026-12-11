@@ -248,14 +248,49 @@ CREATE TABLE IF NOT EXISTS daily_comment_prompts (
   state_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 11. 每周票选（周最佳 MVP / 周最黑，每人每榜严格 1 票）
+CREATE TABLE IF NOT EXISTS weekly_votes (
+  week_key TEXT NOT NULL,
+  category TEXT NOT NULL,
+  voter_id TEXT NOT NULL,
+  target_player_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (week_key, category, voter_id)
+);
+CREATE INDEX IF NOT EXISTS idx_weekly_votes_week_cat_target
+  ON weekly_votes(week_key, category, target_player_id);
+
+-- 12. 早 6 点每日/每周评分总结快照
+CREATE TABLE IF NOT EXISTS summary_digests (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  period_key TEXT NOT NULL,
+  generated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  UNIQUE(kind, period_key)
+);
+CREATE INDEX IF NOT EXISTS idx_summary_digests_generated ON summary_digests(generated_at DESC);
 `;
+
+function ensureColumnExists(db: SqliteDb, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+  if (!cols.some((c) => c?.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 export function initMainSchema(db: SqliteDb): void {
   withImmediateTransaction(db, () => {
     db.exec(MAIN_SCHEMA_DDL);
+    ensureColumnExists(db, 'comments', 'images_json', 'TEXT');
+    ensureColumnExists(db, 'replies', 'images_json', 'TEXT');
     db.prepare(
       'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
     ).run(MAIN_SCHEMA_VERSION, 'initial_main_schema', new Date().toISOString());
+    db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+    ).run(2, 'comment_images_votes_digests', new Date().toISOString());
   });
 }
 
@@ -307,6 +342,11 @@ export function extractRoomParticipants(room: MatchRoom): RoomParticipantRow[] {
         userIds.add(sub.userId);
       }
     }
+    for (const poolMember of room.ballSpin?.pool ?? []) {
+      if (poolMember?.userId && poolMember.userId !== 'deleted') {
+        userIds.add(poolMember.userId);
+      }
+    }
   }
 
   const teamCount = dining ? 0 : getRoomTeamCount(room);
@@ -314,13 +354,16 @@ export function extractRoomParticipants(room: MatchRoom): RoomParticipantRow[] {
   for (const userId of userIds) {
     const isHost = room.creatorId === userId;
     const memberTeam = getMemberRoomTeam(room, userId);
+    const inSpinPool = !dining && (room.ballSpin?.pool ?? []).some((m) => m.userId === userId);
     const roleLabel = dining
       ? isHost
         ? '约饭房主'
         : '约饭入席'
       : memberTeam !== null
         ? getRoomTeamLabel(memberTeam, teamCount)
-        : '房主';
+        : inSpinPool
+          ? '待分组池'
+          : '房主';
     rows.push({
       roomId: room.id,
       userId,

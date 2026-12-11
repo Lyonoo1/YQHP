@@ -34,6 +34,12 @@ import {
   UPLOADED_AVATAR_FILENAME_RE,
   formatAvatarFileSize,
 } from './src/shared/avatarRules';
+import {
+  COMMENT_IMAGE_ALLOWED_MIME_TYPES,
+  COMMENT_IMAGE_MAX_BYTES,
+  UPLOADED_COMMENT_IMAGE_FILENAME_RE,
+  formatCommentImageSize,
+} from './src/shared/commentImageRules';
 import { isAdminRole, normalizeAccount } from './src/shared/scoring';
 import { isAdminPage } from './src/shared/trackEvents';
 import {
@@ -41,17 +47,21 @@ import {
   type AiCallStatus,
   type AiUsagePeriod,
   type AnalyticsMemberProfile,
+  type CommentImageRecord,
   type DiningCostMode,
   type PublicPlayer,
+  type RoomGroupingMode,
   type RoomMode,
   type RoomStatus,
   type RoomTeamSlot,
   type SiteFeatureFlagKey,
   type SiteFeatureFlags,
+  type SummaryDigestKind,
   type TrackEnv,
   type TrackPeriod,
   type TrackRoleFilter,
   type UserRole,
+  type WeeklyVoteCategory,
 } from './src/shared/types';
 
 interface AuthedRequest extends Request {
@@ -403,6 +413,25 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     res.send(avatar.buffer);
   });
 
+  // Uploaded comment/reply image serving (before attachUser so <img> fetches do not inflate online presence)
+  router.get('/api/comment-images/:filename', (req: Request, res: Response) => {
+    const filename = String(req.params.filename ?? '').trim().toLowerCase();
+    if (!UPLOADED_COMMENT_IMAGE_FILENAME_RE.test(filename)) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    const image = store.readCommentImage(filename);
+    if (!image) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    res.setHeader('Content-Type', image.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.send(image.buffer);
+  });
+
   // Lightweight gzip compression for JSON API responses >= 1KB (preserves Express ETag / 304)
   router.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
@@ -552,12 +581,17 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     maxPerWindow: 15,
     windowMs: 10 * 60 * 1000,
   });
+  const commentImageUploadRateLimiter = new AvatarUploadRateLimiter({
+    maxPerWindow: 30,
+    windowMs: 10 * 60 * 1000,
+  });
   let rateLimiterPruneTimer: ReturnType<typeof setInterval> | null = null;
   if (enableBackgroundServices) {
     rateLimiterPruneTimer = setInterval(() => {
       loginRateLimiter.prune();
       registerRateLimiter.prune();
       avatarUploadRateLimiter.prune();
+      commentImageUploadRateLimiter.prune();
     }, 5 * 60_000);
     rateLimiterPruneTimer.unref?.();
   }
@@ -938,12 +972,66 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     res.status(statusCode).json(store.getBootstrap(req.user!));
   };
 
+  // Comment/reply image upload (authenticated, rate-limited, strict magic-byte/size/dimension validation)
+  const commentImageRawParser = express.raw({
+    type: [...COMMENT_IMAGE_ALLOWED_MIME_TYPES],
+    limit: COMMENT_IMAGE_MAX_BYTES,
+  });
+
+  router.post(
+    '/api/comments/images',
+    requireAuth,
+    (req: AuthedRequest, res: Response, next: NextFunction) => {
+      commentImageRawParser(req, res, (err?: unknown) => {
+        if (err) {
+          const code =
+            err && typeof err === 'object' && 'type' in err
+              ? String((err as { type?: unknown }).type)
+              : '';
+          if (code === 'entity.too.large') {
+            res.status(413).json({
+              error: `图片大小不能超过 ${formatCommentImageSize(COMMENT_IMAGE_MAX_BYTES)}，请压缩后重试`,
+            });
+            return;
+          }
+          res.status(400).json({ error: '图片读取失败，请重新选择有效图片' });
+          return;
+        }
+        next();
+      });
+    },
+    (req: AuthedRequest, res: Response) => {
+      const rateKey = `cmtimg:${req.user!.id}`;
+      const limitCheck = commentImageUploadRateLimiter.checkAndRecord(rateKey);
+      if (!limitCheck.allowed) {
+        res.setHeader('Retry-After', String(limitCheck.retryAfterSeconds));
+        res.status(429).json({
+          error: `图片上传过于频繁，请 ${limitCheck.retryAfterSeconds} 秒后再试`,
+        });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP 格式的有效图片' });
+        return;
+      }
+
+      const result = store.uploadCommentImage(req.user!, req.body);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(201).json({ image: result.image });
+    },
+  );
+
   // Rating & comments routes (Auth required)
   router.post('/api/players/:playerId/rate', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { stars, comment, anonymous, roomId } = req.body ?? {};
+    const { stars, comment, anonymous, roomId, images } = req.body ?? {};
     const targetPlayerId = String(req.params.playerId);
     const cleanRoomId = typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined;
     const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+    const incomingImages = Array.isArray(images) ? (images as CommentImageRecord[]) : undefined;
     const result = store.ratePlayer(
       req.user!,
       targetPlayerId,
@@ -952,6 +1040,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       Boolean(anonymous),
       undefined,
       cleanRoomId,
+      incomingImages,
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -969,11 +1058,12 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
         player_id: targetPlayerId,
       });
     }
-    if (cleanComment.length > 0) {
+    if (cleanComment.length > 0 || (incomingImages && incomingImages.length > 0)) {
       recordBusinessEvent(req, 'rating_comment_submit', {
         player_id: targetPlayerId,
         anonymous: Boolean(anonymous),
         from_rate: true,
+        image_count: incomingImages?.length ?? 0,
       });
     }
     respondWithPlayerMutation(req, res, targetPlayerId);
@@ -1000,13 +1090,16 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   });
 
   router.post('/api/players/:playerId/comments', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { content, anonymous } = req.body ?? {};
+    const { content, anonymous, images } = req.body ?? {};
     const targetPlayerId = String(req.params.playerId);
+    const incomingImages = Array.isArray(images) ? (images as CommentImageRecord[]) : undefined;
     const result = store.addComment(
       req.user!,
       targetPlayerId,
       String(content ?? ''),
       Boolean(anonymous),
+      new Date(),
+      incomingImages,
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -1015,6 +1108,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     recordBusinessEvent(req, 'rating_comment_submit', {
       player_id: targetPlayerId,
       anonymous: Boolean(anonymous),
+      image_count: incomingImages?.length ?? 0,
     });
     respondWithPlayerMutation(req, res, targetPlayerId, 201);
   });
@@ -1043,8 +1137,9 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   });
 
   router.post('/api/comments/:commentId/replies', requireAuth, (req: AuthedRequest, res: Response) => {
-    const { content, replyToUserId, replyToNickname, anonymous, markNotificationId } =
+    const { content, replyToUserId, replyToNickname, anonymous, markNotificationId, images } =
       req.body ?? {};
+    const incomingImages = Array.isArray(images) ? (images as CommentImageRecord[]) : undefined;
     const result = store.addReply(
       req.user!,
       String(req.params.commentId),
@@ -1052,6 +1147,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       typeof replyToUserId === 'string' ? replyToUserId : undefined,
       typeof replyToNickname === 'string' ? replyToNickname : undefined,
       Boolean(anonymous),
+      incomingImages,
     );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -1172,6 +1268,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       scheduledAt,
       diningCapacity,
       diningCostMode,
+      groupingMode,
     } = req.body ?? {};
     const result = store.createRoom(req.user!, {
       title: String(title ?? ''),
@@ -1187,6 +1284,10 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
           : Number(diningCapacity),
       diningCostMode:
         typeof diningCostMode === 'string' ? (diningCostMode as DiningCostMode) : undefined,
+      groupingMode:
+        groupingMode === 'spin' || groupingMode === 'manual'
+          ? (groupingMode as RoomGroupingMode)
+          : undefined,
     });
     if (!result.ok) {
       res.status(result.status ?? 400).json({ error: result.error });
@@ -1199,6 +1300,166 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     );
     res.status(201).json(store.getBootstrap(req.user!));
   });
+
+  // Half-court online ball-spin team grouping routes (strictly half-court, no captains)
+  router.post(
+    '/api/rooms/:roomId/ball-spin/join',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.joinBallSpinPool(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      recordBusinessEvent(req, 'room_join', {
+        room_id: result.room.id,
+        mode: result.room.mode,
+        via: 'ball_spin_pool',
+      });
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/ball-spin/collect',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.enterBallSpinCollecting(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/ball-spin/spin-all',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.executeBallSpinAll(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json({
+        ...store.getBootstrap(req.user!),
+        reveals: result.reveals,
+      });
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/ball-spin/start-self',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.startBallSpinSelf(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/ball-spin/claim-self',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.claimBallSpinSelf(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json({
+        ...store.getBootstrap(req.user!),
+        reveal: result.reveal,
+      });
+    },
+  );
+
+  router.post(
+    '/api/rooms/:roomId/ball-spin/auto-assign',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const result = store.autoAssignRemainingBallSpin(req.user!, String(req.params.roomId));
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json({
+        ...store.getBootstrap(req.user!),
+        reveals: result.reveals,
+      });
+    },
+  );
+
+  // Weekly MVP & Weekly Darkest Voting routes
+  router.get('/api/weekly-votes', (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(store.getWeeklyVoteSummary(req.user ?? null));
+  });
+
+  router.post('/api/weekly-votes', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { category, targetPlayerId } = req.body ?? {};
+    if (category !== 'mvp' && category !== 'darkest') {
+      res.status(400).json({ error: '无效的票选榜单类型' });
+      return;
+    }
+    const cleanTarget =
+      targetPlayerId === null || targetPlayerId === undefined || targetPlayerId === ''
+        ? null
+        : String(targetPlayerId);
+    const result = store.castWeeklyVote(req.user!, category as WeeklyVoteCategory, cleanTarget);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      action: result.action,
+      weeklyVotes: result.summary,
+      bootstrap: store.getBootstrap(req.user!),
+    });
+  });
+
+  // 06:00 AM Daily & Weekly Summary Digest routes
+  router.get('/api/summary-digests/latest', (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ digest: store.getLatestSummaryDigest(req.user ?? null) });
+  });
+
+  router.get('/api/summary-digests/:digestId', (req: AuthedRequest, res: Response) => {
+    const digest = store.getSummaryDigestById(String(req.params.digestId ?? ''), req.user ?? null);
+    if (!digest) {
+      res.status(404).json({ error: '未找到该期评分早报/周报' });
+      return;
+    }
+    res.json({ digest });
+  });
+
+  router.post(
+    '/api/admin/summary-digests/trigger',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const rawKind = req.body?.kind;
+      const forceKind: SummaryDigestKind | undefined =
+        rawKind === 'daily' || rawKind === 'weekly' ? rawKind : undefined;
+      try {
+        const result = await store.runScheduledSummaryDigest({
+          forceKind,
+          aiStoreRef: aiStore,
+        });
+        res.json({
+          ...result,
+          bootstrap: store.getBootstrap(req.user!),
+        });
+      } catch (err) {
+        res.status(500).json({ error: (err as Error).message || '生成总结失败' });
+      }
+    },
+  );
 
   router.post('/api/rooms/:roomId/join', requireAuth, (req: AuthedRequest, res: Response) => {
     const { team, slotIndex } = req.body ?? {};

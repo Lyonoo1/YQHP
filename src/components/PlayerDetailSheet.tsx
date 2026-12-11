@@ -4,6 +4,7 @@ import {
   ChevronRight,
   ExternalLink,
   EyeOff,
+  ImagePlus,
   Lightbulb,
   RefreshCw,
   Sparkles,
@@ -11,10 +12,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import type { ShowToastFn } from '../lib/toast';
 import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import { computeModalViewportLayout, type ModalViewportLayout } from '../lib/visualViewport';
+import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   getCommentInputPlaceholder,
   sampleHotCommentTags,
@@ -32,12 +35,14 @@ import type {
   AiCommentAssistOption,
   AiCommentAssistResponse,
   BootstrapResponse,
+  CommentImageRecord,
   CommentRecord,
   PlayerPatchResponse,
   PlayerSummary,
   PublicPlayer,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { CommentComposerImageStrip, CommentImageGrid } from './CommentImageGrid';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
@@ -234,6 +239,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   // Sticky bottom composer state (handles both top-level comments & nested replies)
   const [composerText, setComposerText] = useState('');
+  const [composerImages, setComposerImages] = useState<CommentImageRecord[]>([]);
+  const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [replyTarget, setReplyTarget] = useState<{
@@ -247,6 +254,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     id: string;
     authorNickname: string;
     content: string;
+    imageCount?: number;
     replyCount?: number;
   } | null>(null);
   const [deletingComment, setDeletingComment] = useState(false);
@@ -264,6 +272,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [aiAssistResult, setAiAssistResult] = useState<AiCommentAssistResponse | null>(null);
   const [aiAssistKey, setAiAssistKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const aiAssistReqSeqRef = useRef(0);
   const inFlightLikesRef = useRef<Set<string>>(new Set());
@@ -284,6 +293,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   useEffect(() => {
     setReplyTarget(null);
     setComposerText('');
+    setComposerImages([]);
+    setUploadingImageCount(0);
     setExpandedThreads({});
     setDeleteTarget(null);
     setOptimisticMyStars(null);
@@ -760,6 +771,45 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setExpandedThreads((prev) => ({ ...prev, [commentId]: !prev[commentId] }));
   };
 
+  const handleTriggerImagePick = () => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT) {
+      onToast(`每条最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张配图`);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(
+      0,
+      COMMENT_IMAGE_MAX_COUNT - composerImages.length - uploadingImageCount,
+    );
+    const batchCount = Math.min(files.length, remaining);
+    if (batchCount <= 0) {
+      e.target.value = '';
+      return;
+    }
+    setUploadingImageCount((c) => c + batchCount);
+    try {
+      const { uploaded, errors } = await uploadCommentImageFiles(files, composerImages.length);
+      if (uploaded.length > 0) {
+        setComposerImages((prev) => [...prev, ...uploaded].slice(0, COMMENT_IMAGE_MAX_COUNT));
+      }
+      if (errors.length > 0) {
+        onToast(errors[0]);
+      }
+    } finally {
+      setUploadingImageCount((c) => Math.max(0, c - batchCount));
+      e.target.value = '';
+    }
+  };
+
   const handleSubmitComposer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) {
@@ -767,11 +817,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       return;
     }
     const clean = composerText.trim();
-    if (!clean) {
-      onToast(replyTarget ? '请输入回复内容' : '请输入评论内容');
+    const imagesPayload = composerImages.length > 0 ? composerImages : undefined;
+    if (!clean && !imagesPayload) {
+      onToast(replyTarget ? '请输入回复内容或上传配图' : '请输入评论内容或上传配图');
       return;
     }
-    if (submittingComment) return;
+    if (submittingComment || uploadingImageCount > 0) return;
 
     const targetReply = replyTarget;
     const isAnon = commentAnonymous;
@@ -786,6 +837,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               targetReply.replyToUserId,
               targetReply.replyToNickname,
               isAnon,
+              undefined,
+              imagesPayload,
             )
           : await api.addReply(
               targetReply.commentId,
@@ -793,11 +846,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               targetReply.replyToUserId,
               targetReply.replyToNickname,
               isAnon,
+              imagesPayload,
             );
         applyServerResult(next);
         setExpandedThreads((prev) => ({ ...prev, [targetReply.commentId]: true }));
         setReplyTarget(null);
         setComposerText('');
+        setComposerImages([]);
         onToast(
           isAnon
             ? `已匿名回复 ${targetReply.replyToNickname}`
@@ -805,10 +860,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         );
       } else {
         const next = onPlayerPatch
-          ? await api.addCommentCompact(player.id, clean, isAnon)
-          : await api.addComment(player.id, clean, isAnon);
+          ? await api.addCommentCompact(player.id, clean, isAnon, imagesPayload)
+          : await api.addComment(player.id, clean, isAnon, imagesPayload);
         applyServerResult(next);
         setComposerText('');
+        setComposerImages([]);
         setAiAssistOpen(false);
         onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
@@ -973,13 +1029,16 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
             {/* Comment Content (double-tap to like on touch & desktop) */}
             <div className="relative">
-              <p
-                data-testid={section === 'all' ? `comment-body-${c.id}` : undefined}
-                onClick={(e) => handleCommentBodyTap(e, c, isLiked)}
-                className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words touch-manipulation select-none cursor-pointer"
-              >
-                {c.content}
-              </p>
+              {c.content.trim().length > 0 && (
+                <p
+                  data-testid={section === 'all' ? `comment-body-${c.id}` : undefined}
+                  onClick={(e) => handleCommentBodyTap(e, c, isLiked)}
+                  className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words touch-manipulation select-none cursor-pointer"
+                >
+                  {c.content}
+                </p>
+              )}
+              {c.images && c.images.length > 0 && <CommentImageGrid images={c.images} />}
               {dblTapBurstId === c.id && (
                 <span
                   aria-hidden="true"
@@ -1021,6 +1080,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                         id: c.id,
                         authorNickname: c.authorNickname,
                         content: c.content,
+                        imageCount: c.images?.length ?? 0,
                         replyCount: c.replies.length,
                       })
                     }
@@ -1098,9 +1158,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                           )}
                         </div>
 
-                        <p className="mt-0.5 text-[14px] leading-[1.42] text-[#181A1F] break-words">
-                          {rep.content}
-                        </p>
+                        {rep.content.trim().length > 0 && (
+                          <p className="mt-0.5 text-[14px] leading-[1.42] text-[#181A1F] break-words">
+                            {rep.content}
+                          </p>
+                        )}
+                        {rep.images && rep.images.length > 0 && (
+                          <CommentImageGrid images={rep.images} compact />
+                        )}
 
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-[11px]">
@@ -1131,6 +1196,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                                     id: rep.id,
                                     authorNickname: rep.authorNickname,
                                     content: rep.content,
+                                    imageCount: rep.images?.length ?? 0,
                                   })
                                 }
                                 aria-label={`删除 ${rep.authorNickname} 的回复`}
@@ -1623,7 +1689,27 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             />
           )}
 
-          <form onSubmit={handleSubmitComposer} className="flex items-end gap-2">
+          {/* Selected Comment/Reply Image Strip */}
+          <CommentComposerImageStrip
+            images={composerImages}
+            uploadingCount={uploadingImageCount}
+            disabled={submittingComment}
+            onRemove={(filename) =>
+              setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
+            }
+            onTriggerAdd={handleTriggerImagePick}
+          />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            className="hidden"
+            onChange={handleImageFileChange}
+          />
+
+          <form onSubmit={handleSubmitComposer} className="flex items-end gap-1.5">
             <label htmlFor="hupu-comment-composer" className="sr-only">
               {replyTarget
                 ? `回复 ${replyTarget.replyToNickname}`
@@ -1679,6 +1765,29 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleTriggerImagePick}
+              disabled={
+                submittingComment ||
+                composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
+              }
+              aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
+              className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40 ${
+                composerImages.length > 0
+                  ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
+                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              <ImagePlus className="w-4 h-4 shrink-0" />
+              {composerImages.length > 0 && (
+                <span className="text-[11px] font-semibold tabular-nums">
+                  {composerImages.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               role="switch"
               aria-checked={commentAnonymous}
               aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
@@ -1696,10 +1805,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
             <button
               type="submit"
-              disabled={submittingComment || !composerText.trim()}
+              disabled={
+                submittingComment ||
+                uploadingImageCount > 0 ||
+                (!composerText.trim() && composerImages.length === 0)
+              }
               className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-all disabled:opacity-45"
             >
-              {submittingComment ? '发送中' : '发送'}
+              {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
             </button>
           </form>
         </footer>
@@ -1740,7 +1853,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
             <div className="rounded-xl bg-[#F7F8FA] border border-[#E6E8EC] px-3.5 py-2.5 text-xs text-[#374151] leading-relaxed">
               <p className="font-semibold text-[#141518] mb-1">{deleteTarget.authorNickname}</p>
-              <p className="line-clamp-3 break-words">{deleteTarget.content}</p>
+              <p className="line-clamp-3 break-words">
+                {deleteTarget.content.trim() ||
+                  (deleteTarget.imageCount && deleteTarget.imageCount > 1
+                    ? `[${deleteTarget.imageCount} 张配图]`
+                    : '[图片]')}
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 pt-1">

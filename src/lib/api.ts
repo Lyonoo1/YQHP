@@ -21,6 +21,7 @@ import type {
   AnalyticsPagesResponse,
   AnalyticsRetentionResponse,
   BootstrapResponse,
+  CommentImageRecord,
   DailyCommentPromptPack,
   DailyCommentPromptsAdminStatus,
   DiningCostMode,
@@ -29,17 +30,23 @@ import type {
   PlayerPatchResponse,
   PublicPlayer,
   PublicUserActivityResponse,
+  RoomBallSpinReveal,
+  RoomGroupingMode,
   RoomInviteRecord,
   RoomMode,
   RoomStatus,
   RoomTeamSlot,
   SiteConfigResponse,
   SiteFeatureFlags,
+  SummaryDigestKind,
+  SummaryDigestRecord,
   TrackPeriod,
   TrackRoleFilter,
   UserRole,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
+  WeeklyVoteCategory,
+  WeeklyVoteSummary,
 } from '../shared/types';
 import { getTrackingHeaders } from './track';
 
@@ -269,16 +276,72 @@ export const api = {
     );
   },
 
+  async uploadCommentImage(blob: Blob): Promise<{ image: CommentImageRecord }> {
+    const endpoint = `${BASE_PATH}/api/comments/images`;
+    const headers: Record<string, string> = {
+      'Content-Type': blob.type || 'image/jpeg',
+      'X-Client-Id': CLIENT_ID,
+      'X-Requested-With': 'XMLHttpRequest',
+      ...getTrackingHeaders(),
+    };
+    if (inMemoryToken) {
+      headers.Authorization = `Bearer ${inMemoryToken}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: blob,
+    });
+    syncRefreshedSessionToken(res);
+
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        if (res.ok) {
+          throw new Error('服务响应格式异常，请稍后重试');
+        }
+      }
+    }
+    if (!res.ok) {
+      const errMsg =
+        data &&
+        typeof data === 'object' &&
+        'error' in data &&
+        typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : res.status === 413
+            ? '图片大小超出限制（最大 5MB），请更换较小图片'
+            : '图片上传失败，请稍后重试';
+      throw new Error(errMsg);
+    }
+    if (data === null || typeof data !== 'object') {
+      throw new Error('服务响应数据为空，请稍后重试');
+    }
+    return data as { image: CommentImageRecord };
+  },
+
   ratePlayer(
     playerId: string,
     stars: number,
     comment?: string,
     anonymous = false,
     roomId?: string,
+    images?: CommentImageRecord[],
   ): Promise<BootstrapResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/rate`, {
       method: 'POST',
-      body: JSON.stringify({ stars, comment, anonymous, ...(roomId ? { roomId } : {}) }),
+      body: JSON.stringify({
+        stars,
+        comment,
+        anonymous,
+        ...(roomId ? { roomId } : {}),
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
     });
   },
 
@@ -288,10 +351,17 @@ export const api = {
     comment?: string,
     anonymous = false,
     roomId?: string,
+    images?: CommentImageRecord[],
   ): Promise<PlayerPatchResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/rate?compact=1`, {
       method: 'POST',
-      body: JSON.stringify({ stars, comment, anonymous, ...(roomId ? { roomId } : {}) }),
+      body: JSON.stringify({
+        stars,
+        comment,
+        anonymous,
+        ...(roomId ? { roomId } : {}),
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
     });
   },
 
@@ -313,10 +383,15 @@ export const api = {
     playerId: string,
     content: string,
     anonymous = false,
+    images?: CommentImageRecord[],
   ): Promise<BootstrapResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ content, anonymous }),
+      body: JSON.stringify({
+        content,
+        anonymous,
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
     });
   },
 
@@ -324,10 +399,15 @@ export const api = {
     playerId: string,
     content: string,
     anonymous = false,
+    images?: CommentImageRecord[],
   ): Promise<PlayerPatchResponse> {
     return request(`/api/players/${encodeURIComponent(playerId)}/comments?compact=1`, {
       method: 'POST',
-      body: JSON.stringify({ content, anonymous }),
+      body: JSON.stringify({
+        content,
+        anonymous,
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
     });
   },
 
@@ -357,10 +437,17 @@ export const api = {
     replyToUserId?: string,
     replyToNickname?: string,
     anonymous = false,
+    images?: CommentImageRecord[],
   ): Promise<BootstrapResponse> {
     return request(`/api/comments/${encodeURIComponent(commentId)}/replies`, {
       method: 'POST',
-      body: JSON.stringify({ content, replyToUserId, replyToNickname, anonymous }),
+      body: JSON.stringify({
+        content,
+        replyToUserId,
+        replyToNickname,
+        anonymous,
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
     });
   },
 
@@ -371,6 +458,7 @@ export const api = {
     replyToNickname?: string,
     anonymous = false,
     markNotificationId?: string,
+    images?: CommentImageRecord[],
   ): Promise<PlayerPatchResponse> {
     return request(`/api/comments/${encodeURIComponent(commentId)}/replies?compact=1`, {
       method: 'POST',
@@ -380,6 +468,7 @@ export const api = {
         replyToNickname,
         anonymous,
         ...(markNotificationId ? { markNotificationId } : {}),
+        ...(images && images.length > 0 ? { images } : {}),
       }),
     });
   },
@@ -463,10 +552,96 @@ export const api = {
     scheduledAt?: string;
     diningCapacity?: number;
     diningCostMode?: DiningCostMode;
+    groupingMode?: RoomGroupingMode;
   }): Promise<BootstrapResponse> {
     return request('/api/rooms', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  joinBallSpinPool(roomId: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/join`, {
+      method: 'POST',
+    });
+  },
+
+  enterBallSpinCollecting(roomId: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/collect`, {
+      method: 'POST',
+    });
+  },
+
+  executeBallSpinAll(
+    roomId: string,
+  ): Promise<BootstrapResponse & { reveals: RoomBallSpinReveal[] }> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/spin-all`, {
+      method: 'POST',
+    });
+  },
+
+  startBallSpinSelf(roomId: string): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/start-self`, {
+      method: 'POST',
+    });
+  },
+
+  claimBallSpinSelf(
+    roomId: string,
+  ): Promise<BootstrapResponse & { reveal: RoomBallSpinReveal }> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/claim-self`, {
+      method: 'POST',
+    });
+  },
+
+  autoAssignRemainingBallSpin(
+    roomId: string,
+  ): Promise<BootstrapResponse & { reveals: RoomBallSpinReveal[] }> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/ball-spin/auto-assign`, {
+      method: 'POST',
+    });
+  },
+
+  getWeeklyVotes(): Promise<WeeklyVoteSummary> {
+    return request<WeeklyVoteSummary>('/api/weekly-votes');
+  },
+
+  castWeeklyVote(
+    category: WeeklyVoteCategory,
+    targetPlayerId: string | null,
+  ): Promise<{
+    ok: boolean;
+    action: 'voted' | 'cleared';
+    weeklyVotes: WeeklyVoteSummary;
+    bootstrap: BootstrapResponse;
+  }> {
+    return request('/api/weekly-votes', {
+      method: 'POST',
+      body: JSON.stringify({ category, targetPlayerId }),
+    });
+  },
+
+  getLatestSummaryDigest(): Promise<{ digest: SummaryDigestRecord | null }> {
+    return request<{ digest: SummaryDigestRecord | null }>('/api/summary-digests/latest');
+  },
+
+  getSummaryDigest(digestId: string): Promise<{ digest: SummaryDigestRecord }> {
+    return request<{ digest: SummaryDigestRecord }>(
+      `/api/summary-digests/${encodeURIComponent(digestId)}`,
+    );
+  },
+
+  adminTriggerSummaryDigest(
+    kind?: SummaryDigestKind,
+  ): Promise<{
+    created: boolean;
+    skipped?: string;
+    digest?: SummaryDigestRecord;
+    bootstrap: BootstrapResponse;
+  }> {
+    return request('/api/admin/summary-digests/trigger', {
+      method: 'POST',
+      body: JSON.stringify(kind ? { kind } : {}),
     });
   },
 

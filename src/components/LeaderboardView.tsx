@@ -19,18 +19,22 @@ import { getShanghaiWeekKeyFromDateKey, isRosterUser, sortLeaderboard } from '..
 import type {
   AiLeaderboardDigestHighlight,
   AiLeaderboardDigestResponse,
+  BootstrapResponse,
   CommentRecord,
   CommentSnapshot,
   LeaderboardSort,
   MatchRoom,
   PlayerSummary,
+  PublicPlayer,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
+  WeeklyVoteSummary,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { PlumpStarSvg, StarDisplay } from './StarRating';
+import { WeeklyVotePanel } from './WeeklyVotePanel';
 
 export interface ArchiveFocusRequest {
   weekKey: string;
@@ -49,16 +53,21 @@ interface LeaderboardViewProps {
   commentsByPlayer?: Record<string, CommentRecord[]>;
   rooms?: MatchRoom[];
   roomHistory?: MatchRoom[];
+  currentUser?: PublicPlayer | null;
   currentDate: string;
   resetAt?: string;
   msUntilReset?: number;
   weeklyArchives?: WeeklyArchiveIndexItem[];
+  weeklyVotes?: WeeklyVoteSummary | null;
   sortMode: LeaderboardSort;
+  onSwitchSortMode?: (mode: LeaderboardSort) => void;
   focusArchiveRequest?: ArchiveFocusRequest | null;
   onFocusArchiveHandled?: () => void;
   onToast?: (msg: string) => void;
   onSelectPlayer: (playerId: string, options?: { commentId?: string }) => void;
   onViewActivity: (playerId: string) => void;
+  onRequireAuth?: () => void;
+  onDataUpdate?: (next: BootstrapResponse) => void;
   onOpenAiFromDigest?: (payload: DigestAiLaunchPayload) => void;
   showAiDigest?: boolean;
   showWeeklyAwards?: boolean;
@@ -67,6 +76,7 @@ interface LeaderboardViewProps {
 const SORT_DESC: Record<LeaderboardSort, string> = {
   heat: '综合评分、热评与点赞实时排行',
   highest: '按本周实时均分从高到低排行',
+  vote: '投票选出本周「周最佳 MVP」与「周最黑」',
   lowest: '按本周实时均分从低到高排行',
 };
 
@@ -130,16 +140,21 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   commentsByPlayer,
   rooms,
   roomHistory,
+  currentUser = null,
   currentDate,
   resetAt,
   msUntilReset,
   weeklyArchives,
+  weeklyVotes = null,
   sortMode,
+  onSwitchSortMode,
   focusArchiveRequest,
   onFocusArchiveHandled,
   onToast,
   onSelectPlayer,
   onViewActivity,
+  onRequireAuth,
+  onDataUpdate,
   onOpenAiFromDigest,
   showAiDigest = true,
   showWeeklyAwards = true,
@@ -550,8 +565,23 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return <DefaultCommentAvatar className="w-7 h-7" />;
   };
 
-  const hasVisibleDigest = !isArchiveMode && showAiDigest && Boolean(digest);
-  const hasVisibleAwards = !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
+  // Only show AI Digest & Weekly Awards on 热度榜 so 高分榜 stays pure & uncluttered
+  const isHeatTab = sortMode === 'heat';
+  const isVoteTab = sortMode === 'vote';
+  const hasVisibleDigest = isHeatTab && !isArchiveMode && showAiDigest && Boolean(digest);
+  const hasVisibleAwards = isHeatTab && !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
+  const totalWeeklyVoteParticipants = Math.max(
+    weeklyVotes?.mvp.voterCount ?? 0,
+    weeklyVotes?.darkest.voterCount ?? 0,
+  );
+  const liveMvpLeader =
+    weeklyVotes?.mvp.candidates[0] && weeklyVotes.mvp.candidates[0].voteCount > 0
+      ? weeklyVotes.mvp.candidates[0]
+      : null;
+  const liveDarkestLeader =
+    weeklyVotes?.darkest.candidates[0] && weeklyVotes.darkest.candidates[0].voteCount > 0
+      ? weeklyVotes.darkest.candidates[0]
+      : null;
   const digestHighlights = useMemo(
     () => (Array.isArray(digest?.highlights) ? digest.highlights.slice(0, 3) : []),
     [digest],
@@ -644,8 +674,97 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           <div className="h-32 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
           <div className="h-24 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
         </div>
+      ) : isVoteTab ? (
+        <WeeklyVotePanel
+          weeklyVotes={weeklyVotes}
+          archiveVotes={activeArchive?.weeklyVotes ?? null}
+          isArchiveMode={isArchiveMode}
+          archivePeriodLabel={archivePeriodCompact}
+          currentUser={currentUser}
+          onRequireAuth={() => onRequireAuth?.()}
+          onDataUpdate={onDataUpdate}
+          onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
+          onViewActivity={onViewActivity}
+          onToast={onToast}
+        />
       ) : (
         <>
+          {/* Lightweight Weekly Vote Banner on 热度榜 (Live or Archived Winner Teaser) */}
+          {isHeatTab && !isArchiveMode && weeklyVotes && onSwitchSortMode && (
+            <button
+              type="button"
+              data-testid="leaderboard-vote-banner"
+              onClick={() => onSwitchSortMode('vote')}
+              className="w-full rounded-[16px] bg-white ring-1 ring-black/[0.05] shadow-[0_2px_8px_rgba(0,0,0,0.025)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-[#FEF0F0] text-[#C60100] flex items-center justify-center shrink-0">
+                  <Award className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-[#1D1D1F] truncate leading-snug">
+                    本周「周最佳 MVP / 周最黑」票选
+                  </p>
+                  <p className="text-[11px] text-[#86868B] tabular-nums truncate">
+                    {!weeklyVotes.isOpen
+                      ? '仅周末开放 · 本周六 00:00 开启投票'
+                      : liveMvpLeader
+                        ? `最佳领跑 ${liveMvpLeader.nickname}(${liveMvpLeader.voteCount}票)${
+                            liveDarkestLeader ? ` · 最黑 ${liveDarkestLeader.nickname}` : ''
+                          }`
+                        : totalWeeklyVoteParticipants > 0
+                          ? `已有 ${totalWeeklyVoteParticipants} 人参与投票 · 去投一票`
+                          : '票选开放中 · 快来投出你的第一票'}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[12px] font-semibold text-[#C60100] shrink-0">
+                <span>{weeklyVotes.isOpen ? '去投票' : '看榜单'}</span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </button>
+          )}
+
+          {isHeatTab &&
+            isArchiveMode &&
+            activeArchive?.weeklyVotes &&
+            (activeArchive.weeklyVotes.mvpWinner || activeArchive.weeklyVotes.darkestWinner) &&
+            onSwitchSortMode && (
+              <button
+                type="button"
+                data-testid="leaderboard-archive-vote-banner"
+                onClick={() => onSwitchSortMode('vote')}
+                className="w-full rounded-[16px] bg-white ring-1 ring-black/[0.05] shadow-[0_2px_8px_rgba(0,0,0,0.025)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#FAFBFD] active:scale-[0.99] transition-all cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-7 h-7 rounded-lg bg-[#FEF0F0] text-[#C60100] flex items-center justify-center shrink-0">
+                    <Award className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-semibold text-[#1D1D1F] truncate leading-snug">
+                      当周票选定榜结果
+                    </p>
+                    <p className="text-[11px] text-[#86868B] tabular-nums truncate">
+                      {[
+                        activeArchive.weeklyVotes.mvpWinner
+                          ? `MVP ${activeArchive.weeklyVotes.mvpWinner.nickname}(${activeArchive.weeklyVotes.mvpWinner.voteCount}票)`
+                          : null,
+                        activeArchive.weeklyVotes.darkestWinner
+                          ? `最黑 ${activeArchive.weeklyVotes.darkestWinner.nickname}(${activeArchive.weeklyVotes.darkestWinner.voteCount}票)`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-0.5 text-[12px] font-semibold text-[#C60100] shrink-0">
+                  <span>看详情</span>
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              </button>
+            )}
+
           {/* 1. Hero Top 3 Podium (Content First — visible immediately above the fold) */}
           {ranked.length > 0 && (
             <section

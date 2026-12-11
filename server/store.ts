@@ -8,9 +8,14 @@ import {
   verifySignedSessionToken,
   type VerifiedSessionPayload,
 } from './session';
-import { aiStore } from './aiStore';
+import { aiStore, type AiStore } from './aiStore';
 import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
+import { CommentImageFileStore } from './commentImageStore';
+import {
+  buildFallbackSummaryLeadIn,
+  generateSummaryLeadInWithAi,
+} from './summaryDigestService';
 import { migrateMainJsonToSqlite } from './db/legacyMigration';
 import {
   getAppMeta,
@@ -32,6 +37,10 @@ import {
   isUploadedAvatarPreset,
   normalizeUploadedAvatarPreset,
 } from '../src/shared/avatarRules';
+import {
+  COMMENT_IMAGE_MAX_COUNT,
+  isValidCommentImageFilename,
+} from '../src/shared/commentImageRules';
 import {
   ANONYMOUS_DISPLAY_NAME,
   BENCH_DEFAULT_PER_TEAM,
@@ -60,11 +69,15 @@ import {
   getDiningCapacity,
   getDiningMembers,
   getMemberRoomTeam,
+  getPreviousShanghaiDateKey,
   getRatingDateKey,
   getRoomAllStarterMembers,
   getRoomMatchDateKey,
   getRoomTeamCount,
   getRoomTeamLabel,
+  getRoomTeams,
+  getRoomTotalStarterSlots,
+  getShanghaiClockParts,
   getShanghaiDateKey,
   getShanghaiNextMondayMidnight,
   getShanghaiWeekKeyFromDateKey,
@@ -72,15 +85,19 @@ import {
   isAdminRole,
   isBenchTeamSlot,
   isDiningRoom,
+  isHalfCourtBallSpinEligible,
+  isRoomInBallSpinCollectingOrSelf,
   isRoomStarted,
   isRosterUser,
   isStarterTeamSlot,
   isSuperAdminRole,
+  isUserInBallSpinPool,
   isValidAnyAvatarPreset,
   isValidAvatarBg,
   isValidBenchLimit,
   isValidSpectatorAvatarPreset,
   isValidTeamCount,
+  isWeeklyVoteWindowOpen,
   joinRoomSlot,
   leaveRoomWithHostTransfer,
   normalizeAccount,
@@ -110,6 +127,7 @@ import type {
   AdminUserAccount,
   AdminUserActivityResponse,
   BootstrapResponse,
+  CommentImageRecord,
   CommentRecord,
   CommentSnapshot,
   DiningCostMode,
@@ -122,16 +140,31 @@ import type {
   PublicPlayer,
   PublicUserActivityResponse,
   ReplyRecord,
+  RoomBallSpinReveal,
+  RoomBallSpinSlotAssignment,
+  RoomGroupingMode,
   RoomInviteRecord,
   RoomMode,
+  RoomSlotMember,
+  RoomStarterTeamSlot,
   RoomStatus,
   RoomTeamSlot,
   SiteFeatureFlagKey,
   SiteFeatureFlags,
+  SummaryDigestKind,
+  SummaryDigestPersonalStats,
+  SummaryDigestRecord,
+  SummaryDigestTopPlayer,
   UserNotification,
   UserRole,
   WeeklyArchive,
   WeeklyArchiveIndexItem,
+  WeeklyVoteBoard,
+  WeeklyVoteCandidateSummary,
+  WeeklyVoteCategory,
+  WeeklyVoteSummary,
+  WeeklyVoteVoterInfo,
+  WeeklyVoteWinnerSnapshot,
 } from '../src/shared/types';
 
 interface StoredUser extends PublicPlayer {
@@ -195,6 +228,7 @@ type CommentDbRow = {
   anonymous: number;
   author_stars: number | null;
   content: string;
+  images_json?: string | null;
   created_at: string;
 };
 
@@ -209,6 +243,7 @@ type ReplyDbRow = {
   reply_to_user_id: string | null;
   reply_to_nickname: string | null;
   content: string;
+  images_json?: string | null;
   created_at: string;
 };
 
@@ -1624,6 +1659,7 @@ export class ParkHupuStore {
   private readonly dbPath: string;
   private readonly sqlite: SqliteDb;
   private readonly avatarFiles: AvatarFileStore;
+  private readonly commentImages: CommentImageFileStore;
   private readonly analyticsStoreRef: Pick<AnalyticsStore, 'isTrackingEnabled'>;
   private readonly configuredAdminAccount: string;
   private readonly configuredAdminPassword: string;
@@ -1632,6 +1668,7 @@ export class ParkHupuStore {
   private archiveIndexCache: WeeklyArchiveIndexItem[] | null = null;
   private archiveCache = new Map<string, WeeklyArchive>();
   private backgroundTimer: ReturnType<typeof setInterval> | null = null;
+  private summaryDigestRunning = false;
   private closed = false;
 
   constructor(options?: {
@@ -1645,6 +1682,7 @@ export class ParkHupuStore {
     this.dataDir = options?.dataDir ? path.resolve(options.dataDir) : DATA_DIR;
     this.dbPath = getMainDbPath(this.dataDir);
     this.avatarFiles = new AvatarFileStore(path.join(this.dataDir, 'avatars'));
+    this.commentImages = new CommentImageFileStore(path.join(this.dataDir, 'comment-images'));
     this.analyticsStoreRef = options?.analyticsStore ?? analyticsStore;
     this.asyncPersistence = Boolean(options?.asyncPersistence);
     const rawAdminAccount = options?.adminAccount ?? process.env.ADMIN_ACCOUNT ?? 'yadmin';
@@ -1665,9 +1703,11 @@ export class ParkHupuStore {
     this.ensureAdminInitialization();
     this.ensureDailyFreshness();
     if (options?.enableBackgroundTimer !== false) {
+      void this.maybeRunScheduledSummaryDigest();
       this.backgroundTimer = setInterval(() => {
         if (this.closed) return;
         this.ensureDailyFreshness();
+        void this.maybeRunScheduledSummaryDigest();
         const nowMs = Date.now();
         pruneAndCountOnlinePresence(this.onlinePresence, nowMs);
         this.pruneRevokedSessions(nowMs);
@@ -1929,9 +1969,29 @@ export class ParkHupuStore {
       }
     }
 
+    const parseImagesJson = (raw?: string | null): CommentImageRecord[] | undefined => {
+      if (!raw || typeof raw !== 'string') return undefined;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+        const valid = parsed
+          .filter(
+            (img): img is CommentImageRecord =>
+              Boolean(img) &&
+              typeof img === 'object' &&
+              isValidCommentImageFilename((img as CommentImageRecord).filename),
+          )
+          .slice(0, COMMENT_IMAGE_MAX_COUNT);
+        return valid.length > 0 ? valid : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
     const repliesByComment = new Map<string, ReplyRecord[]>();
     for (const rep of replyRows) {
       const list = repliesByComment.get(rep.comment_id) ?? [];
+      const repImages = parseImagesJson(rep.images_json);
       list.push({
         id: rep.id,
         commentId: rep.comment_id,
@@ -1942,24 +2002,29 @@ export class ParkHupuStore {
         ...(rep.reply_to_user_id ? { replyToUserId: rep.reply_to_user_id } : {}),
         ...(rep.reply_to_nickname ? { replyToNickname: rep.reply_to_nickname } : {}),
         content: rep.content,
+        ...(repImages ? { images: repImages } : {}),
         likedBy: replyLikesMap.get(rep.id) ?? [],
         createdAt: rep.created_at,
       });
       repliesByComment.set(rep.comment_id, list);
     }
 
-    return commentRows.map((c) => ({
-      id: c.id,
-      playerId: c.player_id,
-      authorId: c.author_id,
-      authorNickname: c.author_nickname,
-      anonymous: Boolean(c.anonymous),
-      authorStars: c.author_stars !== null ? Number(c.author_stars) : null,
-      content: c.content,
-      likedBy: commentLikesMap.get(c.id) ?? [],
-      replies: repliesByComment.get(c.id) ?? [],
-      createdAt: c.created_at,
-    }));
+    return commentRows.map((c) => {
+      const cImages = parseImagesJson(c.images_json);
+      return {
+        id: c.id,
+        playerId: c.player_id,
+        authorId: c.author_id,
+        authorNickname: c.author_nickname,
+        anonymous: Boolean(c.anonymous),
+        authorStars: c.author_stars !== null ? Number(c.author_stars) : null,
+        content: c.content,
+        ...(cImages ? { images: cImages } : {}),
+        likedBy: commentLikesMap.get(c.id) ?? [],
+        replies: repliesByComment.get(c.id) ?? [],
+        createdAt: c.created_at,
+      };
+    });
   }
 
   private getActiveRooms(): MatchRoom[] {
@@ -2507,7 +2572,13 @@ export class ParkHupuStore {
 
     const prevRatings = this.getRatingsForWeek(prevWeekKey);
     const prevComments = this.loadCommentsForWeek(prevWeekKey);
-    if (prevRatings.length === 0 && prevComments.length === 0) return null;
+    const prevVoteCountRow = toPlainRow<{ cnt: number }>(
+      this.sqlite
+        .prepare('SELECT COUNT(1) AS cnt FROM weekly_votes WHERE week_key = ?')
+        .get(prevWeekKey),
+    );
+    const prevVoteCount = prevVoteCountRow?.cnt ?? 0;
+    if (prevRatings.length === 0 && prevComments.length === 0 && prevVoteCount === 0) return null;
 
     const allUsers = this.getAllUsers();
     const usersById = new Map(allUsers.map((u) => [u.id, u]));
@@ -2551,6 +2622,7 @@ export class ParkHupuStore {
         authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
         anonymous: Boolean(c.anonymous),
         content: c.content,
+        ...(c.images && c.images.length > 0 ? { images: c.images } : {}),
         likeCount: c.likedBy.length,
         createdAt: c.createdAt,
       });
@@ -2574,6 +2646,8 @@ export class ParkHupuStore {
       })
       .slice(0, 10);
 
+    const voteSnapshot = this.buildWeeklyVoteArchiveSnapshotInTx(prevWeekKey, summaries, usersById);
+
     const range = getShanghaiWeekRange(prevWeekKey);
     const archive: WeeklyArchive = {
       weekKey: prevWeekKey,
@@ -2582,6 +2656,7 @@ export class ParkHupuStore {
       ratingCount: prevRatings.length,
       players: rankedPlayers,
       topComments,
+      ...(voteSnapshot ? { weeklyVotes: voteSnapshot } : {}),
     };
 
     this.sqlite
@@ -2709,7 +2784,8 @@ export class ParkHupuStore {
 
         setAppMeta(this.sqlite, 'current_date', todayKey);
 
-        // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知
+        // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知；
+        // 周一结算通知已合并升级至周一 06:00「上周评分总结」（含 AI 导语与周最佳/周最黑），避免 0 点与 6 点重复打扰
         this.sqlite
           .prepare(
             `DELETE FROM notifications
@@ -2723,24 +2799,6 @@ export class ParkHupuStore {
           )
           .run();
 
-        if (archivedResult && archivedResult.settlementTargets.length > 0) {
-          const nowIso = now.toISOString();
-          for (const target of archivedResult.settlementTargets) {
-            this.pushNotification({
-              recipientId: target.playerId,
-              kind: 'weekly_settlement',
-              actorId: 'system_settlement',
-              actorNickname: '周榜结算',
-              playerId: target.playerId,
-              playerNickname: target.playerNickname,
-              weekKey: prevWeekKey,
-              rank: target.rank,
-              averageScore: target.averageScore,
-              content: `上周你排第 ${target.rank}，均分 ${target.averageScore.toFixed(1)}`,
-              createdAt: nowIso,
-            });
-          }
-        }
         changed = true;
       } else if (storedCurrentDate !== todayKey) {
         setAppMeta(this.sqlite, 'current_date', todayKey);
@@ -3450,6 +3508,36 @@ export class ParkHupuStore {
           ? r.extraTeams.map((team) => team.map(enrichSlot))
           : undefined;
 
+      // Strip server-only selfSpinQueue before returning ballSpin state to clients
+      let safeBallSpin: MatchRoom['ballSpin'];
+      if (!dining && isHalfCourtBallSpinEligible(r) && r.ballSpin) {
+        const { selfSpinQueue: _strippedQueue, ...publicSpin } = r.ballSpin;
+        safeBallSpin = {
+          ...publicSpin,
+          pool: (publicSpin.pool ?? []).map((member) => {
+            const latest = usersById.get(member.userId);
+            return {
+              ...member,
+              nickname: latest?.nickname ?? member.nickname,
+              jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? member.jerseyNumber),
+              avatarBg: latest?.avatarBg ?? member.avatarBg,
+              avatarPreset: latest ? resolveUserAvatarPreset(latest) : member.avatarPreset,
+              role: latest?.role ?? member.role,
+            };
+          }),
+          selfSpinReveals: (publicSpin.selfSpinReveals ?? []).map((rev) => {
+            const latest = usersById.get(rev.userId);
+            return {
+              ...rev,
+              nickname: latest?.nickname ?? rev.nickname,
+              jerseyNumber: formatJerseyNumber(latest?.jerseyNumber ?? rev.jerseyNumber),
+              avatarBg: latest?.avatarBg ?? rev.avatarBg,
+              avatarPreset: latest ? resolveUserAvatarPreset(latest) : rev.avatarPreset,
+            };
+          }),
+        };
+      }
+
       return {
         ...safeRoom,
         roomKind: dining ? 'dining' : 'basketball',
@@ -3458,6 +3546,7 @@ export class ParkHupuStore {
         redTeam: r.redTeam.map(enrichSlot),
         blueTeam: r.blueTeam.map(enrichSlot),
         ...(enrichedExtraTeams ? { extraTeams: enrichedExtraTeams } : {}),
+        ...(safeBallSpin ? { ballSpin: safeBallSpin } : { ballSpin: undefined }),
         bench: r.bench.map((sub) => {
           const latest = usersById.get(sub.userId);
           return {
@@ -3512,7 +3601,9 @@ export class ParkHupuStore {
       }
       if (
         safeNotif.kind === 'weekly_settlement' ||
-        safeNotif.kind === 'post_match_rate'
+        safeNotif.kind === 'post_match_rate' ||
+        safeNotif.kind === 'daily_summary' ||
+        safeNotif.kind === 'weekly_summary'
       ) {
         return {
           ...safeNotif,
@@ -3544,6 +3635,7 @@ export class ParkHupuStore {
     const resetAtDate = getShanghaiNextMondayMidnight(now);
     const bucketNowMs = Math.floor(now.getTime() / 300_000) * 300_000;
     const msUntilReset = Math.max(0, resetAtDate.getTime() - bucketNowMs);
+    const featureFlags = this.getFeatureFlags();
 
     return {
       currentDate: todayKey,
@@ -3567,10 +3659,12 @@ export class ParkHupuStore {
       notifications: myNotifications,
       unreadNotificationCount,
       weeklyArchives: this.listWeeklyArchives(),
+      weeklyVotes: this.getWeeklyVoteSummary(latestCurrentUser, now, players, usersById, featureFlags),
+      latestSummaryDigest: this.getLatestSummaryDigest(latestCurrentUser, now),
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
       trackingEnabled: this.analyticsStoreRef.isTrackingEnabled(),
-      installBannerEnabled: this.isInstallBannerEnabled(),
-      featureFlags: this.getFeatureFlags(),
+      installBannerEnabled: featureFlags.installBannerEnabled,
+      featureFlags,
     };
   }
 
@@ -4267,6 +4361,7 @@ export class ParkHupuStore {
     anonymous = false,
     now: Date = new Date(),
     roomId?: string,
+    images?: CommentImageRecord[],
   ): { ok: true; countedInWeekly?: boolean } | { ok: false; error: string } {
     this.ensureDailyFreshness(now);
     if (author.id === playerId) {
@@ -4284,6 +4379,11 @@ export class ParkHupuStore {
     if (trimmedComment.length > 240) {
       return { ok: false, error: '评论不能超过 240 字' };
     }
+    const sanitizedImgRes = this.sanitizeIncomingCommentImages(images);
+    if (!sanitizedImgRes.ok) {
+      return { ok: false, error: sanitizedImgRes.error };
+    }
+    const safeImages = sanitizedImgRes.images;
 
     const cleanRoomId = typeof roomId === 'string' && roomId.trim() ? roomId.trim() : undefined;
     let targetRoom: MatchRoom | undefined;
@@ -4481,15 +4581,15 @@ export class ParkHupuStore {
         }
       }
 
-      if (trimmedComment.length > 0) {
+      if (trimmedComment.length > 0 || safeImages.length > 0) {
         const commentId = `cmt_${crypto.randomUUID().slice(0, 10)}`;
         const authorNickname = anonymous ? ANONYMOUS_DISPLAY_NAME : author.nickname;
         const authorStars = anonymous ? null : normalizedStars;
         this.sqlite
           .prepare(
             `INSERT INTO comments (
-              id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, images_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             commentId,
@@ -4500,11 +4600,15 @@ export class ParkHupuStore {
             anonymous ? 1 : 0,
             authorStars,
             trimmedComment,
+            safeImages.length > 0 ? JSON.stringify(safeImages) : null,
             nowIso,
           );
 
         if (author.id !== target.id) {
           const storedAuthor = this.getUserById(author.id);
+          const notifContent =
+            trimmedComment ||
+            (safeImages.length > 1 ? `[图片×${safeImages.length}]` : '[图片]');
           this.pushNotification({
             recipientId: target.id,
             kind: 'comment',
@@ -4518,7 +4622,7 @@ export class ParkHupuStore {
             playerId: target.id,
             playerNickname: target.nickname,
             commentId,
-            content: trimmedComment,
+            content: notifContent,
             createdAt: nowIso,
           });
         }
@@ -4639,21 +4743,85 @@ export class ParkHupuStore {
     return { ok: true, deleted };
   }
 
+  private sanitizeIncomingCommentImages(
+    rawImages?: CommentImageRecord[],
+  ): { ok: true; images: CommentImageRecord[] } | { ok: false; error: string } {
+    if (!rawImages || rawImages.length === 0) {
+      return { ok: true, images: [] };
+    }
+    if (!Array.isArray(rawImages)) {
+      return { ok: false, error: '图片参数格式无效' };
+    }
+    if (rawImages.length > COMMENT_IMAGE_MAX_COUNT) {
+      return { ok: false, error: `每条最多附带 ${COMMENT_IMAGE_MAX_COUNT} 张图片` };
+    }
+    const seen = new Set<string>();
+    const clean: CommentImageRecord[] = [];
+    for (const item of rawImages) {
+      const filename = typeof item?.filename === 'string' ? item.filename.trim().toLowerCase() : '';
+      if (!isValidCommentImageFilename(filename) || seen.has(filename)) {
+        return { ok: false, error: '包含无效的图片文件，请重新上传' };
+      }
+      if (!this.commentImages.exists(filename)) {
+        return { ok: false, error: '部分图片已失效或未上传成功，请重新选择' };
+      }
+      seen.add(filename);
+      const width = Number.isFinite(item.width) && item.width > 0 ? Math.round(item.width) : 0;
+      const height = Number.isFinite(item.height) && item.height > 0 ? Math.round(item.height) : 0;
+      const mimeType =
+        item.mimeType === 'image/png' || item.mimeType === 'image/webp'
+          ? item.mimeType
+          : 'image/jpeg';
+      clean.push({
+        filename,
+        width,
+        height,
+        mimeType,
+        ...(typeof item.bytes === 'number' && item.bytes > 0 ? { bytes: Math.round(item.bytes) } : {}),
+      });
+    }
+    return { ok: true, images: clean };
+  }
+
+  public uploadCommentImage(
+    user: PublicPlayer,
+    buffer: Buffer,
+  ): { ok: true; image: CommentImageRecord } | { ok: false; status: number; error: string } {
+    const storedUser = this.getUserById(user.id);
+    if (!storedUser) {
+      return { ok: false, status: 403, error: '账号无效或已失效' };
+    }
+    return this.commentImages.save(buffer);
+  }
+
+  public readCommentImage(filename: string): { buffer: Buffer; mimeType: string } | null {
+    return this.commentImages.read(filename);
+  }
+
   public addComment(
     author: PublicPlayer,
     playerId: string,
     contentInput: string,
     anonymous = false,
     now: Date = new Date(),
+    imagesInput?: CommentImageRecord[],
   ): { ok: true; comment: CommentRecord } | { ok: false; error: string } {
     this.ensureDailyFreshness(now);
     const target = this.getUserById(playerId);
     if (!target || !isRosterUser(target)) {
       return { ok: false, error: '球员不存在' };
     }
+    const imgValidation = this.sanitizeIncomingCommentImages(imagesInput);
+    if (!imgValidation.ok) {
+      return imgValidation;
+    }
+    const images = imgValidation.images;
     const content = contentInput.trim();
-    if (content.length < 1 || content.length > 240) {
-      return { ok: false, error: '评论需为 1-240 字' };
+    if (content.length === 0 && images.length === 0) {
+      return { ok: false, error: '请输入评论内容或上传图片' };
+    }
+    if (content.length > 240) {
+      return { ok: false, error: '评论不能超过 240 字' };
     }
 
     const todayKey = getShanghaiDateKey(now);
@@ -4678,6 +4846,7 @@ export class ParkHupuStore {
         anonymous: Boolean(anonymous),
         authorStars: anonymous ? null : authorRatingRow ? Number(authorRatingRow.stars) : null,
         content,
+        ...(images.length > 0 ? { images } : {}),
         likedBy: [],
         replies: [],
         createdAt: now.toISOString(),
@@ -4686,8 +4855,8 @@ export class ParkHupuStore {
       this.sqlite
         .prepare(
           `INSERT INTO comments (
-            id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, week_key, player_id, author_id, author_nickname, anonymous, author_stars, content, images_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           created.id,
@@ -4698,11 +4867,14 @@ export class ParkHupuStore {
           created.anonymous ? 1 : 0,
           created.authorStars,
           created.content,
+          images.length > 0 ? JSON.stringify(images) : null,
           created.createdAt,
         );
 
       if (author.id !== target.id) {
         const storedAuthor = this.getUserById(author.id);
+        const notifContent =
+          content || (images.length > 1 ? `[分享了 ${images.length} 张图片]` : '[分享了图片]');
         this.pushNotification({
           recipientId: target.id,
           kind: 'comment',
@@ -4716,7 +4888,7 @@ export class ParkHupuStore {
           playerId: target.id,
           playerNickname: target.nickname,
           commentId: created.id,
-          content,
+          content: notifContent,
           createdAt: created.createdAt,
         });
       }
@@ -4777,7 +4949,7 @@ export class ParkHupuStore {
         playerNickname: targetPlayer?.nickname ?? '球手',
         commentId: comment.id,
         targetType: 'comment',
-        quoteContent: comment.content,
+        quoteContent: comment.content || (comment.images_json ? '[图片评论]' : ''),
         liked,
         nowIso,
       });
@@ -4793,12 +4965,21 @@ export class ParkHupuStore {
     replyToUserId?: string,
     replyToNickname?: string,
     anonymous = false,
+    imagesInput?: CommentImageRecord[],
   ): { ok: true; reply: ReplyRecord } | { ok: false; error: string } {
     this.ensureDailyFreshness();
     const currentWeekKey = this.getCurrentWeekKey();
+    const imgValidation = this.sanitizeIncomingCommentImages(imagesInput);
+    if (!imgValidation.ok) {
+      return imgValidation;
+    }
+    const images = imgValidation.images;
     const content = contentInput.trim();
-    if (content.length < 1 || content.length > 200) {
-      return { ok: false, error: '回复需为 1-200 字' };
+    if (content.length === 0 && images.length === 0) {
+      return { ok: false, error: '请输入回复内容或上传图片' };
+    }
+    if (content.length > 200) {
+      return { ok: false, error: '回复不能超过 200 字' };
     }
 
     return withImmediateTransaction(this.sqlite, () => {
@@ -4821,6 +5002,7 @@ export class ParkHupuStore {
         replyToUserId: replyToUserId?.trim() || undefined,
         replyToNickname: replyToNickname?.trim() || undefined,
         content,
+        ...(images.length > 0 ? { images } : {}),
         likedBy: [],
         createdAt: new Date().toISOString(),
       };
@@ -4829,8 +5011,8 @@ export class ParkHupuStore {
         .prepare(
           `INSERT INTO replies (
             id, comment_id, week_key, player_id, author_id, author_nickname, anonymous,
-            reply_to_user_id, reply_to_nickname, content, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            reply_to_user_id, reply_to_nickname, content, images_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           reply.id,
@@ -4843,6 +5025,7 @@ export class ParkHupuStore {
           reply.replyToUserId ?? null,
           reply.replyToNickname ?? null,
           reply.content,
+          images.length > 0 ? JSON.stringify(images) : null,
           reply.createdAt,
         );
 
@@ -4853,6 +5036,8 @@ export class ParkHupuStore {
           ? reply.replyToUserId
           : comment.author_id;
       const notifiedIds = new Set<string>();
+      const notifContent =
+        content || (images.length > 1 ? `[回复了 ${images.length} 张图片]` : '[回复了图片]');
 
       const notifyReplyRecipient = (recipientId: string, quoteText: string) => {
         if (!recipientId || recipientId === 'anonymous' || recipientId === author.id) return;
@@ -4873,8 +5058,8 @@ export class ParkHupuStore {
           playerNickname: targetPlayer?.nickname ?? '球手',
           commentId: comment.id,
           replyId: reply.id,
-          content,
-          quoteContent: quoteText.slice(0, 60),
+          content: notifContent,
+          quoteContent: (quoteText || '[图片评论]').slice(0, 60),
           createdAt: reply.createdAt,
         });
       };
@@ -4939,7 +5124,7 @@ export class ParkHupuStore {
         commentId: reply.comment_id,
         replyId: reply.id,
         targetType: 'reply',
-        quoteContent: reply.content,
+        quoteContent: reply.content || (reply.images_json ? '[图片回复]' : ''),
         liked,
         nowIso,
       });
@@ -4981,8 +5166,27 @@ export class ParkHupuStore {
           error: '仅评论作者本人或系统超级管理员可删除评论',
         };
       }
+      const childReplies = toPlainRows<{ images_json?: string | null }>(
+        this.sqlite.prepare('SELECT images_json FROM replies WHERE comment_id = ?').all(cleanId),
+      );
       this.sqlite.prepare('DELETE FROM comments WHERE id = ?').run(cleanId);
       this.sqlite.prepare('DELETE FROM notifications WHERE comment_id = ?').run(cleanId);
+
+      // Clean up disk image files referenced by deleted comment and its cascaded replies
+      const imagesToCleanup = [target.images_json, ...childReplies.map((r) => r.images_json)];
+      for (const rawJson of imagesToCleanup) {
+        if (!rawJson) continue;
+        try {
+          const arr = JSON.parse(rawJson) as CommentImageRecord[];
+          if (Array.isArray(arr)) {
+            for (const img of arr) {
+              if (img?.filename) this.commentImages.remove(img.filename);
+            }
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
       return { ok: true as const, deletedCommentId: cleanId, playerId: target.player_id };
     });
   }
@@ -5022,6 +5226,18 @@ export class ParkHupuStore {
       }
       this.sqlite.prepare('DELETE FROM replies WHERE id = ?').run(cleanId);
       this.sqlite.prepare('DELETE FROM notifications WHERE reply_id = ?').run(cleanId);
+      if (targetReply.images_json) {
+        try {
+          const arr = JSON.parse(targetReply.images_json) as CommentImageRecord[];
+          if (Array.isArray(arr)) {
+            for (const img of arr) {
+              if (img?.filename) this.commentImages.remove(img.filename);
+            }
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
       return { ok: true as const, deletedReplyId: cleanId, playerId: targetReply.player_id };
     });
   }
@@ -5035,6 +5251,7 @@ export class ParkHupuStore {
       teamCount?: number;
       benchLimit?: number;
       scheduledAt?: string;
+      groupingMode?: RoomGroupingMode;
       diningCapacity?: number;
       diningCostMode?: DiningCostMode;
     },
@@ -5173,13 +5390,18 @@ export class ParkHupuStore {
       : 0;
 
     const slots = createEmptyRoomSlots(input.mode, requestedTeamCount);
-    slots.redTeam[0] = {
+    const useBallSpin = slots.courtType === 'half' && input.groupingMode === 'spin';
+    const creatorMember: RoomSlotMember = {
       userId: creator.id,
       nickname: creator.nickname,
       jerseyNumber: creator.jerseyNumber,
       avatarBg: creator.avatarBg,
       joinedAt: nowIso,
     };
+
+    if (!useBallSpin) {
+      slots.redTeam[0] = creatorMember;
+    }
 
     const room: MatchRoom = {
       id: `room_${crypto.randomUUID().slice(0, 8)}`,
@@ -5198,6 +5420,17 @@ export class ParkHupuStore {
       blueTeam: slots.blueTeam,
       ...(slots.extraTeams ? { extraTeams: slots.extraTeams } : {}),
       bench: [],
+      ...(useBallSpin
+        ? {
+            ballSpin: {
+              mode: 'spin' as const,
+              phase: 'collecting' as const,
+              pool: [creatorMember],
+              spinCount: 0,
+              selfSpinReveals: [],
+            },
+          }
+        : {}),
       invites: [],
       scheduledAt: scheduledIso,
       startedAt: initialStatus === 'playing' ? scheduledIso : undefined,
@@ -5238,6 +5471,16 @@ export class ParkHupuStore {
     }
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持加入或换位', status: 400 };
+    }
+    if (isRoomInBallSpinCollectingOrSelf(room)) {
+      return {
+        ok: false,
+        error:
+          room.ballSpin?.phase === 'spinning_self'
+            ? '当前正在进行全员自抽转球，暂不支持直接选队'
+            : '当前半场房间处于待分组大池模式，请直接加入待分组大池',
+        status: 400,
+      };
     }
     if (!isStarterTeamSlot(team) && !isBenchTeamSlot(team)) {
       return { ok: false, error: '无效的报名位置', status: 400 };
@@ -5313,6 +5556,47 @@ export class ParkHupuStore {
 
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持退出，如需取消请联系房主或管理员删除' };
+    }
+
+    if (room.ballSpin && isUserInBallSpinPool(room, user.id)) {
+      const nextPool = (room.ballSpin.pool ?? []).filter((m) => m.userId !== user.id);
+      const nextQueue =
+        room.ballSpin.phase === 'spinning_self' && Array.isArray(room.ballSpin.selfSpinQueue)
+          ? room.ballSpin.selfSpinQueue.slice(0, nextPool.length)
+          : room.ballSpin.selfSpinQueue;
+      const otherMembers = [...getRoomAllStarterMembers(room), ...(room.bench ?? []), ...nextPool];
+      if (otherMembers.length === 0) {
+        withImmediateTransaction(this.sqlite, () => {
+          this.deleteRoomRowInTx(room.id);
+        });
+        return { ok: true, dissolved: true };
+      }
+      const nextCreator =
+        room.creatorId === user.id
+          ? { userId: otherMembers[0].userId, nickname: otherMembers[0].nickname }
+          : undefined;
+      const nextRoom: MatchRoom = {
+        ...room,
+        ...(nextCreator
+          ? { creatorId: nextCreator.userId, creatorNickname: nextCreator.nickname }
+          : {}),
+        ballSpin: {
+          ...room.ballSpin,
+          pool: nextPool,
+          ...(nextPool.length === 0 && room.ballSpin.phase === 'spinning_self'
+            ? { phase: 'assigned' as const, selfSpinQueue: undefined }
+            : { selfSpinQueue: nextQueue }),
+        },
+      };
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(nextRoom);
+      });
+      return {
+        ok: true,
+        dissolved: false,
+        room: nextRoom,
+        ...(nextCreator ? { newCreator: nextCreator } : {}),
+      };
     }
 
     const result = leaveRoomWithHostTransfer(room, user.id);
@@ -5418,6 +5702,53 @@ export class ParkHupuStore {
     if (!cleanTargetId || cleanTargetId === liveActor.id) {
       return { ok: false, error: '不能移出自己，请使用退出房间', status: 400 };
     }
+    if (room.ballSpin && isUserInBallSpinPool(room, cleanTargetId)) {
+      const targetPoolMember = (room.ballSpin.pool ?? []).find((m) => m.userId === cleanTargetId);
+      const nextPool = (room.ballSpin.pool ?? []).filter((m) => m.userId !== cleanTargetId);
+      const nextQueue =
+        room.ballSpin.phase === 'spinning_self' && Array.isArray(room.ballSpin.selfSpinQueue)
+          ? room.ballSpin.selfSpinQueue.slice(0, nextPool.length)
+          : room.ballSpin.selfSpinQueue;
+      const kickedMember = {
+        userId: cleanTargetId,
+        nickname: targetPoolMember?.nickname ?? '球手',
+      };
+      const otherMembers = [...getRoomAllStarterMembers(room), ...(room.bench ?? []), ...nextPool];
+      if (otherMembers.length === 0) {
+        withImmediateTransaction(this.sqlite, () => {
+          this.deleteRoomRowInTx(room.id);
+        });
+        return { ok: true, dissolved: true, kickedMember };
+      }
+      const nextCreator =
+        room.creatorId === cleanTargetId
+          ? { userId: otherMembers[0].userId, nickname: otherMembers[0].nickname }
+          : undefined;
+      const nextRoom: MatchRoom = {
+        ...room,
+        ...(nextCreator
+          ? { creatorId: nextCreator.userId, creatorNickname: nextCreator.nickname }
+          : {}),
+        ballSpin: {
+          ...room.ballSpin,
+          pool: nextPool,
+          ...(nextPool.length === 0 && room.ballSpin.phase === 'spinning_self'
+            ? { phase: 'assigned' as const, selfSpinQueue: undefined }
+            : { selfSpinQueue: nextQueue }),
+        },
+      };
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(nextRoom);
+      });
+      return {
+        ok: true,
+        dissolved: false,
+        room: nextRoom,
+        kickedMember,
+        ...(nextCreator ? { newCreator: nextCreator } : {}),
+      };
+    }
+
     if (getMemberRoomTeam(room, cleanTargetId) === null) {
       return { ok: false, error: '该球手不在当前房间中', status: 400 };
     }
@@ -5650,6 +5981,13 @@ export class ParkHupuStore {
       }
       nextScheduledAt = new Date(parsedMs).toISOString();
       if (parsedMs <= Date.now()) {
+        if (isRoomInBallSpinCollectingOrSelf(room) && (room.ballSpin?.pool?.length ?? 0) > 0) {
+          return {
+            ok: false,
+            error: `还有 ${room.ballSpin!.pool.length} 位球手待转球分队，请先完成转球分组再开打`,
+            status: 400,
+          };
+        }
         nextStatus = 'playing';
         nextStartedAt = nextScheduledAt;
       } else {
@@ -5790,6 +6128,13 @@ export class ParkHupuStore {
     }
     if (status !== 'playing') {
       return { ok: false, error: '仅支持将未开打房间切换为开打中', status: 400 };
+    }
+    if (isRoomInBallSpinCollectingOrSelf(room) && (room.ballSpin?.pool?.length ?? 0) > 0) {
+      return {
+        ok: false,
+        error: `还有 ${room.ballSpin!.pool.length} 位球手待转球分队，请先完成转球分组再开打`,
+        status: 400,
+      };
     }
     room.status = 'playing';
     room.startedAt = new Date().toISOString();
@@ -5998,11 +6343,66 @@ export class ParkHupuStore {
     if (isRoomStarted(room)) {
       return { ok: false, error: '房间已开打，暂不支持发送邀请', status: 400 };
     }
+    if (isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'spinning_self') {
+      return { ok: false, error: '当前正在进行全员自抽转球，暂不支持发送邀请', status: 400 };
+    }
     if (!isStarterTeamSlot(team) && !isBenchTeamSlot(team)) {
       return { ok: false, error: '无效的目标队伍', status: 400 };
     }
 
     const nowIso = new Date().toISOString();
+
+    if (isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'collecting') {
+      if (targetUser.id === liveInviter.id) {
+        return { ok: false, error: '不能邀请自己，直接加入待分组大池即可', status: 400 };
+      }
+      if (
+        isUserInBallSpinPool(room, targetUser.id) ||
+        getMemberRoomTeam(room, targetUser.id) !== null
+      ) {
+        return { ok: false, error: `${targetUser.nickname} 已在待分组大池中`, status: 400 };
+      }
+      const totalSlots = getRoomTotalStarterSlots(room);
+      const currentCount = getRoomAllStarterMembers(room).length + (room.ballSpin.pool?.length ?? 0);
+      if (currentCount >= totalSlots) {
+        return { ok: false, error: '待分组大池已满员，无法发送邀请', status: 400 };
+      }
+      const invite: RoomInviteRecord = {
+        id: `inv_${crypto.randomUUID().slice(0, 10)}`,
+        inviterId: liveInviter.id,
+        inviterNickname: liveInviter.nickname,
+        inviteeId: targetUser.id,
+        inviteeNickname: targetUser.nickname,
+        inviteeJerseyNumber: targetUser.jerseyNumber,
+        targetTeam: 'red',
+        createdAt: nowIso,
+      };
+      const remainingInvites = (room.invites ?? []).filter((inv) => inv.inviteeId !== targetUser.id);
+      const updatedRoom: MatchRoom = {
+        ...room,
+        invites: [invite, ...remainingInvites],
+      };
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updatedRoom);
+        this.pushNotification({
+          recipientId: targetUser.id,
+          kind: 'room_invite',
+          actorId: liveInviter.id,
+          actorNickname: liveInviter.nickname,
+          actorJerseyNumber: formatJerseyNumber(liveInviter.jerseyNumber),
+          actorAvatarBg: liveInviter.avatarBg,
+          playerId: targetUser.id,
+          playerNickname: targetUser.nickname,
+          roomId: updatedRoom.id,
+          roomTitle: updatedRoom.title,
+          roomKind: 'basketball',
+          inviteId: invite.id,
+          content: `邀请你加入半场约球「${updatedRoom.title}」待分组大池`,
+          createdAt: nowIso,
+        });
+      });
+      return { ok: true, room: updatedRoom, inviteId: invite.id };
+    }
 
     const invite: RoomInviteRecord = {
       id: `inv_${crypto.randomUUID().slice(0, 10)}`,
@@ -6689,6 +7089,47 @@ export class ParkHupuStore {
       return { ok: false, error: '房间已开打，暂不支持接受邀请', status: 400 };
     }
 
+    if (isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'spinning_self') {
+      return { ok: false, error: '房间正在进行全员自抽转球，请等待本轮转球结束', status: 400 };
+    }
+
+    if (isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'collecting') {
+      const alreadyInRoom =
+        isUserInBallSpinPool(room, user.id) || getMemberRoomTeam(room, user.id) !== null;
+      const totalSlots = getRoomTotalStarterSlots(room);
+      const currentCount = getRoomAllStarterMembers(room).length + (room.ballSpin.pool?.length ?? 0);
+      if (!alreadyInRoom && currentCount >= totalSlots) {
+        return { ok: false, error: '待分组大池已满员', status: 400 };
+      }
+      const nextPool = alreadyInRoom
+        ? room.ballSpin.pool
+        : [
+            ...room.ballSpin.pool,
+            {
+              userId: user.id,
+              nickname: liveResponder?.nickname ?? user.nickname,
+              jerseyNumber: liveResponder?.jerseyNumber ?? user.jerseyNumber,
+              avatarBg: liveResponder?.avatarBg ?? user.avatarBg,
+              avatarPreset: liveResponder ? resolveUserAvatarPreset(liveResponder) : user.avatarPreset,
+              role: liveResponder?.role ?? user.role,
+              joinedAt: new Date().toISOString(),
+            },
+          ];
+      const updatedRoom: MatchRoom = {
+        ...room,
+        ballSpin: {
+          ...room.ballSpin,
+          pool: nextPool,
+        },
+        invites: (room.invites ?? []).filter((inv) => inv.id !== inviteId && inv.inviteeId !== user.id),
+      };
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(updatedRoom);
+        this.markRoomInviteNotificationsRead(user.id, room.id, inviteId);
+      });
+      return { ok: true, room: updatedRoom };
+    }
+
     const accepted = acceptRoomInvite(room, inviteId, {
       userId: user.id,
       nickname: user.nickname,
@@ -6908,8 +7349,13 @@ export class ParkHupuStore {
 
     const authoredComments: AdminActivityCommentItem[] = [];
     const receivedComments: AdminActivityCommentItem[] = [];
+    const formatActivityText = (text: string, imgCount: number): string => {
+      if (text.trim()) return text;
+      return imgCount > 1 ? `[图片×${imgCount}]` : imgCount === 1 ? '[图片]' : '';
+    };
     for (const c of this.loadCommentsForWeek(currentWeekKey)) {
       const targetInfo = resolvePlayerInfo(c.playerId);
+      const cText = formatActivityText(c.content, c.images?.length ?? 0);
       if (c.authorId === targetUserId) {
         authoredComments.push({
           id: c.id,
@@ -6919,7 +7365,7 @@ export class ParkHupuStore {
           targetPlayerNickname: targetInfo.nickname,
           authorNickname: targetAccount.nickname,
           anonymous: Boolean(c.anonymous),
-          content: c.content,
+          content: cText,
           likeCount: c.likedBy.length,
           createdAt: c.createdAt,
         });
@@ -6933,7 +7379,7 @@ export class ParkHupuStore {
           targetPlayerNickname: targetAccount.nickname,
           authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
           anonymous: Boolean(c.anonymous),
-          content: c.content,
+          content: cText,
           likeCount: c.likedBy.length,
           createdAt: c.createdAt,
         });
@@ -6949,7 +7395,7 @@ export class ParkHupuStore {
             authorNickname: targetAccount.nickname,
             anonymous: Boolean(rep.anonymous),
             replyToNickname: rep.replyToNickname,
-            content: rep.content,
+            content: formatActivityText(rep.content, rep.images?.length ?? 0),
             likeCount: rep.likedBy.length,
             createdAt: rep.createdAt,
           });
@@ -7078,10 +7524,15 @@ export class ParkHupuStore {
     // Strictly hide anonymous comments/replies authored by targetUser to prevent de-anonymization
     const authoredComments: AdminActivityCommentItem[] = [];
     const receivedComments: AdminActivityCommentItem[] = [];
+    const formatPublicActivityText = (text: string, imgCount: number): string => {
+      if (text.trim()) return text;
+      return imgCount > 1 ? `[图片×${imgCount}]` : imgCount === 1 ? '[图片]' : '';
+    };
     for (const c of this.loadCommentsForWeek(currentWeekKey)) {
       const pagePlayer = usersById.get(c.playerId);
       if (!pagePlayer || !isRosterUser(pagePlayer)) continue;
       const targetInfo = resolvePlayerInfo(c.playerId);
+      const cText = formatPublicActivityText(c.content, c.images?.length ?? 0);
 
       if (c.authorId === targetUserId && !c.anonymous) {
         authoredComments.push({
@@ -7092,7 +7543,7 @@ export class ParkHupuStore {
           targetPlayerNickname: targetInfo.nickname,
           authorNickname: target.nickname,
           anonymous: false,
-          content: c.content,
+          content: cText,
           likeCount: c.likedBy.length,
           createdAt: c.createdAt,
         });
@@ -7106,7 +7557,7 @@ export class ParkHupuStore {
           targetPlayerNickname: target.nickname,
           authorNickname: c.anonymous ? ANONYMOUS_DISPLAY_NAME : c.authorNickname,
           anonymous: Boolean(c.anonymous),
-          content: c.content,
+          content: cText,
           likeCount: c.likedBy.length,
           createdAt: c.createdAt,
         });
@@ -7122,7 +7573,7 @@ export class ParkHupuStore {
             authorNickname: target.nickname,
             anonymous: false,
             replyToNickname: rep.replyToNickname,
-            content: rep.content,
+            content: formatPublicActivityText(rep.content, rep.images?.length ?? 0),
             likeCount: rep.likedBy.length,
             createdAt: rep.createdAt,
           });
@@ -7625,6 +8076,9 @@ export class ParkHupuStore {
 
       // 2. Delete ratings received on target user's own page (preserve ratings target gave to others)
       this.sqlite.prepare('DELETE FROM ratings WHERE player_id = ?').run(target.id);
+      this.sqlite
+        .prepare('DELETE FROM weekly_votes WHERE voter_id = ? OR target_player_id = ?')
+        .run(target.id, target.id);
 
       // 3. Delete comments on target's own page (cascades likes/replies); anonymize comments/replies on others' pages
       this.sqlite.prepare('DELETE FROM comments WHERE player_id = ?').run(target.id);
@@ -7699,6 +8153,8 @@ export class ParkHupuStore {
     aiCommentAssist: 'flag_ai_comment_assist',
     aiLeaderboardDigest: 'flag_ai_leaderboard_digest',
     leaderboardAwards: 'flag_leaderboard_awards',
+    weeklyVoteWeekendOnly: 'flag_weekly_vote_weekend_only',
+    weeklyVotePublic: 'flag_weekly_vote_public',
     installBannerEnabled: 'install_banner_enabled',
   };
 
@@ -7713,6 +8169,8 @@ export class ParkHupuStore {
       aiCommentAssist: getAppMeta(this.sqlite, keys.aiCommentAssist) !== '0',
       aiLeaderboardDigest: getAppMeta(this.sqlite, keys.aiLeaderboardDigest) !== '0',
       leaderboardAwards: getAppMeta(this.sqlite, keys.leaderboardAwards) !== '0',
+      weeklyVoteWeekendOnly: getAppMeta(this.sqlite, keys.weeklyVoteWeekendOnly) === '1',
+      weeklyVotePublic: getAppMeta(this.sqlite, keys.weeklyVotePublic) === '1',
       installBannerEnabled: getAppMeta(this.sqlite, keys.installBannerEnabled) !== '0',
     };
   }
@@ -7769,6 +8227,1125 @@ export class ParkHupuStore {
       ok: true,
       installBannerEnabled: res.installBannerEnabled,
     };
+  }
+
+  // ==================== Half-Court Online Ball-Spin Team Grouping (No Captains) ====================
+
+  private cryptoShuffle<T>(items: T[]): T[] {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  private buildBalancedSlotAssignments(
+    room: MatchRoom,
+    memberCount: number,
+  ): RoomBallSpinSlotAssignment[] {
+    const teamCount = getRoomTeamCount(room);
+    const teamSlots: RoomStarterTeamSlot[] = ['red', 'blue', 'team_3', 'team_4', 'team_5', 'team_6'].slice(
+      0,
+      teamCount,
+    ) as RoomStarterTeamSlot[];
+    const shuffledTeamOrder = this.cryptoShuffle(teamSlots);
+    const assignments: RoomBallSpinSlotAssignment[] = [];
+    const perTeamCursor = new Map<RoomStarterTeamSlot, number>();
+    for (const t of teamSlots) perTeamCursor.set(t, 0);
+
+    for (let i = 0; i < memberCount; i += 1) {
+      const targetTeam = shuffledTeamOrder[i % shuffledTeamOrder.length];
+      const cursor = perTeamCursor.get(targetTeam) ?? 0;
+      if (cursor < room.teamSize) {
+        assignments.push({ team: targetTeam, slotIndex: cursor });
+        perTeamCursor.set(targetTeam, cursor + 1);
+      }
+    }
+    return this.cryptoShuffle(assignments);
+  }
+
+  private placeMemberInTeamSlot(
+    room: MatchRoom,
+    member: RoomSlotMember,
+    team: RoomStarterTeamSlot,
+    slotIndex: number,
+  ): MatchRoom {
+    const nextRed = [...room.redTeam];
+    const nextBlue = [...room.blueTeam];
+    const nextExtra = room.extraTeams ? room.extraTeams.map((t) => [...t]) : undefined;
+
+    if (team === 'red') {
+      nextRed[slotIndex] = member;
+    } else if (team === 'blue') {
+      nextBlue[slotIndex] = member;
+    } else if (nextExtra) {
+      const extraIdx = ['team_3', 'team_4', 'team_5', 'team_6'].indexOf(team);
+      if (extraIdx >= 0 && nextExtra[extraIdx]) {
+        nextExtra[extraIdx][slotIndex] = member;
+      }
+    }
+
+    return {
+      ...room,
+      redTeam: nextRed,
+      blueTeam: nextBlue,
+      ...(nextExtra ? { extraTeams: nextExtra } : {}),
+    };
+  }
+
+  public joinBallSpinPool(
+    user: PublicPlayer,
+    roomId: string,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    if (!isHalfCourtBallSpinEligible(room)) {
+      return { ok: false, error: '仅半场约球房支持转球分组', status: 400 };
+    }
+    const liveUser = this.getUserById(user.id);
+    if (liveUser?.role === 'spectator' || user.role === 'spectator') {
+      return { ok: false, error: '游客身份不能上场，先在“我的”一键加入球员榜', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，暂不支持加入', status: 400 };
+    }
+    if (!room.ballSpin || room.ballSpin.phase !== 'collecting') {
+      return { ok: false, error: '当前房间不在待分组报名阶段，请直接选择队伍空位', status: 400 };
+    }
+    if (isUserInBallSpinPool(room, user.id) || getMemberRoomTeam(room, user.id) !== null) {
+      return { ok: true, room };
+    }
+
+    const totalSlots = getRoomTotalStarterSlots(room);
+    const currentCount = getRoomAllStarterMembers(room).length + room.ballSpin.pool.length;
+    if (currentCount >= totalSlots) {
+      return { ok: false, error: '待分组人数已满', status: 400 };
+    }
+
+    const member: RoomSlotMember = {
+      userId: user.id,
+      nickname: liveUser?.nickname ?? user.nickname,
+      jerseyNumber: liveUser?.jerseyNumber ?? user.jerseyNumber,
+      avatarBg: liveUser?.avatarBg ?? user.avatarBg,
+      avatarPreset: liveUser ? resolveUserAvatarPreset(liveUser) : user.avatarPreset,
+      role: liveUser?.role ?? user.role,
+      joinedAt: new Date().toISOString(),
+    };
+
+    const matchedInvite = (room.invites ?? []).find((inv) => inv.inviteeId === user.id);
+    const nextRoom: MatchRoom = {
+      ...room,
+      invites: (room.invites ?? []).filter((inv) => inv.inviteeId !== user.id),
+      ballSpin: {
+        ...room.ballSpin,
+        pool: [...room.ballSpin.pool, member],
+      },
+    };
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(nextRoom);
+      if (matchedInvite) {
+        this.markRoomInviteNotificationsRead(user.id, room.id, matchedInvite.id);
+      }
+    });
+    return { ok: true, room: nextRoom };
+  }
+
+  public enterBallSpinCollecting(
+    actor: PublicPlayer,
+    roomId: string,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    if (!isHalfCourtBallSpinEligible(room)) {
+      return { ok: false, error: '仅半场约球房支持转球分组', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可发起转球重分', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，无法重新转球分组', status: 400 };
+    }
+
+    const existingStarters = getRoomAllStarterMembers(room);
+    const existingPool = room.ballSpin?.pool ?? [];
+    const seenIds = new Set<string>();
+    const mergedPool: RoomSlotMember[] = [];
+    for (const m of [...existingPool, ...existingStarters]) {
+      if (!m?.userId || seenIds.has(m.userId)) continue;
+      seenIds.add(m.userId);
+      mergedPool.push(m);
+    }
+
+    const emptySlots = createEmptyRoomSlots(room.mode, getRoomTeamCount(room));
+    const nextRoom: MatchRoom = {
+      ...room,
+      redTeam: emptySlots.redTeam,
+      blueTeam: emptySlots.blueTeam,
+      ...(emptySlots.extraTeams ? { extraTeams: emptySlots.extraTeams } : { extraTeams: undefined }),
+      redCaptainId: null,
+      blueCaptainId: null,
+      ballSpin: {
+        mode: 'spin',
+        phase: 'collecting',
+        pool: mergedPool,
+        spinCount: room.ballSpin?.spinCount ?? 0,
+        lastSpinAt: room.ballSpin?.lastSpinAt,
+        lastSpinMode: room.ballSpin?.lastSpinMode,
+        selfSpinQueue: undefined,
+        selfSpinReveals: [],
+      },
+    };
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(nextRoom);
+    });
+    return { ok: true, room: nextRoom };
+  }
+
+  public executeBallSpinAll(
+    actor: PublicPlayer,
+    roomId: string,
+  ):
+    | { ok: true; room: MatchRoom; reveals: RoomBallSpinReveal[] }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    if (!isHalfCourtBallSpinEligible(room)) {
+      return { ok: false, error: '仅半场约球房支持转球分组', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可一键转球分组', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，无法转球分组', status: 400 };
+    }
+
+    const seenIds = new Set<string>();
+    const participants: RoomSlotMember[] = [];
+    for (const m of [...(room.ballSpin?.pool ?? []), ...getRoomAllStarterMembers(room)]) {
+      if (!m?.userId || seenIds.has(m.userId)) continue;
+      seenIds.add(m.userId);
+      participants.push(m);
+    }
+    if (participants.length < 2) {
+      return { ok: false, error: '至少需要 2 位球手报名才能开始转球分组', status: 400 };
+    }
+
+    const shuffledMembers = this.cryptoShuffle(participants);
+    const slotAssignments = this.buildBalancedSlotAssignments(room, shuffledMembers.length);
+    const emptySlots = createEmptyRoomSlots(room.mode, getRoomTeamCount(room));
+    const nowIso = new Date().toISOString();
+
+    let nextRoom: MatchRoom = {
+      ...room,
+      redTeam: emptySlots.redTeam,
+      blueTeam: emptySlots.blueTeam,
+      ...(emptySlots.extraTeams ? { extraTeams: emptySlots.extraTeams } : { extraTeams: undefined }),
+      redCaptainId: null,
+      blueCaptainId: null,
+    };
+
+    const reveals: RoomBallSpinReveal[] = [];
+    for (let i = 0; i < shuffledMembers.length && i < slotAssignments.length; i += 1) {
+      const member = shuffledMembers[i];
+      const slot = slotAssignments[i];
+      nextRoom = this.placeMemberInTeamSlot(nextRoom, member, slot.team, slot.slotIndex);
+      reveals.push({
+        userId: member.userId,
+        nickname: member.nickname,
+        jerseyNumber: member.jerseyNumber,
+        avatarBg: member.avatarBg,
+        avatarPreset: member.avatarPreset,
+        team: slot.team,
+        slotIndex: slot.slotIndex,
+        revealedAt: nowIso,
+      });
+    }
+
+    nextRoom = {
+      ...nextRoom,
+      ballSpin: {
+        mode: 'spin',
+        phase: 'assigned',
+        pool: [],
+        spinCount: (room.ballSpin?.spinCount ?? 0) + 1,
+        lastSpinAt: nowIso,
+        lastSpinMode: 'all',
+        selfSpinQueue: undefined,
+        selfSpinReveals: reveals,
+      },
+    };
+
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(nextRoom);
+    });
+    return { ok: true, room: nextRoom, reveals };
+  }
+
+  public startBallSpinSelf(
+    actor: PublicPlayer,
+    roomId: string,
+  ): { ok: true; room: MatchRoom } | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    if (!isHalfCourtBallSpinEligible(room)) {
+      return { ok: false, error: '仅半场约球房支持转球分组', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可开启全员自抽转球', status: 403 };
+    }
+    if (isRoomStarted(room)) {
+      return { ok: false, error: '房间已开打，无法开启转球', status: 400 };
+    }
+
+    const seenIds = new Set<string>();
+    const participants: RoomSlotMember[] = [];
+    for (const m of [...(room.ballSpin?.pool ?? []), ...getRoomAllStarterMembers(room)]) {
+      if (!m?.userId || seenIds.has(m.userId)) continue;
+      seenIds.add(m.userId);
+      participants.push(m);
+    }
+    if (participants.length < 2) {
+      return { ok: false, error: '至少需要 2 位球手报名才能开启全员自抽转球', status: 400 };
+    }
+
+    const queue = this.buildBalancedSlotAssignments(room, participants.length);
+    const emptySlots = createEmptyRoomSlots(room.mode, getRoomTeamCount(room));
+    const nowIso = new Date().toISOString();
+
+    const nextRoom: MatchRoom = {
+      ...room,
+      redTeam: emptySlots.redTeam,
+      blueTeam: emptySlots.blueTeam,
+      ...(emptySlots.extraTeams ? { extraTeams: emptySlots.extraTeams } : { extraTeams: undefined }),
+      redCaptainId: null,
+      blueCaptainId: null,
+      ballSpin: {
+        mode: 'spin',
+        phase: 'spinning_self',
+        pool: participants,
+        spinCount: (room.ballSpin?.spinCount ?? 0) + 1,
+        lastSpinAt: nowIso,
+        lastSpinMode: 'self',
+        selfSpinQueue: queue,
+        selfSpinReveals: [],
+      },
+    };
+
+    withImmediateTransaction(this.sqlite, () => {
+      this.saveRoomInTx(nextRoom);
+    });
+    return { ok: true, room: nextRoom };
+  }
+
+  public claimBallSpinSelf(
+    user: PublicPlayer,
+    roomId: string,
+  ):
+    | { ok: true; room: MatchRoom; reveal: RoomBallSpinReveal }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    return withImmediateTransaction(this.sqlite, () => {
+      const room = this.getActiveRoomById(roomId);
+      if (!room) {
+        return { ok: false as const, error: '房间不存在或已解散', status: 404 as const };
+      }
+      if (!isHalfCourtBallSpinEligible(room) || !room.ballSpin || room.ballSpin.phase !== 'spinning_self') {
+        return { ok: false as const, error: '当前房间未开启全员自抽转球', status: 400 as const };
+      }
+      if (isRoomStarted(room)) {
+        return { ok: false as const, error: '房间已开打，无法继续转球', status: 400 as const };
+      }
+      const member = room.ballSpin.pool.find((m) => m.userId === user.id);
+      if (!member) {
+        return { ok: false as const, error: '你已完成转球或不在待抽池中', status: 400 as const };
+      }
+      const queue = [...(room.ballSpin.selfSpinQueue ?? [])];
+      const assignedSlot = queue.shift();
+      if (!assignedSlot) {
+        return { ok: false as const, error: '当前签池已空，请刷新房间状态', status: 400 as const };
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextPool = room.ballSpin.pool.filter((m) => m.userId !== user.id);
+      const reveal: RoomBallSpinReveal = {
+        userId: member.userId,
+        nickname: member.nickname,
+        jerseyNumber: member.jerseyNumber,
+        avatarBg: member.avatarBg,
+        avatarPreset: member.avatarPreset,
+        team: assignedSlot.team,
+        slotIndex: assignedSlot.slotIndex,
+        revealedAt: nowIso,
+      };
+
+      let nextRoom = this.placeMemberInTeamSlot(room, member, assignedSlot.team, assignedSlot.slotIndex);
+      const finished = nextPool.length === 0;
+      nextRoom = {
+        ...nextRoom,
+        ballSpin: {
+          ...room.ballSpin,
+          phase: finished ? 'assigned' : 'spinning_self',
+          pool: nextPool,
+          selfSpinQueue: finished ? undefined : queue,
+          selfSpinReveals: [...(room.ballSpin.selfSpinReveals ?? []), reveal],
+        },
+      };
+      this.saveRoomInTx(nextRoom);
+      return { ok: true as const, room: nextRoom, reveal };
+    });
+  }
+
+  public autoAssignRemainingBallSpin(
+    actor: PublicPlayer,
+    roomId: string,
+  ):
+    | { ok: true; room: MatchRoom; reveals: RoomBallSpinReveal[] }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    return withImmediateTransaction(this.sqlite, () => {
+      const room = this.getActiveRoomById(roomId);
+      if (!room) {
+        return { ok: false as const, error: '房间不存在或已解散', status: 404 as const };
+      }
+      if (!isHalfCourtBallSpinEligible(room) || !room.ballSpin || room.ballSpin.phase !== 'spinning_self') {
+        return { ok: false as const, error: '当前房间不在自抽进行中', status: 400 as const };
+      }
+      if (!canManageRoom(liveActor, room)) {
+        return { ok: false as const, error: '仅房主或管理员可代转剩余球友', status: 403 as const };
+      }
+      if (isRoomStarted(room)) {
+        return { ok: false as const, error: '房间已开打，无法继续转球', status: 400 as const };
+      }
+
+      const remainingPool = this.cryptoShuffle([...room.ballSpin.pool]);
+      const queue = [...(room.ballSpin.selfSpinQueue ?? [])];
+      const nowIso = new Date().toISOString();
+      let nextRoom: MatchRoom = room;
+      const newReveals: RoomBallSpinReveal[] = [];
+
+      for (const member of remainingPool) {
+        const slot = queue.shift();
+        if (!slot) break;
+        nextRoom = this.placeMemberInTeamSlot(nextRoom, member, slot.team, slot.slotIndex);
+        newReveals.push({
+          userId: member.userId,
+          nickname: member.nickname,
+          jerseyNumber: member.jerseyNumber,
+          avatarBg: member.avatarBg,
+          avatarPreset: member.avatarPreset,
+          team: slot.team,
+          slotIndex: slot.slotIndex,
+          revealedAt: nowIso,
+          autoAssigned: true,
+        });
+      }
+
+      nextRoom = {
+        ...nextRoom,
+        ballSpin: {
+          ...room.ballSpin,
+          phase: 'assigned',
+          pool: [],
+          selfSpinQueue: undefined,
+          selfSpinReveals: [...(room.ballSpin.selfSpinReveals ?? []), ...newReveals],
+        },
+      };
+      this.saveRoomInTx(nextRoom);
+      return { ok: true as const, room: nextRoom, reveals: newReveals };
+    });
+  }
+
+  // ==================== Weekly MVP & Darkest Voting ====================
+
+  private buildWeeklyVoteBoardForCategory(params: {
+    weekKey: string;
+    category: WeeklyVoteCategory;
+    rosterPlayers: PlayerSummary[];
+    usersById: Map<string, StoredUser>;
+    isPublic: boolean;
+  }): WeeklyVoteBoard {
+    const rows = toPlainRows<{ voter_id: string; target_player_id: string }>(
+      this.sqlite
+        .prepare(
+          'SELECT voter_id, target_player_id FROM weekly_votes WHERE week_key = ? AND category = ?',
+        )
+        .all(params.weekKey, params.category),
+    );
+
+    const rosterIds = new Set(params.rosterPlayers.map((p) => p.id));
+    const votesByTarget = new Map<string, string[]>();
+    const uniqueVoters = new Set<string>();
+    let totalVotes = 0;
+
+    for (const row of rows) {
+      if (!rosterIds.has(row.target_player_id)) continue;
+      if (!params.usersById.has(row.voter_id)) continue;
+      uniqueVoters.add(row.voter_id);
+      totalVotes += 1;
+      const list = votesByTarget.get(row.target_player_id) ?? [];
+      list.push(row.voter_id);
+      votesByTarget.set(row.target_player_id, list);
+    }
+
+    const candidates: WeeklyVoteCandidateSummary[] = params.rosterPlayers
+      .map((p) => {
+        const voterIds = votesByTarget.get(p.id) ?? [];
+        const voteCount = voterIds.length;
+        const percent = totalVotes > 0 ? Math.round((voteCount / totalVotes) * 1000) / 10 : 0;
+        let voters: WeeklyVoteVoterInfo[] | undefined;
+        if (params.isPublic && voterIds.length > 0) {
+          voters = voterIds
+            .map((uid) => params.usersById.get(uid))
+            .filter((u): u is StoredUser => Boolean(u))
+            .map((u) => ({
+              userId: u.id,
+              nickname: u.nickname,
+              jerseyNumber: formatJerseyNumber(u.jerseyNumber),
+              avatarBg: u.avatarBg,
+              avatarPreset: resolveUserAvatarPreset(u),
+            }));
+        }
+        return {
+          playerId: p.id,
+          nickname: p.nickname,
+          jerseyNumber: formatJerseyNumber(p.jerseyNumber),
+          avatarBg: p.avatarBg,
+          avatarPreset: p.avatarPreset,
+          role: p.role,
+          averageScore: p.averageScore,
+          ratingCount: p.ratingCount,
+          heatScore: p.heatScore,
+          voteCount,
+          percent,
+          ...(voters ? { voters } : {}),
+        };
+      })
+      .sort((a, b) => {
+        if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
+        if (params.category === 'mvp') {
+          const sa = a.averageScore ?? -1;
+          const sb = b.averageScore ?? -1;
+          if (sb !== sa) return sb - sa;
+        } else {
+          const sa = a.averageScore ?? 99;
+          const sb = b.averageScore ?? 99;
+          if (sa !== sb) return sa - sb;
+        }
+        if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
+        return a.nickname.localeCompare(b.nickname, 'zh-CN');
+      });
+
+    const maxVotes = candidates.length > 0 ? candidates[0].voteCount : 0;
+    const leaderIds =
+      maxVotes > 0 ? candidates.filter((c) => c.voteCount === maxVotes).map((c) => c.playerId) : [];
+
+    return {
+      totalVotes,
+      voterCount: uniqueVoters.size,
+      leaderIds,
+      candidates,
+    };
+  }
+
+  private buildWeeklyVoteArchiveSnapshotInTx(
+    weekKey: string,
+    rosterPlayers: PlayerSummary[],
+    usersById: Map<string, StoredUser>,
+  ): WeeklyArchive['weeklyVotes'] | undefined {
+    const isPublic = this.getFeatureFlags().weeklyVotePublic;
+    const mvpBoard = this.buildWeeklyVoteBoardForCategory({
+      weekKey,
+      category: 'mvp',
+      rosterPlayers,
+      usersById,
+      isPublic,
+    });
+    const darkestBoard = this.buildWeeklyVoteBoardForCategory({
+      weekKey,
+      category: 'darkest',
+      rosterPlayers,
+      usersById,
+      isPublic,
+    });
+    if (mvpBoard.totalVotes === 0 && darkestBoard.totalVotes === 0) {
+      return undefined;
+    }
+    const toWinner = (board: WeeklyVoteBoard): WeeklyVoteWinnerSnapshot | null => {
+      const top = board.candidates[0];
+      if (!top || top.voteCount <= 0) return null;
+      return {
+        playerId: top.playerId,
+        nickname: top.nickname,
+        jerseyNumber: top.jerseyNumber,
+        avatarBg: top.avatarBg,
+        avatarPreset: top.avatarPreset,
+        voteCount: top.voteCount,
+        percent: top.percent,
+      };
+    };
+    return {
+      mvpWinner: toWinner(mvpBoard),
+      darkestWinner: toWinner(darkestBoard),
+      mvpBoard,
+      darkestBoard,
+    };
+  }
+
+  public getWeeklyVoteSummary(
+    currentUser: StoredUser | PublicPlayer | null,
+    now: Date = new Date(),
+    cachedPlayers?: PlayerSummary[],
+    cachedUsersById?: Map<string, StoredUser>,
+    cachedFlags?: SiteFeatureFlags,
+  ): WeeklyVoteSummary {
+    const todayKey = getShanghaiDateKey(now);
+    const weekKey = getShanghaiWeekKeyFromDateKey(todayKey);
+    const flags = cachedFlags ?? this.getFeatureFlags();
+    const windowState = isWeeklyVoteWindowOpen(flags.weeklyVoteWeekendOnly, now);
+
+    const usersById =
+      cachedUsersById ?? new Map<string, StoredUser>(this.getAllUsers().map((u) => [u.id, u]));
+    let rosterPlayers = cachedPlayers;
+    if (!rosterPlayers) {
+      const ratings = this.getRatingsForWeek(weekKey);
+      const comments = this.loadCommentsForWeek(weekKey);
+      const ratingsByPlayer = new Map<string, PlayerRatingRecord[]>();
+      const commentsByPlayer = new Map<string, CommentRecord[]>();
+      for (const r of ratings) {
+        const list = ratingsByPlayer.get(r.playerId) ?? [];
+        list.push(r);
+        ratingsByPlayer.set(r.playerId, list);
+      }
+      for (const c of comments) {
+        const list = commentsByPlayer.get(c.playerId) ?? [];
+        list.push(c);
+        commentsByPlayer.set(c.playerId, list);
+      }
+      rosterPlayers = Array.from(usersById.values())
+        .filter(isRosterUser)
+        .map((u) =>
+          computePlayerSummary(
+            toPublicPlayer(u),
+            ratingsByPlayer.get(u.id) ?? [],
+            commentsByPlayer.get(u.id) ?? [],
+            currentUser?.id ?? null,
+            todayKey,
+          ),
+        );
+    }
+
+    const mvp = this.buildWeeklyVoteBoardForCategory({
+      weekKey,
+      category: 'mvp',
+      rosterPlayers,
+      usersById,
+      isPublic: flags.weeklyVotePublic,
+    });
+    const darkest = this.buildWeeklyVoteBoardForCategory({
+      weekKey,
+      category: 'darkest',
+      rosterPlayers,
+      usersById,
+      isPublic: flags.weeklyVotePublic,
+    });
+
+    const myVotes: { mvp: string | null; darkest: string | null } = { mvp: null, darkest: null };
+    if (currentUser) {
+      const myRows = toPlainRows<{ category: string; target_player_id: string }>(
+        this.sqlite
+          .prepare('SELECT category, target_player_id FROM weekly_votes WHERE week_key = ? AND voter_id = ?')
+          .all(weekKey, currentUser.id),
+      );
+      for (const row of myRows) {
+        if (row.category === 'mvp') myVotes.mvp = row.target_player_id;
+        if (row.category === 'darkest') myVotes.darkest = row.target_player_id;
+      }
+    }
+
+    return {
+      weekKey,
+      isOpen: windowState.isOpen,
+      weekendOnly: flags.weeklyVoteWeekendOnly,
+      isPublic: flags.weeklyVotePublic,
+      ...(windowState.opensAt ? { opensAt: windowState.opensAt } : {}),
+      myVotes,
+      mvp,
+      darkest,
+    };
+  }
+
+  public castWeeklyVote(
+    voter: PublicPlayer,
+    category: WeeklyVoteCategory,
+    targetPlayerId: string | null,
+    now: Date = new Date(),
+  ): { ok: true; summary: WeeklyVoteSummary; action: 'voted' | 'cleared' } | { ok: false; status: number; error: string } {
+    this.ensureDailyFreshness(now);
+    const liveVoter = this.getUserById(voter.id);
+    if (!liveVoter) {
+      return { ok: false, status: 403, error: '账号无效或已失效' };
+    }
+    if (category !== 'mvp' && category !== 'darkest') {
+      return { ok: false, status: 400, error: '无效的票选榜单类型' };
+    }
+    const flags = this.getFeatureFlags();
+    const windowState = isWeeklyVoteWindowOpen(flags.weeklyVoteWeekendOnly, now);
+    if (!windowState.isOpen) {
+      return { ok: false, status: 400, error: '当前已开启仅周末投票，将于本周六 00:00 开放' };
+    }
+
+    const weekKey = this.getCurrentWeekKey(getShanghaiDateKey(now));
+    const cleanTarget = targetPlayerId ? targetPlayerId.trim() : null;
+
+    if (cleanTarget) {
+      const targetUser = this.getUserById(cleanTarget);
+      if (!targetUser || !isRosterUser(targetUser)) {
+        return { ok: false, status: 404, error: '所选球手不存在或不在现役榜中' };
+      }
+    }
+
+    const outcome = withImmediateTransaction(this.sqlite, () => {
+      const existing = toPlainRow<{ target_player_id: string }>(
+        this.sqlite
+          .prepare(
+            'SELECT target_player_id FROM weekly_votes WHERE week_key = ? AND category = ? AND voter_id = ?',
+          )
+          .get(weekKey, category, liveVoter.id),
+      );
+
+      // Clear vote when targetPlayerId is null or re-clicking the same candidate
+      if (!cleanTarget || existing?.target_player_id === cleanTarget) {
+        this.sqlite
+          .prepare('DELETE FROM weekly_votes WHERE week_key = ? AND category = ? AND voter_id = ?')
+          .run(weekKey, category, liveVoter.id);
+        return { ok: true as const, action: 'cleared' as const };
+      }
+
+      // Disallow voting the exact same player as both MVP and Darkest simultaneously
+      const oppositeCategory: WeeklyVoteCategory = category === 'mvp' ? 'darkest' : 'mvp';
+      const oppositeVote = toPlainRow<{ target_player_id: string }>(
+        this.sqlite
+          .prepare(
+            'SELECT target_player_id FROM weekly_votes WHERE week_key = ? AND category = ? AND voter_id = ?',
+          )
+          .get(weekKey, oppositeCategory, liveVoter.id),
+      );
+      if (oppositeVote?.target_player_id === cleanTarget) {
+        return {
+          ok: false as const,
+          status: 400,
+          error:
+            category === 'mvp'
+              ? '你已将该球手投为「周最黑」，请先取消后再改投「周最佳」'
+              : '你已将该球手投为「周最佳」，请先取消后再改投「周最黑」',
+        };
+      }
+
+      this.sqlite
+        .prepare(
+          `INSERT INTO weekly_votes (week_key, category, voter_id, target_player_id, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(week_key, category, voter_id) DO UPDATE SET
+             target_player_id = excluded.target_player_id,
+             updated_at = excluded.updated_at`,
+        )
+        .run(weekKey, category, liveVoter.id, cleanTarget, now.toISOString());
+
+      return { ok: true as const, action: 'voted' as const };
+    });
+
+    if (!outcome.ok) {
+      return outcome;
+    }
+
+    return {
+      ok: true,
+      action: outcome.action,
+      summary: this.getWeeklyVoteSummary(liveVoter, now),
+    };
+  }
+
+  // ==================== 06:00 AM Daily & Weekly Summary Digests ====================
+
+  private computePersonalDigestStats(
+    digest: SummaryDigestRecord,
+    userId: string | null,
+  ): SummaryDigestPersonalStats | null {
+    if (!userId) return null;
+    if (digest.kind === 'weekly') {
+      const archive = this.getWeeklyArchive(digest.periodKey);
+      if (!archive) return null;
+      const idx = archive.players.findIndex((p) => p.id === userId);
+      const found = idx >= 0 ? archive.players[idx] : null;
+      if (!found || found.ratingCount <= 0) return null;
+      return {
+        averageScore: found.averageScore,
+        ratingCount: found.ratingCount,
+        rank: idx + 1,
+        commentCount: found.commentCount,
+      };
+    }
+
+    const dayKey = digest.periodKey;
+    const rows = toPlainRows<{ stars: number }>(
+      this.sqlite
+        .prepare('SELECT stars FROM ratings WHERE rating_date = ? AND player_id = ?')
+        .all(dayKey, userId),
+    );
+    if (rows.length === 0) return null;
+    const avg =
+      Math.round(
+        (rows.reduce((sum, r) => sum + normalizeStars(Number(r.stars)) * 2, 0) / rows.length) * 10,
+      ) / 10;
+    const weekKeyOfDay = getShanghaiWeekKeyFromDateKey(dayKey);
+    const commentRows = toPlainRows<{ created_at: string }>(
+      this.sqlite
+        .prepare(
+          `SELECT created_at FROM comments
+           WHERE week_key = ? AND player_id = ?`,
+        )
+        .all(weekKeyOfDay, userId),
+    );
+    const exactDayComments = commentRows.filter(
+      (c) => getShanghaiDateKey(new Date(c.created_at)) === dayKey,
+    ).length;
+    return {
+      averageScore: avg,
+      ratingCount: rows.length,
+      commentCount: exactDayComments,
+    };
+  }
+
+  public getSummaryDigestById(
+    digestId: string,
+    currentUser: StoredUser | PublicPlayer | null,
+  ): SummaryDigestRecord | null {
+    const cleanId = String(digestId ?? '').trim();
+    if (!cleanId) return null;
+    const row = toPlainRow<{ payload_json: string }>(
+      this.sqlite.prepare('SELECT payload_json FROM summary_digests WHERE id = ?').get(cleanId),
+    );
+    if (!row?.payload_json) return null;
+    try {
+      const parsed = JSON.parse(row.payload_json) as SummaryDigestRecord;
+      return {
+        ...parsed,
+        myStats: this.computePersonalDigestStats(parsed, currentUser?.id ?? null),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public getLatestSummaryDigest(
+    currentUser: StoredUser | PublicPlayer | null,
+    now: Date = new Date(),
+  ): SummaryDigestRecord | null {
+    const clock = getShanghaiClockParts(now);
+    const yesterdayKey = getPreviousShanghaiDateKey(clock.dateKey);
+    const prevWeekAnchor = getPreviousShanghaiDateKey(clock.weekKey);
+    const prevWeekKey = prevWeekAnchor ? getShanghaiWeekKeyFromDateKey(prevWeekAnchor) : '';
+
+    // On Monday >= 06:00 prefer previous week's weekly summary; otherwise prefer yesterday's daily summary
+    const candidateRows = toPlainRows<{ payload_json: string; kind: string; period_key: string }>(
+      this.sqlite
+        .prepare(
+          `SELECT payload_json, kind, period_key FROM summary_digests
+           WHERE (kind = 'weekly' AND period_key = ?)
+              OR (kind = 'daily' AND period_key = ?)
+           ORDER BY CASE WHEN kind = 'weekly' THEN 0 ELSE 1 END, generated_at DESC
+           LIMIT 2`,
+        )
+        .all(prevWeekKey, yesterdayKey),
+    );
+
+    const chosen =
+      clock.weekday === 1
+        ? candidateRows.find((r) => r.kind === 'weekly') ?? null
+        : candidateRows.find((r) => r.kind === 'daily') ?? null;
+
+    if (!chosen?.payload_json) return null;
+    try {
+      const parsed = JSON.parse(chosen.payload_json) as SummaryDigestRecord;
+      return {
+        ...parsed,
+        myStats: this.computePersonalDigestStats(parsed, currentUser?.id ?? null),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public async runScheduledSummaryDigest(options?: {
+    now?: Date;
+    forceKind?: SummaryDigestKind;
+    aiStoreRef?: AiStore | null;
+  }): Promise<{ created: boolean; skipped?: string; digest?: SummaryDigestRecord }> {
+    const now = options?.now ?? new Date();
+    this.ensureDailyFreshness(now);
+    const clock = getShanghaiClockParts(now);
+
+    if (!options?.forceKind && clock.hour < 6) {
+      return { created: false, skipped: 'before_06_00' };
+    }
+
+    const kind: SummaryDigestKind = options?.forceKind ?? (clock.weekday === 1 ? 'weekly' : 'daily');
+    let periodKey = '';
+    if (kind === 'weekly') {
+      const prevDay = getPreviousShanghaiDateKey(clock.weekKey);
+      periodKey = prevDay ? getShanghaiWeekKeyFromDateKey(prevDay) : '';
+    } else {
+      periodKey = getPreviousShanghaiDateKey(clock.dateKey);
+    }
+
+    if (!periodKey) {
+      return { created: false, skipped: 'invalid_period' };
+    }
+
+    const existing = toPlainRow<{ id: string; payload_json: string }>(
+      this.sqlite
+        .prepare('SELECT id, payload_json FROM summary_digests WHERE kind = ? AND period_key = ?')
+        .get(kind, periodKey),
+    );
+    if (existing) {
+      return {
+        created: false,
+        skipped: 'already_generated',
+        digest: JSON.parse(existing.payload_json) as SummaryDigestRecord,
+      };
+    }
+
+    const users = this.getAllUsers();
+    const usersById = new Map<string, StoredUser>(users.map((u) => [u.id, u]));
+
+    let baseDigest: Omit<SummaryDigestRecord, 'aiLeadIn' | 'aiSource'> | null = null;
+    let weeklyArchiveForPersonalRank: WeeklyArchive | null = null;
+
+    if (kind === 'weekly') {
+      const archive = this.getWeeklyArchive(periodKey);
+      if (!archive || (archive.ratingCount <= 0 && !archive.weeklyVotes?.mvpWinner && !archive.weeklyVotes?.darkestWinner)) {
+        return { created: false, skipped: 'empty_weekly_archive' };
+      }
+      weeklyArchiveForPersonalRank = archive;
+      const topPlayers: SummaryDigestTopPlayer[] = archive.players
+        .filter((p) => p.averageScore !== null && p.ratingCount > 0)
+        .slice(0, 3)
+        .map((p) => ({
+          playerId: p.id,
+          nickname: p.nickname,
+          jerseyNumber: formatJerseyNumber(p.jerseyNumber),
+          avatarBg: p.avatarBg,
+          avatarPreset: p.avatarPreset,
+          averageScore: p.averageScore!,
+          ratingCount: p.ratingCount,
+          heatScore: p.heatScore,
+        }));
+      const topC = archive.topComments[0] ?? null;
+      baseDigest = {
+        id: `digest_weekly_${periodKey}`,
+        kind: 'weekly',
+        periodKey,
+        rangeLabel: `${archive.range.start.slice(5)} ~ ${archive.range.end.slice(5)}`,
+        generatedAt: now.toISOString(),
+        totalRatings: archive.ratingCount,
+        raterCount: archive.raterCount,
+        totalComments: archive.players.reduce((s, p) => s + (p.commentCount ?? 0), 0),
+        topPlayers,
+        brightestComment: topC
+          ? {
+              playerId: topC.playerId,
+              playerNickname: topC.playerNickname,
+              authorNickname: topC.anonymous ? ANONYMOUS_DISPLAY_NAME : topC.authorNickname,
+              anonymous: topC.anonymous,
+              content: topC.content,
+              imageCount: topC.images?.length ?? 0,
+              likeCount: topC.likeCount,
+            }
+          : null,
+        weeklyMvpWinner: archive.weeklyVotes?.mvpWinner ?? null,
+        weeklyDarkestWinner: archive.weeklyVotes?.darkestWinner ?? null,
+      };
+    } else {
+      const dayRatings = toPlainRows<RatingDbRow>(
+        this.sqlite.prepare('SELECT * FROM ratings WHERE rating_date = ?').all(periodKey),
+      );
+      if (dayRatings.length === 0) {
+        return { created: false, skipped: 'zero_daily_ratings' };
+      }
+      const distinctRaters = new Set<string>();
+      const statsByPlayer = new Map<string, { sum: number; count: number }>();
+      for (const r of dayRatings) {
+        distinctRaters.add(r.author_id);
+        const cur = statsByPlayer.get(r.player_id) ?? { sum: 0, count: 0 };
+        cur.sum += normalizeStars(Number(r.stars)) * 2;
+        cur.count += 1;
+        statsByPlayer.set(r.player_id, cur);
+      }
+
+      const topPlayers: SummaryDigestTopPlayer[] = Array.from(statsByPlayer.entries())
+        .map(([pid, st]): SummaryDigestTopPlayer | null => {
+          const u = usersById.get(pid);
+          if (!u || !isRosterUser(u)) return null;
+          return {
+            playerId: u.id,
+            nickname: u.nickname,
+            jerseyNumber: formatJerseyNumber(u.jerseyNumber),
+            avatarBg: u.avatarBg,
+            avatarPreset: resolveUserAvatarPreset(u),
+            averageScore: Math.round((st.sum / st.count) * 10) / 10,
+            ratingCount: st.count,
+          };
+        })
+        .filter((item): item is SummaryDigestTopPlayer => item !== null)
+        .sort((a, b) => {
+          if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
+          return b.ratingCount - a.ratingCount;
+        })
+        .slice(0, 3);
+
+      const weekKeyOfDay = getShanghaiWeekKeyFromDateKey(periodKey);
+      const allWeekComments = this.loadCommentsForWeek(weekKeyOfDay);
+      const dayComments = allWeekComments.filter(
+        (c) => getShanghaiDateKey(new Date(c.createdAt)) === periodKey,
+      );
+      const brightest = [...dayComments].sort((a, b) => {
+        if (b.likedBy.length !== a.likedBy.length) return b.likedBy.length - a.likedBy.length;
+        return b.createdAt.localeCompare(a.createdAt);
+      })[0];
+      const brightestTarget = brightest ? usersById.get(brightest.playerId) : null;
+
+      baseDigest = {
+        id: `digest_daily_${periodKey}`,
+        kind: 'daily',
+        periodKey,
+        rangeLabel: periodKey.slice(5),
+        generatedAt: now.toISOString(),
+        totalRatings: dayRatings.length,
+        raterCount: distinctRaters.size,
+        totalComments: dayComments.length,
+        topPlayers,
+        brightestComment: brightest
+          ? {
+              playerId: brightest.playerId,
+              playerNickname: brightestTarget?.nickname ?? '球手',
+              authorNickname: brightest.anonymous ? ANONYMOUS_DISPLAY_NAME : brightest.authorNickname,
+              anonymous: Boolean(brightest.anonymous),
+              content: brightest.content,
+              imageCount: brightest.images?.length ?? 0,
+              likeCount: brightest.likedBy.length,
+            }
+          : null,
+      };
+    }
+
+    const aiLead = await generateSummaryLeadInWithAi({
+      digest: baseDigest,
+      aiStore: options?.aiStoreRef === undefined ? aiStore : options.aiStoreRef,
+    });
+
+    const fullDigest: SummaryDigestRecord = {
+      ...baseDigest,
+      aiLeadIn: aiLead.aiLeadIn || buildFallbackSummaryLeadIn(baseDigest),
+      aiSource: aiLead.aiSource,
+    };
+
+    const inserted = withImmediateTransaction(this.sqlite, () => {
+      const check = this.sqlite
+        .prepare('SELECT 1 FROM summary_digests WHERE kind = ? AND period_key = ? LIMIT 1')
+        .get(kind, periodKey);
+      if (check) return false;
+
+      this.sqlite
+        .prepare(
+          `INSERT INTO summary_digests (id, kind, period_key, generated_at, payload_json)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(
+          fullDigest.id,
+          fullDigest.kind,
+          fullDigest.periodKey,
+          fullDigest.generatedAt,
+          JSON.stringify(fullDigest),
+        );
+
+      const recipients = users.filter((u) => !u.hiddenFromRoster);
+      const nowIso = now.toISOString();
+      const notifKind = kind === 'weekly' ? 'weekly_summary' : 'daily_summary';
+
+      for (const recipient of recipients) {
+        let personalRank: number | undefined;
+        let personalAvg: number | undefined;
+        let notifText = fullDigest.aiLeadIn;
+
+        if (kind === 'weekly' && weeklyArchiveForPersonalRank) {
+          const idx = weeklyArchiveForPersonalRank.players.findIndex((p) => p.id === recipient.id);
+          const pEntry = idx >= 0 ? weeklyArchiveForPersonalRank.players[idx] : null;
+          if (pEntry && pEntry.averageScore !== null && pEntry.ratingCount > 0) {
+            personalRank = idx + 1;
+            personalAvg = pEntry.averageScore;
+            notifText = `上周你排第 ${personalRank}（均分 ${personalAvg.toFixed(1)}）· ${fullDigest.aiLeadIn}`;
+          }
+        } else if (kind === 'daily') {
+          const myStats = this.computePersonalDigestStats(fullDigest, recipient.id);
+          if (myStats && myStats.averageScore !== null && myStats.ratingCount > 0) {
+            personalAvg = myStats.averageScore;
+            notifText = `昨日你收到 ${myStats.ratingCount} 评（均分 ${myStats.averageScore.toFixed(1)}）· ${fullDigest.aiLeadIn}`;
+          }
+        }
+
+        this.pushNotification({
+          recipientId: recipient.id,
+          kind: notifKind,
+          actorId: kind === 'weekly' ? 'system_weekly_summary' : 'system_daily_summary',
+          actorNickname: kind === 'weekly' ? '上周评分周报' : '昨日评分早报',
+          playerId: recipient.id,
+          playerNickname: recipient.nickname,
+          ...(kind === 'weekly' ? { weekKey: periodKey } : {}),
+          digestId: fullDigest.id,
+          digestPeriodKey: fullDigest.periodKey,
+          digestKind: fullDigest.kind,
+          ...(personalRank !== undefined ? { rank: personalRank } : {}),
+          ...(personalAvg !== undefined ? { averageScore: personalAvg } : {}),
+          content: notifText,
+          createdAt: nowIso,
+        });
+      }
+
+      return true;
+    });
+
+    return { created: inserted, digest: fullDigest };
+  }
+
+  public async maybeRunScheduledSummaryDigest(now: Date = new Date()): Promise<void> {
+    if (this.summaryDigestRunning || this.closed) return;
+    const clock = getShanghaiClockParts(now);
+    if (clock.hour < 6) return;
+    this.summaryDigestRunning = true;
+    try {
+      await this.runScheduledSummaryDigest({ now });
+    } catch {
+      // Non-blocking background summary generation
+    } finally {
+      this.summaryDigestRunning = false;
+    }
   }
 }
 

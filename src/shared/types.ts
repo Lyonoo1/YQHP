@@ -37,8 +37,19 @@ export type RoomTeamSlot =
 export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
-export type LeaderboardSort = 'heat' | 'highest' | 'lowest';
+export type LeaderboardSort = 'heat' | 'highest' | 'vote' | 'lowest';
 export type UserRole = 'super_admin' | 'admin' | 'player' | 'spectator';
+
+export type RoomGroupingMode = 'manual' | 'spin';
+export type RoomBallSpinPhase = 'collecting' | 'spinning_self' | 'assigned';
+
+export interface CommentImageRecord {
+  filename: string;
+  width: number;
+  height: number;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  bytes?: number;
+}
 
 export interface PublicPlayer {
   id: string;
@@ -160,6 +171,7 @@ export interface ReplyRecord {
   replyToUserId?: string;
   replyToNickname?: string;
   content: string;
+  images?: CommentImageRecord[];
   likedBy: string[];
   canDelete?: boolean;
   createdAt: string;
@@ -178,6 +190,7 @@ export interface CommentRecord {
   anonymous?: boolean;
   authorStars: number | null;
   content: string;
+  images?: CommentImageRecord[];
   likedBy: string[];
   replies: ReplyRecord[];
   canDelete?: boolean;
@@ -206,6 +219,7 @@ export interface PlayerSummary extends PublicPlayer {
     authorNickname: string;
     anonymous?: boolean;
     content: string;
+    imageCount?: number;
     likeCount: number;
     myLiked?: boolean;
   } | null;
@@ -218,8 +232,65 @@ export interface CommentSnapshot {
   authorNickname: string;
   anonymous: boolean;
   content: string;
+  images?: CommentImageRecord[];
   likeCount: number;
   createdAt: string;
+}
+
+export type WeeklyVoteCategory = 'mvp' | 'darkest';
+
+export interface WeeklyVoteVoterInfo {
+  userId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+}
+
+export interface WeeklyVoteCandidateSummary {
+  playerId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  role?: UserRole;
+  averageScore: number | null;
+  ratingCount: number;
+  heatScore: number;
+  voteCount: number;
+  percent: number;
+  voters?: WeeklyVoteVoterInfo[];
+}
+
+export interface WeeklyVoteBoard {
+  totalVotes: number;
+  voterCount: number;
+  leaderIds: string[];
+  candidates: WeeklyVoteCandidateSummary[];
+}
+
+export interface WeeklyVoteSummary {
+  weekKey: string;
+  isOpen: boolean;
+  weekendOnly: boolean;
+  isPublic: boolean;
+  opensAt?: string;
+  myVotes: {
+    mvp: string | null;
+    darkest: string | null;
+  };
+  mvp: WeeklyVoteBoard;
+  darkest: WeeklyVoteBoard;
+}
+
+export interface WeeklyVoteWinnerSnapshot {
+  playerId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  voteCount: number;
+  percent: number;
 }
 
 export interface WeeklyArchive {
@@ -229,6 +300,58 @@ export interface WeeklyArchive {
   ratingCount: number;
   players: PlayerSummary[];
   topComments: CommentSnapshot[];
+  weeklyVotes?: {
+    mvpWinner?: WeeklyVoteWinnerSnapshot | null;
+    darkestWinner?: WeeklyVoteWinnerSnapshot | null;
+    mvpBoard?: WeeklyVoteBoard;
+    darkestBoard?: WeeklyVoteBoard;
+  };
+}
+
+export type SummaryDigestKind = 'daily' | 'weekly';
+
+export interface SummaryDigestTopPlayer {
+  playerId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  averageScore: number;
+  ratingCount: number;
+  heatScore?: number;
+}
+
+export interface SummaryDigestPersonalStats {
+  averageScore: number | null;
+  ratingCount: number;
+  rank?: number;
+  commentCount?: number;
+}
+
+export interface SummaryDigestRecord {
+  id: string;
+  kind: SummaryDigestKind;
+  periodKey: string;
+  rangeLabel: string;
+  generatedAt: string;
+  totalRatings: number;
+  raterCount: number;
+  totalComments: number;
+  aiLeadIn: string;
+  aiSource: 'ai' | 'fallback';
+  topPlayers: SummaryDigestTopPlayer[];
+  brightestComment?: {
+    playerId: string;
+    playerNickname: string;
+    authorNickname: string;
+    anonymous?: boolean;
+    content: string;
+    imageCount?: number;
+    likeCount: number;
+  } | null;
+  weeklyMvpWinner?: WeeklyVoteWinnerSnapshot | null;
+  weeklyDarkestWinner?: WeeklyVoteWinnerSnapshot | null;
+  myStats?: SummaryDigestPersonalStats | null;
 }
 
 export interface WeeklyArchiveIndexItem {
@@ -293,6 +416,35 @@ export interface RoomMatchRatingEntry {
   updatedAt: string;
 }
 
+export interface RoomBallSpinReveal {
+  userId: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+  team: RoomStarterTeamSlot;
+  slotIndex: number;
+  revealedAt: string;
+  autoAssigned?: boolean;
+}
+
+export interface RoomBallSpinSlotAssignment {
+  team: RoomStarterTeamSlot;
+  slotIndex: number;
+}
+
+export interface RoomBallSpinState {
+  mode: RoomGroupingMode;
+  phase: RoomBallSpinPhase;
+  pool: RoomSlotMember[];
+  spinCount: number;
+  lastSpinAt?: string;
+  lastSpinMode?: 'all' | 'self';
+  /** Server-only pre-shuffled blind slot queue for self-spin mode. Stripped before sending to clients. */
+  selfSpinQueue?: RoomBallSpinSlotAssignment[];
+  selfSpinReveals?: RoomBallSpinReveal[];
+}
+
 export interface MatchRoom {
   id: string;
   roomKind?: RoomKind;
@@ -312,6 +464,8 @@ export interface MatchRoom {
   blueCaptainId?: string | null;
   extraTeams?: (RoomSlotMember | null)[][];
   bench: RoomSlotMember[];
+  /** Half-court online ball-spin team assignment state (strictly half-court, no captains). */
+  ballSpin?: RoomBallSpinState;
   diningCapacity?: number;
   diningCostMode?: DiningCostMode;
   diningJoinLocked?: boolean;
@@ -607,7 +761,9 @@ export type NotificationKind =
   | 'room_invite'
   | 'dining_application'
   | 'post_match_rate'
-  | 'weekly_settlement';
+  | 'weekly_settlement'
+  | 'daily_summary'
+  | 'weekly_summary';
 
 export interface UserNotification {
   id: string;
@@ -625,6 +781,9 @@ export interface UserNotification {
   playerNickname: string;
   stars?: number;
   weekKey?: string;
+  digestId?: string;
+  digestPeriodKey?: string;
+  digestKind?: SummaryDigestKind;
   rank?: number;
   averageScore?: number;
   commentId?: string;
@@ -660,6 +819,8 @@ export interface BootstrapResponse {
   notifications?: UserNotification[];
   unreadNotificationCount?: number;
   weeklyArchives?: WeeklyArchiveIndexItem[];
+  weeklyVotes?: WeeklyVoteSummary;
+  latestSummaryDigest?: SummaryDigestRecord | null;
   aiStatus: AiPublicStatus;
   trackingEnabled?: boolean;
   installBannerEnabled?: boolean;
@@ -677,6 +838,9 @@ export interface SiteFeatureFlags {
   aiCommentAssist: boolean;
   aiLeaderboardDigest: boolean;
   leaderboardAwards: boolean;
+  // 周票选规则（超管实时开关）
+  weeklyVoteWeekendOnly: boolean;
+  weeklyVotePublic: boolean;
   // 全站通用展示
   installBannerEnabled: boolean;
 }
@@ -692,6 +856,8 @@ export const SITE_FEATURE_FLAG_KEYS: ReadonlyArray<SiteFeatureFlagKey> = [
   'aiCommentAssist',
   'aiLeaderboardDigest',
   'leaderboardAwards',
+  'weeklyVoteWeekendOnly',
+  'weeklyVotePublic',
   'installBannerEnabled',
 ];
 
@@ -704,6 +870,8 @@ export const DEFAULT_SITE_FEATURE_FLAGS: SiteFeatureFlags = {
   aiCommentAssist: true,
   aiLeaderboardDigest: true,
   leaderboardAwards: true,
+  weeklyVoteWeekendOnly: false,
+  weeklyVotePublic: false,
   installBannerEnabled: true,
 };
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Link2, Lock, Search, UserPlus, UtensilsCrossed } from 'lucide-react';
+import { Check, Dices, Link2, Lock, Search, UserPlus, UtensilsCrossed } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePageView } from '../lib/track';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
@@ -12,12 +12,16 @@ import {
   formatRoomInviteShareText,
   getAvailableSlotsForTeam,
   getMemberRoomTeam,
+  getRoomAllStarterMembers,
   getRoomStarterTeamSlots,
   getRoomTeamCount,
   getRoomTeamLabel,
   getRoomTeamTextColor,
+  getRoomTotalStarterSlots,
   isDiningRoom,
+  isHalfCourtBallSpinEligible,
   isRosterUser,
+  isUserInBallSpinPool,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -160,18 +164,29 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     return null;
   }
 
+  const isBallSpinCollecting =
+    !dining && isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'collecting';
   const teamCount = dining ? 0 : getRoomTeamCount(room);
   const starterTeamOptions = dining ? [] : getRoomStarterTeamSlots(room);
   const teamOptions: RoomTeamSlot[] =
     room.benchLimit > 0 ? [...starterTeamOptions, 'bench_red', 'bench_blue'] : starterTeamOptions;
   const effectiveTeam: RoomTeamSlot = dining
     ? 'dining'
-    : teamOptions.includes(targetTeam)
-      ? targetTeam
-      : 'red';
+    : isBallSpinCollecting
+      ? 'red'
+      : teamOptions.includes(targetTeam)
+        ? targetTeam
+        : 'red';
   const teamLabelOf = (slot: RoomTeamSlot) => getRoomTeamLabel(slot, teamCount);
 
-  const remainingSlots = getAvailableSlotsForTeam(room, effectiveTeam);
+  const remainingSlots = isBallSpinCollecting
+    ? Math.max(
+        0,
+        getRoomTotalStarterSlots(room) -
+          getRoomAllStarterMembers(room).length -
+          (room.ballSpin?.pool?.length ?? 0),
+      )
+    : getAvailableSlotsForTeam(room, effectiveTeam);
   const invites = room.invites ?? [];
 
   const handleSendInvite = async (targetPlayer: PublicPlayer) => {
@@ -183,7 +198,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
       onToast(
         dining
           ? `已向 ${targetPlayer.nickname} 发送约饭专属邀请，对方确认后可直接入局`
-          : `已向 ${targetPlayer.nickname} 发送加入${teamLabelOf(effectiveTeam)}邀请，等待对方确认`,
+          : isBallSpinCollecting
+            ? `已向 ${targetPlayer.nickname} 发送待分组大池邀请，等待对方确认`
+            : `已向 ${targetPlayer.nickname} 发送加入${teamLabelOf(effectiveTeam)}邀请，等待对方确认`,
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '操作失败');
@@ -206,7 +223,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
     markCopied('team');
     onToast(
       ok
-        ? `已复制${teamLabelOf(effectiveTeam)}邀请链接`
+        ? isBallSpinCollecting
+          ? '已复制待分组大池邀请链接'
+          : `已复制${teamLabelOf(effectiveTeam)}邀请链接`
         : '邀请链接已生成，请手动复制',
     );
   };
@@ -360,34 +379,42 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         </div>
       ) : (
         <>
-          {/* Target Team Selector */}
-          <div
-            className={`grid gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-2.5 shrink-0 ${
-              teamOptions.length === 3 || teamOptions.length >= 5 ? 'grid-cols-3' : 'grid-cols-2'
-            }`}
-            role="tablist"
-            aria-label="选择邀请加入的队伍"
-          >
-            {teamOptions.map((team) => {
-              const active = effectiveTeam === team;
-              const free = getAvailableSlotsForTeam(room, team);
-              const activeColor = getRoomTeamTextColor(team);
-              return (
-                <button
-                  key={team}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setTargetTeam(team)}
-                  className={`min-h-[38px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    active ? `bg-white ${activeColor} shadow-xs` : 'text-[#6B7280]'
-                  }`}
-                >
-                  {teamLabelOf(team)}（余{free}）
-                </button>
-              );
-            })}
-          </div>
+          {isBallSpinCollecting ? (
+            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/60 px-3 py-2 mb-2.5 shrink-0 flex items-center gap-2">
+              <Dices className="w-4 h-4 text-[#C60100] shrink-0" aria-hidden="true" />
+              <p className="text-[11px] text-[#7F1D1D] leading-relaxed">
+                当前为半场<span className="font-bold text-[#C60100]">待分组大池</span>模式，受邀球手确认后直接进池等待转球分队（余 {remainingSlots} 位）。
+              </p>
+            </div>
+          ) : (
+            <div
+              className={`grid gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-2.5 shrink-0 ${
+                teamOptions.length === 3 || teamOptions.length >= 5 ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
+              role="tablist"
+              aria-label="选择邀请加入的队伍"
+            >
+              {teamOptions.map((team) => {
+                const active = effectiveTeam === team;
+                const free = getAvailableSlotsForTeam(room, team);
+                const activeColor = getRoomTeamTextColor(team);
+                return (
+                  <button
+                    key={team}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setTargetTeam(team)}
+                    className={`min-h-[38px] px-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                      active ? `bg-white ${activeColor} shadow-xs` : 'text-[#6B7280]'
+                    }`}
+                  >
+                    {teamLabelOf(team)}（余{free}）
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* General Shareable Invite Link Button (Basketball Only) */}
           <button
@@ -404,7 +431,11 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
             ) : (
               <>
                 <Link2 className="w-4 h-4 shrink-0" />
-                <span>复制{teamLabelOf(effectiveTeam)}邀请链接</span>
+                <span>
+                  {isBallSpinCollecting
+                    ? '复制待分组大池邀请链接'
+                    : `复制${teamLabelOf(effectiveTeam)}邀请链接`}
+                </span>
               </>
             )}
           </button>
@@ -436,7 +467,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         <p className="text-xs text-[#B91C1C] mb-2 px-1 shrink-0">
           {dining
             ? '当前约饭局席位已满，请先在编辑中上调人数上限'
-            : `${teamLabelOf(effectiveTeam)}当前已满员，可切换上方队伍继续邀请`}
+            : isBallSpinCollecting
+              ? '当前待分组大池已满员，可直接开始转球分组'
+              : `${teamLabelOf(effectiveTeam)}当前已满员，可切换上方队伍继续邀请`}
         </p>
       )}
 
@@ -452,23 +485,32 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         ) : (
           filteredPlayers.map((player) => {
             const currentTeam = getMemberRoomTeam(room, player.id);
+            const inBallSpinPool = isBallSpinCollecting && isUserInBallSpinPool(room, player.id);
             const existingInvite = invites.find((inv) => inv.inviteeId === player.id);
-            const alreadyInTarget = currentTeam === effectiveTeam;
-            const alreadyInvitedToTarget = existingInvite?.targetTeam === effectiveTeam;
+            const alreadyInTarget = isBallSpinCollecting
+              ? inBallSpinPool || currentTeam !== null
+              : currentTeam === effectiveTeam;
+            const alreadyInvitedToTarget = isBallSpinCollecting
+              ? Boolean(existingInvite)
+              : existingInvite?.targetTeam === effectiveTeam;
             const baseDisabled = remainingSlots <= 0 || alreadyInTarget;
             const isInviteBusy = busyKeys.has(`${player.id}:invite`);
             const isLinkBusy = busyKeys.has(`${player.id}:link`);
             const isLinkCopied = copiedKey === player.id;
 
-            const statusText = currentTeam
-              ? dining
-                ? '已入局'
-                : `当前在${teamLabelOf(currentTeam)}`
-              : existingInvite
+            const statusText = inBallSpinPool
+              ? '已在待分组大池'
+              : currentTeam
                 ? dining
-                  ? '已发专属邀请（待确认）'
-                  : `已邀进${teamLabelOf(existingInvite.targetTeam)}（待确认）`
-                : player.account;
+                  ? '已入局'
+                  : `当前在${teamLabelOf(currentTeam)}`
+                : existingInvite
+                  ? dining
+                    ? '已发专属邀请（待确认）'
+                    : isBallSpinCollecting
+                      ? '已邀进待分组大池（待确认）'
+                      : `已邀进${teamLabelOf(existingInvite.targetTeam)}（待确认）`
+                  : player.account;
 
             return (
               <div key={player.id} className="py-2.5 flex items-center justify-between gap-2">
@@ -498,7 +540,11 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
                 {alreadyInTarget ? (
                   <span className="text-xs font-medium text-[#9CA3AF] px-2 shrink-0">
-                    {dining ? '已入局' : `已在${teamLabelOf(effectiveTeam)}`}
+                    {dining
+                      ? '已入局'
+                      : isBallSpinCollecting
+                        ? '已在大池'
+                        : `已在${teamLabelOf(effectiveTeam)}`}
                   </span>
                 ) : (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -509,7 +555,9 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
                       aria-label={
                         dining
                           ? `邀请 ${player.nickname} 加入约饭`
-                          : `邀请 ${player.nickname} 加入${teamLabelOf(effectiveTeam)}`
+                          : isBallSpinCollecting
+                            ? `邀请 ${player.nickname} 加入待分组大池`
+                            : `邀请 ${player.nickname} 加入${teamLabelOf(effectiveTeam)}`
                       }
                       className={`min-h-[36px] px-2.5 rounded-lg text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap ${
                         dining

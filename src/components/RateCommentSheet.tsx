@@ -1,15 +1,23 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, X } from 'lucide-react';
+import { Eye, EyeOff, ImagePlus, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { track, usePageView } from '../lib/track';
+import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   applyQuickCommentSentence,
   expandHotCommentTagToSentence,
   getCommentInputPlaceholder,
   sampleHotCommentTags,
 } from '../shared/hotCommentTags';
-import type { PlayerPatchResponse, PlayerSummary, PublicPlayer } from '../shared/types';
+import type {
+  CommentImageRecord,
+  PlayerPatchResponse,
+  PlayerSummary,
+  PublicPlayer,
+} from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { CommentComposerImageStrip } from './CommentImageGrid';
 import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
 
 interface RateCommentSheetProps {
@@ -44,6 +52,8 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [commentText, setCommentText] = useState('');
   const [anonymous, setAnonymous] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadedImages, setUploadedImages] = useState<CommentImageRecord[]>([]);
+  const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [quickTags, setQuickTags] = useState<string[]>(() =>
     sampleHotCommentTags({ count: 6, stars: player.myStars ?? null }),
@@ -54,6 +64,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [shuffleSpin, setShuffleSpin] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const recentSentencesRef = useRef<Set<string>>(new Set());
 
@@ -73,7 +84,54 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   }, [autoFocusComment]);
 
   const trimmedComment = commentText.trim();
-  const canSubmit = !submitting && trimmedComment.length > 0;
+  const canSubmit =
+    !submitting &&
+    uploadingImageCount === 0 &&
+    (trimmedComment.length > 0 || uploadedImages.length > 0);
+
+  const handleTriggerImagePick = () => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (uploadedImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT) {
+      onToast(`每条评论最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张图片`);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(
+      0,
+      COMMENT_IMAGE_MAX_COUNT - uploadedImages.length - uploadingImageCount,
+    );
+    const batchCount = Math.min(files.length, remaining);
+    if (batchCount <= 0) {
+      e.target.value = '';
+      return;
+    }
+    setUploadingImageCount((c) => c + batchCount);
+    try {
+      const { uploaded, errors } = await uploadCommentImageFiles(
+        files,
+        uploadedImages.length,
+      );
+      if (uploaded.length > 0) {
+        setUploadedImages((prev) =>
+          [...prev, ...uploaded].slice(0, COMMENT_IMAGE_MAX_COUNT),
+        );
+      }
+      if (errors.length > 0) {
+        onToast(errors[0]);
+      }
+    } finally {
+      setUploadingImageCount((c) => Math.max(0, c - batchCount));
+      e.target.value = '';
+    }
+  };
 
   const handleShuffleTags = () => {
     const next = sampleHotCommentTags({
@@ -124,7 +182,12 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
 
     setSubmitting(true);
     try {
-      const patch = await api.addCommentCompact(player.id, trimmedComment, anonymous);
+      const patch = await api.addCommentCompact(
+        player.id,
+        trimmedComment,
+        anonymous,
+        uploadedImages.length > 0 ? uploadedImages : undefined,
+      );
       onPatchUpdate(patch);
       onToast(anonymous ? '已匿名发布评论' : '评论发布成功');
       onClose();
@@ -219,9 +282,44 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
           )}
         </div>
 
-        {/* Compact Bottom Action Row (Anonymous + Counter + Send) */}
+        {/* Image Attachment Preview Strip */}
+        <CommentComposerImageStrip
+          images={uploadedImages}
+          uploadingCount={uploadingImageCount}
+          disabled={submitting}
+          onRemove={(filename) =>
+            setUploadedImages((prev) => prev.filter((img) => img.filename !== filename))
+          }
+          onTriggerAdd={handleTriggerImagePick}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          multiple
+          className="hidden"
+          onChange={handleImageFileChange}
+        />
+
+        {/* Compact Bottom Action Row (Image + Anonymous + Counter + Send) */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleTriggerImagePick}
+              disabled={submitting || uploadedImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT}
+              aria-label="添加评论图片"
+              className="h-8 px-2.5 rounded-full text-xs font-medium inline-flex items-center gap-1 border border-[#E2E5EB] bg-[#F8F9FB] text-[#5B6270] hover:text-[#141518] disabled:opacity-45 transition-colors"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span className="tabular-nums">
+                {uploadedImages.length > 0
+                  ? `配图 ${uploadedImages.length}/${COMMENT_IMAGE_MAX_COUNT}`
+                  : '配图'}
+              </span>
+            </button>
             <button
               type="button"
               role="switch"
@@ -247,7 +345,13 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
             disabled={!canSubmit}
             className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A60100] active:scale-95 disabled:bg-[#E5E7EB] disabled:text-[#9CA3AF] text-white text-[13px] font-semibold transition-all shrink-0"
           >
-            {submitting ? '发送中...' : !currentUser ? '登录并发送' : '发送'}
+            {submitting
+              ? '发送中...'
+              : uploadingImageCount > 0
+                ? '传图中...'
+                : !currentUser
+                  ? '登录并发送'
+                  : '发送'}
           </button>
         </div>
       </form>

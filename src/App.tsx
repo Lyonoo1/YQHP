@@ -31,6 +31,7 @@ import {
   type PlayerSummary,
   type PublicPlayer,
   type SiteFeatureFlags,
+  type SummaryDigestRecord,
   type UserNotification,
 } from './shared/types';
 import { AiChatSheet, type AiChatLaunchIntent } from './components/AiChatSheet';
@@ -51,6 +52,7 @@ import { ProfileView } from './components/ProfileView';
 import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
 import { RoomsView } from './components/RoomsView';
+import { SummaryDigestSheet } from './components/SummaryDigestSheet';
 import { getStarTierBadge } from './components/StarRating';
 import {
   RATING_QUICK_FILTER_OPTIONS,
@@ -66,7 +68,7 @@ type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 const LEADERBOARD_HEADER_TABS: { key: LeaderboardSort; label: string }[] = [
   { key: 'heat', label: '热度榜' },
   { key: 'highest', label: '高分榜' },
-  { key: 'lowest', label: '铁匠榜' },
+  { key: 'vote', label: '周票选' },
 ];
 
 const DEFAULT_AI_STATUS: AiPublicStatus = {
@@ -211,6 +213,7 @@ export default function App() {
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [activeSummaryDigest, setActiveSummaryDigest] = useState<SummaryDigestRecord | null>(null);
   const [commentPromptPackVersion, setCommentPromptPackVersion] = useState(() => {
     const cached = loadCachedCommentPromptPack();
     if (cached) {
@@ -760,6 +763,48 @@ export default function App() {
 
   const handleSelectNotificationDetail = useCallback(
     (item: UserNotification) => {
+      if (item.kind === 'daily_summary' || item.kind === 'weekly_summary') {
+        const digestId = item.digestId?.trim();
+        if (digestId && data?.latestSummaryDigest?.id === digestId) {
+          setActiveSummaryDigest(data.latestSummaryDigest);
+          return;
+        }
+        if (digestId) {
+          void api
+            .getSummaryDigest(digestId)
+            .then((res) => {
+              setActiveSummaryDigest(res.digest);
+            })
+            .catch(() => {
+              if (item.kind === 'weekly_summary' && item.weekKey) {
+                setNotificationsOpen(false);
+                setSelectedPlayerId(null);
+                setActiveTab('leaderboard');
+                setFocusArchiveRequest((prev) => ({
+                  weekKey: item.weekKey ?? '',
+                  highlightPlayerId: item.playerId,
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
+              } else {
+                showToast('该期早报内容已过期或暂不可用');
+              }
+            });
+          return;
+        }
+        if (item.kind === 'weekly_summary' && item.weekKey) {
+          setNotificationsOpen(false);
+          setSelectedPlayerId(null);
+          setActiveTab('leaderboard');
+          setFocusArchiveRequest((prev) => ({
+            weekKey: item.weekKey ?? '',
+            highlightPlayerId: item.playerId,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+          return;
+        }
+        showToast('该期早报内容暂不可用');
+        return;
+      }
       if (item.kind === 'weekly_settlement') {
         setNotificationsOpen(false);
         setSelectedPlayerId(null);
@@ -1385,9 +1430,12 @@ export default function App() {
                       activityPlayerId ||
                       authModalOpen ||
                       notificationsOpen ||
+                      activeSummaryDigest ||
                       aiChatOpen ||
                       installGuideOpen,
                   )}
+                  latestSummaryDigest={data.latestSummaryDigest ?? null}
+                  onOpenSummaryDigest={setActiveSummaryDigest}
                   installBanner={
                     pwaInstall.showLightBanner ? (
                       <InstallLightBanner
@@ -1407,11 +1455,17 @@ export default function App() {
                   commentsByPlayer={data.commentsByPlayer}
                   rooms={data.rooms}
                   roomHistory={data.roomHistory ?? []}
+                  currentUser={data.currentUser}
                   currentDate={data.currentDate}
                   resetAt={data.resetAt}
                   msUntilReset={data.msUntilReset}
                   weeklyArchives={data.weeklyArchives}
+                  weeklyVotes={data.weeklyVotes ?? null}
                   sortMode={leaderboardSort}
+                  onSwitchSortMode={(mode) => {
+                    track('leaderboard_dimension_switch', { sort: mode, surface: 'vote_banner' });
+                    setLeaderboardSort(mode);
+                  }}
                   focusArchiveRequest={focusArchiveRequest}
                   onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
                   onToast={showToast}
@@ -1427,6 +1481,8 @@ export default function App() {
                     setSelectedPlayerId(id);
                   }}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  onRequireAuth={handleRequireLogin}
+                  onDataUpdate={handleDataUpdate}
                   showAiDigest={aiStatus.bubbleEnabled && featureFlags.aiLeaderboardDigest}
                   showWeeklyAwards={featureFlags.leaderboardAwards}
                   onOpenAiFromDigest={
@@ -1669,6 +1725,7 @@ export default function App() {
                 activityPlayerId ||
                 rateComposerPlayer ||
                 shareCommentTarget ||
+                activeSummaryDigest ||
                 authModalOpen,
             )}
             onClose={() => setNotificationsOpen(false)}
@@ -1679,6 +1736,28 @@ export default function App() {
             onToast={showToast}
           />
         )}
+
+        {/* 06:00 AM Daily / Weekly Summary Digest Sheet */}
+        <SummaryDigestSheet
+          digest={activeSummaryDigest}
+          onClose={() => setActiveSummaryDigest(null)}
+          onSelectPlayer={(playerId) => {
+            setActiveSummaryDigest(null);
+            setNotificationsOpen(false);
+            setFocusCommentTarget(null);
+            setSelectedPlayerId(playerId);
+          }}
+          onOpenArchive={(weekKey) => {
+            setActiveSummaryDigest(null);
+            setNotificationsOpen(false);
+            setSelectedPlayerId(null);
+            setActiveTab('leaderboard');
+            setFocusArchiveRequest((prev) => ({
+              weekKey,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }}
+        />
 
         {/* Auth Modal */}
         <AuthModal

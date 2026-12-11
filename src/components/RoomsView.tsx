@@ -20,6 +20,8 @@ import {
   Star,
   UtensilsCrossed,
   X,
+  Dices,
+  Shuffle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyTextToClipboard, getAppShareBaseUrl } from '../lib/clipboard';
@@ -66,8 +68,11 @@ import {
   getTeamSlotIndex,
   isBenchTeamSlot,
   isDiningRoom,
+  isHalfCourtBallSpinEligible,
   isMultiTeamMode,
+  isRoomInBallSpinCollectingOrSelf,
   isStarterTeamSlot,
+  isUserInBallSpinPool,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
   ROOM_TEAM_COUNT_DEFAULT,
@@ -82,6 +87,7 @@ import type {
   PlayerSummary,
   PublicPlayer,
   RoomCourtType,
+  RoomGroupingMode,
   RoomInviteRecord,
   RoomMode,
   RoomSlotMember,
@@ -90,6 +96,7 @@ import type {
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
 import { DiningRoomCard } from './DiningRoomCard';
+import { HalfCourtBallSpinModal } from './HalfCourtBallSpinModal';
 import { PostMatchRateSheet } from './PostMatchRateSheet';
 import { RoomInviteModal } from './RoomInviteModal';
 import { UpcomingRoomsCarousel } from './UpcomingRoomsCarousel';
@@ -166,6 +173,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [courtType, setCourtType] = useState<RoomCourtType>('half');
   const [mode, setMode] = useState<RoomMode>('half_4v4');
   const [teamCount, setTeamCount] = useState<number>(ROOM_TEAM_COUNT_DEFAULT);
+  const [groupingMode, setGroupingMode] = useState<RoomGroupingMode>('manual');
   const [benchLimit, setBenchLimit] = useState<number>(BENCH_DEFAULT_PER_TEAM * 2);
   const [diningCapacity, setDiningCapacity] = useState<number>(DINING_DEFAULT_CAPACITY);
   const [diningCostMode, setDiningCostMode] = useState<DiningCostMode>('aa');
@@ -224,11 +232,20 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const [captainModalRoomId, setCaptainModalRoomId] = useState<string | null>(null);
   const [savingCaptainKey, setSavingCaptainKey] = useState<string | null>(null);
+  const [ballSpinModalRoomId, setBallSpinModalRoomId] = useState<string | null>(null);
 
   const captainModalRoom = useMemo(() => {
     if (!captainModalRoomId) return null;
     return rooms.find((r) => r.id === captainModalRoomId) ?? null;
   }, [captainModalRoomId, rooms]);
+
+  const ballSpinModalRoom = useMemo(() => {
+    if (!ballSpinModalRoomId) return null;
+    const found = rooms.find((r) => r.id === ballSpinModalRoomId) ?? null;
+    if (!found || !isHalfCourtBallSpinEligible(found)) return null;
+    if (getRoomDisplayState(found, now) === 'playing') return null;
+    return found;
+  }, [ballSpinModalRoomId, rooms, now]);
 
   const sortedRooms = useMemo(() => sortActiveRoomsBySchedule(rooms), [rooms]);
 
@@ -611,9 +628,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     } else if (nextType === 'full') {
       setMode('full_5v5');
       setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
+      setGroupingMode('manual');
     } else {
       setMode('dining');
       setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
+      setGroupingMode('manual');
     }
   };
 
@@ -640,6 +659,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       const creatingDining = courtType === 'dining' || mode === 'dining';
       const effectiveTeamCount =
         !creatingDining && isMultiTeamMode(mode) ? teamCount : ROOM_TEAM_COUNT_DEFAULT;
+      const effectiveGroupingMode: RoomGroupingMode | undefined =
+        !creatingDining && courtType === 'half' ? groupingMode : undefined;
       const next = await api.createRoom({
         title,
         courtNote,
@@ -649,21 +670,42 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         scheduledAt,
         diningCapacity: creatingDining ? diningCapacity : undefined,
         diningCostMode: creatingDining ? diningCostMode : undefined,
+        groupingMode: effectiveGroupingMode,
       });
       onDataUpdate(next);
       setCreateOpen(false);
       setTitle('');
       setCourtNote('');
       setTeamCount(ROOM_TEAM_COUNT_DEFAULT);
+      setGroupingMode('manual');
       onToast(
         creatingDining
           ? '约饭局已发起！仅你可发送邀请、生成专属链接与审批申请'
-          : `比赛房间已创建，你已自动加入${getRoomTeamLabel('red', effectiveTeamCount)} 1 号位`,
+          : effectiveGroupingMode === 'spin'
+            ? '半场转球房已创建，你已进入待分组大池！等人齐后可开启转球分组'
+            : `比赛房间已创建，你已自动加入${getRoomTeamLabel('red', effectiveTeamCount)} 1 号位`,
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '创建失败');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleJoinBallSpinPool = async (roomId: string) => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    setBusyRoomId(roomId);
+    try {
+      const next = await api.joinBallSpinPool(roomId);
+      onDataUpdate(next);
+      onToast('已加入待分组大池，等待线上转球分队');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '加入待分组大池失败');
+    } finally {
+      setBusyRoomId(null);
     }
   };
 
@@ -854,11 +896,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       const next = await api.respondToRoomInvite(roomId, invite.id, action);
       onDataUpdate(next);
       const isDiningInvite = invite.targetTeam === 'dining';
+      const isCollectingPoolInvite =
+        !isDiningInvite &&
+        Boolean(targetRoom && isHalfCourtBallSpinEligible(targetRoom) && targetRoom.ballSpin?.phase === 'collecting');
       onToast(
         action === 'accept'
           ? isDiningInvite
             ? '已接受邀请，直接入局成功'
-            : `已接受邀请并加入${getRoomTeamLabel(invite.targetTeam, targetTeamCount)}`
+            : isCollectingPoolInvite
+              ? '已接受邀请并加入待分组大池'
+              : `已接受邀请并加入${getRoomTeamLabel(invite.targetTeam, targetTeamCount)}`
           : isDiningInvite
             ? '已婉拒该约饭邀请'
             : '已婉拒该约球邀请',
@@ -1107,7 +1154,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   const isMemberInRoom = (room: MatchRoom, userId: string | undefined): boolean => {
     if (!userId) return false;
-    return getMemberRoomTeam(room, userId) !== null;
+    return getMemberRoomTeam(room, userId) !== null || isUserInBallSpinPool(room, userId);
   };
 
   const handleCopyPendingInviteLink = async (room: MatchRoom, inv: RoomInviteRecord) => {
@@ -1367,6 +1414,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 const teamCount = getRoomTeamCount(room);
                 const totalStarters = getRoomTotalStarterSlots(room);
                 const filledStarters = getRoomAllStarterMembers(room).length;
+                const isHalfBallSpinEligible = isHalfCourtBallSpinEligible(room);
+                const ballSpinPhase = room.ballSpin?.phase;
+                const ballSpinPool = room.ballSpin?.pool ?? [];
+                const ballSpinCount = room.ballSpin?.spinCount ?? 0;
+                const inBallSpinFlow = isRoomInBallSpinCollectingOrSelf(room);
+                const userInBallSpinPool = isUserInBallSpinPool(room, currentUser?.id);
+                const totalHalfJoined = filledStarters + ballSpinPool.length;
                 const inRoom = isMemberInRoom(room, currentUser?.id);
                 const canManage = canManageRoom(currentUser, room);
                 const isBusy = busyRoomId === room.id;
@@ -1438,6 +1492,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 红 {room.scoreRed} : {room.scoreBlue} 蓝
                               </span>
                             )}
+                          {isHalfBallSpinEligible && ballSpinCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold tabular-nums">
+                              已转球 {ballSpinCount} 次
+                            </span>
+                          )}
                         </p>
                       </div>
 
@@ -1448,7 +1507,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           {statusBadge.label}
                         </span>
                         <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
-                          主力 {filledStarters}/{totalStarters}
+                          {inBallSpinFlow
+                            ? `已集合 ${totalHalfJoined}/${totalStarters}`
+                            : `主力 ${filledStarters}/${totalStarters}`}
                         </p>
                       </div>
                     </div>
@@ -1500,20 +1561,228 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           </div>
                         );
                       })()}
-                      <div className="grid grid-cols-2 gap-2.5">
-                        {roomTeams.map((team) => {
-                          const teamFilled = team.members.filter(Boolean).length;
-                          const teamCaptainId =
-                            room.mode === 'full_5v5' && (team.slot === 'red' || team.slot === 'blue')
-                              ? getRoomCaptainId(room, team.slot)
-                              : null;
+                      {/* Half-Court Ball-Spin Strip / Self-Spin Live Banner */}
+                      {isHalfBallSpinEligible && !isStarted && ballSpinPhase === 'spinning_self' && (
+                        <div className="mb-2.5 px-3 py-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-between gap-2.5">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#C60100] flex items-center gap-1.5">
+                              <Dices className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>全员自抽转球中 · 已转 {filledStarters}/{totalHalfJoined} 人</span>
+                            </p>
+                            <p className="text-[11px] text-[#7F1D1D] mt-0.5 truncate">
+                              {userInBallSpinPool
+                                ? '轮到你转球啦！点击右侧抽取你的队伍'
+                                : ballSpinPool.length > 0
+                                  ? `还剩 ${ballSpinPool.length} 人未转球`
+                                  : '全员已转球完成'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setBallSpinModalRoomId(room.id)}
+                            className="shrink-0 min-h-[34px] px-3 rounded-lg bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-bold whitespace-nowrap transition-colors"
+                          >
+                            {userInBallSpinPool
+                              ? '立即转球'
+                              : canManage && ballSpinPool.length > 0
+                                ? '转球台/代转'
+                                : '查看进度'}
+                          </button>
+                        </div>
+                      )}
+
+                      {isHalfBallSpinEligible &&
+                        !isStarted &&
+                        !inBallSpinFlow &&
+                        (canManage || ballSpinCount > 0) && (
+                          <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-[#6B7280] flex items-center gap-1.5 min-w-0 truncate">
+                              <Shuffle className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
+                              <span className="truncate">
+                                {ballSpinCount > 0
+                                  ? `已完成第 ${ballSpinCount} 次线上转球分队（半场无队长）`
+                                  : '半场支持线上转球随机分队（无队长）'}
+                              </span>
+                            </span>
+                            {canManage && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setBallSpinModalRoomId(room.id)}
+                                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[11px] font-semibold text-[#1D1D1F] transition-all"
+                              >
+                                <Dices className="w-3 h-3 text-[#C60100]" aria-hidden="true" />
+                                <span>{ballSpinCount > 0 ? '转球重分' : '转球分组'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                      {/* Half-Court Ball-Spin Collecting Pool (replaces empty team slots before spin) */}
+                      {isHalfBallSpinEligible && !isStarted && ballSpinPhase === 'collecting' ? (
+                        <div className="rounded-xl bg-white border border-[#E6E8EC] p-3 space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#1D1D1F] flex items-center gap-1.5">
+                                <Dices className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
+                                <span>待分组大池（{ballSpinPool.length}/{totalStarters} 人）</span>
+                              </p>
+                              <p className="text-[11px] text-[#6B7280] mt-0.5">
+                                半场无队长 · 先集合进池，支持房主一键全转或大家自抽分队
+                              </p>
+                            </div>
+                            {!isSpectator && ballSpinPool.length < totalStarters && (
+                              <button
+                                type="button"
+                                data-track="click_room_invite_open"
+                                disabled={isBusy}
+                                onClick={() => openInviteModal(room.id, 'red')}
+                                aria-label={`邀请球手加入 ${room.title} 待分组大池`}
+                                className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[11px] font-semibold text-[#C60100] transition-colors disabled:opacity-45"
+                              >
+                                <UserPlus className="w-3 h-3" aria-hidden="true" />
+                                <span>邀人</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {ballSpinPool.length > 0 ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              {ballSpinPool.map((member) => {
+                                const isMe = member.userId === currentUser?.id;
+                                const isRoomHost = member.userId === room.creatorId;
+                                const canKick = canKickRoomMember(
+                                  currentUser,
+                                  room,
+                                  member.userId,
+                                  now,
+                                );
+                                return (
+                                  <div
+                                    key={`pool-${member.userId}`}
+                                    className={`min-h-[46px] ${
+                                      canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
+                                    } py-1.5 rounded-xl border flex items-center ${
+                                      isMe
+                                        ? 'bg-[#FEF2F2]/40 border-[#FCA5A5]'
+                                        : 'bg-[#FAFBFD] border-[#E6E8EC]'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onViewActivity(member.userId)}
+                                      aria-label={`查看 ${member.nickname} 的个人活动记录`}
+                                      className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
+                                    >
+                                      <PlayerAvatar
+                                        nickname={member.nickname}
+                                        jerseyNumber={member.jerseyNumber}
+                                        avatarBg={member.avatarBg}
+                                        avatarPreset={member.avatarPreset}
+                                        role={member.role}
+                                        size="sm"
+                                      />
+                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1 min-w-0">
+                                        <p className="text-xs font-semibold text-[#141518] truncate min-w-0">
+                                          {member.nickname}
+                                        </p>
+                                        {isRoomHost && (
+                                          <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[9px] font-bold leading-none shrink-0">
+                                            <Crown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                            房主
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[10px] text-[#9CA3AF] leading-none mt-0.5">
+                                        {isMe ? '我 · 待转球' : '待转球'}
+                                      </p>
+                                    </div>
+                                    {canKick && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          openKickConfirm(room, member, '待分组大池')
+                                        }
+                                        aria-label={`移出 ${member.nickname}`}
+                                        title={`将 ${member.nickname} 移出房间`}
+                                        className="w-7 h-7 -mr-0.5 rounded-lg flex items-center justify-center text-[#9CA3AF] hover:text-[#C60100] hover:bg-[#FEF2F2] active:scale-95 transition-colors shrink-0 disabled:opacity-45"
+                                      >
+                                        <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-[#9CA3AF] text-center py-3">
+                              大池暂无球手，点击下方按钮加入
+                            </p>
+                          )}
+
+                          <div className="flex items-center gap-2 pt-0.5">
+                            {!isSpectator && !inRoom && ballSpinPool.length < totalStarters && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleJoinBallSpinPool(room.id)}
+                                className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                              >
+                                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>加入待分组大池</span>
+                              </button>
+                            )}
+                            {canManage ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setBallSpinModalRoomId(room.id)}
+                                className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
+                                  inRoom || isSpectator || ballSpinPool.length >= totalStarters
+                                    ? 'bg-[#C60100] hover:bg-[#A00100] text-white'
+                                    : 'bg-[#1D1D1F] hover:bg-[#111214] text-white'
+                                }`}
+                              >
+                                <Dices className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>开始转球分组</span>
+                              </button>
+                            ) : (
+                              inRoom && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setBallSpinModalRoomId(room.id)}
+                                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#F5F5F7] hover:bg-[#ECEEF2] text-[#1D1D1F] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                                >
+                                  <Dices className="w-3.5 h-3.5 text-[#C60100]" aria-hidden="true" />
+                                  <span>进入转球台</span>
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {roomTeams.map((team) => {
+                            const teamFilled = team.members.filter(Boolean).length;
+                            const teamCaptainId =
+                              room.mode === 'full_5v5' && (team.slot === 'red' || team.slot === 'blue')
+                                ? getRoomCaptainId(room, team.slot)
+                                : null;
                           return (
                             <div key={team.slot} className="space-y-1.5">
                               <div className="flex items-center justify-between px-1">
                                 <span className={`text-xs font-bold ${team.theme.text}`}>
                                   {team.label} ({teamFilled}/{room.teamSize})
                                 </span>
-                                {!isStarted && !isSpectator && teamFilled < room.teamSize && (
+                                {!isStarted &&
+                                  !isSpectator &&
+                                  ballSpinPhase !== 'spinning_self' &&
+                                  teamFilled < room.teamSize && (
                                   <button
                                     type="button"
                                     data-track="click_room_invite_open"
@@ -1621,13 +1890,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   );
                                 }
 
-                                if (isStarted) {
+                                if (isStarted || ballSpinPhase === 'spinning_self') {
                                   return (
                                     <div
                                       key={`${team.slot}-locked-${slotIdx}`}
                                       className="w-full min-h-[46px] px-2.5 rounded-xl border border-dashed border-[#E6E8EC] bg-[#F8F9FB] text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center"
                                     >
-                                      空位
+                                      {ballSpinPhase === 'spinning_self' ? '待转入' : '空位'}
                                     </div>
                                   );
                                 }
@@ -1666,7 +1935,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             </div>
                           );
                         })}
-                      </div>
+                        </div>
+                      )}
 
                       {/* Full-Court 5v5 Bench Section (Red / Blue Columns) */}
                       {room.benchLimit > 0 && (() => {
@@ -1926,8 +2196,16 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       {inv.inviteeNickname}
                                     </span>
                                     <span className="text-[#9CA3AF] mx-1">受邀加入</span>
-                                    <span className={`font-semibold ${getRoomTeamTextColor(inv.targetTeam)}`}>
-                                      {getRoomTeamLabel(inv.targetTeam, teamCount)}
+                                    <span
+                                      className={`font-semibold ${
+                                        ballSpinPhase === 'collecting'
+                                          ? 'text-[#C60100]'
+                                          : getRoomTeamTextColor(inv.targetTeam)
+                                      }`}
+                                    >
+                                      {ballSpinPhase === 'collecting'
+                                        ? '待分组大池'
+                                        : getRoomTeamLabel(inv.targetTeam, teamCount)}
                                     </span>
                                   </p>
 
@@ -2032,7 +2310,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     ) : !isSpectator || inRoom || canManage ? (
                       <div className="px-3.5 py-2.5 bg-white border-t border-[#F0F2F5] flex items-center justify-end gap-2 text-xs">
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {!isSpectator && (
+                          {!isSpectator && ballSpinPhase !== 'spinning_self' && (
                             <button
                               type="button"
                               data-track="click_room_invite_open"
@@ -2899,6 +3177,42 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     </div>
                   </div>
                 )}
+
+                <div>
+                  <span className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+                    分组方式
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGroupingMode('manual')}
+                      className={`min-h-[44px] rounded-xl border text-sm font-semibold transition-colors ${
+                        groupingMode === 'manual'
+                          ? 'border-[#141518] bg-[#141518] text-white'
+                          : 'border-[#DCE0E6] bg-white text-[#374151]'
+                      }`}
+                    >
+                      自由选队
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGroupingMode('spin')}
+                      className={`min-h-[44px] rounded-xl border text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        groupingMode === 'spin'
+                          ? 'border-[#C60100] bg-[#FEF2F2] text-[#C60100]'
+                          : 'border-[#DCE0E6] bg-white text-[#374151]'
+                      }`}
+                    >
+                      <Dices className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>转球分组</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#6B7280] mt-1">
+                    {groupingMode === 'spin'
+                      ? '半场无队长：先集合进待分组大池，支持房主一键全转或大家自抽分队'
+                      : '创建后直接落座红队1号位，开打前仍可随时切换线上转球重分'}
+                  </p>
+                </div>
               </div>
             ) : (() => {
               const benchPerTeam = Math.floor(benchLimit / 2);
@@ -3050,7 +3364,9 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 ? '创建中...'
                 : courtType === 'dining'
                   ? '确认发起约饭局'
-                  : `确认创建并占座${getRoomTeamLabel('red', isMultiTeamMode(mode) ? teamCount : ROOM_TEAM_COUNT_DEFAULT)}1号位`}
+                  : courtType === 'half' && groupingMode === 'spin'
+                    ? '确认创建并进入待分组大池'
+                    : `确认创建并占座${getRoomTeamLabel('red', isMultiTeamMode(mode) ? teamCount : ROOM_TEAM_COUNT_DEFAULT)}1号位`}
             </button>
           </form>
         </BottomSheetModal>
@@ -3910,6 +4226,18 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
           </BottomSheetModal>
         );
       })()}
+
+      {/* Half-Court Online Ball-Spin Grouping Modal */}
+      {ballSpinModalRoom && (
+        <HalfCourtBallSpinModal
+          room={ballSpinModalRoom}
+          currentUser={currentUser}
+          onClose={() => setBallSpinModalRoomId(null)}
+          onDataUpdate={onDataUpdate}
+          onToast={onToast}
+          onRequireAuth={onRequireAuth}
+        />
+      )}
 
       {/* Post-Match Quick Teammate Rating Drawer */}
       <PostMatchRateSheet

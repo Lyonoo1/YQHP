@@ -9,6 +9,7 @@ import {
   Lightbulb,
   ListFilter,
   Star,
+  Sunrise,
   Trophy,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -68,6 +69,10 @@ function getActionLabel(item: UserNotification): string {
       return '赛后互评';
     case 'weekly_settlement':
       return '上周结算';
+    case 'daily_summary':
+      return '昨日早报';
+    case 'weekly_summary':
+      return '上周周报';
   }
 }
 
@@ -662,9 +667,13 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                               />
                             </span>
 
-                            {item.kind === 'weekly_settlement' ? (
+                            {item.kind === 'weekly_settlement' || item.kind === 'weekly_summary' ? (
                               <div className="w-9 h-9 rounded-full bg-[#FEF3C7] text-[#D97706] flex items-center justify-center ring-1 ring-[#F59E0B]/15 shrink-0">
                                 <Trophy className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                              </div>
+                            ) : item.kind === 'daily_summary' ? (
+                              <div className="w-9 h-9 rounded-full bg-[#FFF3E8] text-[#C85A17] flex items-center justify-center ring-1 ring-[#EA580C]/15 shrink-0">
+                                <Sunrise className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
                               </div>
                             ) : item.kind === 'post_match_rate' ? (
                               <div className="w-9 h-9 rounded-full bg-[#FEF0F0] text-[#C60100] flex items-center justify-center ring-1 ring-[#C60100]/15 shrink-0">
@@ -772,16 +781,28 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                               </div>
                             )}
 
-                            {/* Line 2E: Weekly Settlement Summary */}
-                            {item.kind === 'weekly_settlement' && (
+                            {/* Line 2E: Weekly Settlement & 06:00 AM Summary Digests */}
+                            {(item.kind === 'weekly_settlement' ||
+                              item.kind === 'daily_summary' ||
+                              item.kind === 'weekly_summary') && (
                               <div className="mt-1">
                                 {item.content && (
-                                  <p className="text-[13.5px] text-[#141518] leading-[1.45] break-words">
+                                  <p className="text-[13.5px] text-[#141518] leading-[1.45] line-clamp-2 break-words">
                                     {item.content}
                                   </p>
                                 )}
                                 <p className="mt-0.5 text-[12px] text-[#8E8E93] tabular-nums">
-                                  {item.weekKey ? `周期 ${item.weekKey} · 点击查看归档榜` : '上周榜单结算'}
+                                  {item.kind === 'weekly_summary'
+                                    ? item.digestPeriodKey
+                                      ? `周期 ${item.digestPeriodKey} · 点击查看上周周报`
+                                      : '点击查看上周评分周报'
+                                    : item.kind === 'daily_summary'
+                                      ? item.digestPeriodKey
+                                        ? `${item.digestPeriodKey} · 点击查看昨日早报`
+                                        : '点击查看昨日评分早报'
+                                      : item.weekKey
+                                        ? `周期 ${item.weekKey} · 点击查看归档榜`
+                                        : '上周榜单结算'}
                                 </p>
                               </div>
                             )}

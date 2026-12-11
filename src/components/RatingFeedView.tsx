@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight, Sunrise, Trophy } from 'lucide-react';
 import {
   derivePlayerCardMeta,
   derivePlayerRoomStatusMap,
@@ -17,7 +18,12 @@ import {
 } from '../lib/ratingFeedFilter';
 import { track } from '../lib/track';
 import { isRosterUser } from '../shared/scoring';
-import type { CommentRecord, MatchRoom, PlayerSummary } from '../shared/types';
+import type {
+  CommentRecord,
+  MatchRoom,
+  PlayerSummary,
+  SummaryDigestRecord,
+} from '../shared/types';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
 import {
@@ -48,9 +54,28 @@ interface RatingFeedViewProps {
   styleTitleByPlayer?: Record<string, PlayerStyleTitle | null>;
   promptPackVersion?: number;
   installBanner?: React.ReactNode;
+  latestSummaryDigest?: SummaryDigestRecord | null;
+  onOpenSummaryDigest?: (digest: SummaryDigestRecord) => void;
   scrollContainerRef?: React.RefObject<HTMLElement | null>;
   onRefresh?: () => Promise<boolean | void> | boolean | void;
   refreshDisabled?: boolean;
+}
+
+function readDigestDismissed(digestId: string | undefined): boolean {
+  if (!digestId) return false;
+  try {
+    return window.localStorage.getItem(`yqhp_dismissed_digest_${digestId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeDigestDismissed(digestId: string): void {
+  try {
+    window.localStorage.setItem(`yqhp_dismissed_digest_${digestId}`, '1');
+  } catch {
+    // Ignore storage write errors in restricted browsing modes
+  }
 }
 
 const STYLE_TITLE_TONE_CLASSES: Record<'elite' | 'hype' | 'roast', string> = {
@@ -180,10 +205,32 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   styleTitleByPlayer,
   promptPackVersion,
   installBanner,
+  latestSummaryDigest = null,
+  onOpenSummaryDigest,
   scrollContainerRef,
   onRefresh,
   refreshDisabled = false,
 }) => {
+  const [dismissedDigestId, setDismissedDigestId] = useState<string | null>(() =>
+    readDigestDismissed(latestSummaryDigest?.id) ? (latestSummaryDigest?.id ?? null) : null,
+  );
+  useEffect(() => {
+    if (!latestSummaryDigest?.id) {
+      setDismissedDigestId(null);
+      return;
+    }
+    setDismissedDigestId(
+      readDigestDismissed(latestSummaryDigest.id) ? latestSummaryDigest.id : null,
+    );
+  }, [latestSummaryDigest?.id]);
+
+  const handleDismissSummaryDigest = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!latestSummaryDigest) return;
+    writeDigestDismissed(latestSummaryDigest.id);
+    setDismissedDigestId(latestSummaryDigest.id);
+  };
+
   const lastStarZoneInteractAtRef = useRef(0);
   const {
     phase: pullPhase,
@@ -249,6 +296,11 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
 
   const trimmedQuery = query.trim();
   const hasActiveFilter = Boolean(trimmedQuery || quickFilter);
+  const showSummaryCard = Boolean(
+    !hasActiveFilter &&
+      latestSummaryDigest &&
+      dismissedDigestId !== latestSummaryDigest.id,
+  );
   const activeQuickFilterLabel = quickFilter ? getRatingQuickFilterLabel(quickFilter) : '';
 
   const todayBasketballPlayerIds = useMemo(
@@ -442,6 +494,75 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           </div>
         )}
 
+        {/* 06:00 AM Daily / Weekly Summary Digest Morning Report Card */}
+        {showSummaryCard && latestSummaryDigest && (
+          <div className="mx-3 mb-2.5">
+            <div
+              role="button"
+              tabIndex={0}
+              data-testid="rating-feed-summary-digest-card"
+              onClick={() => onOpenSummaryDigest?.(latestSummaryDigest)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenSummaryDigest?.(latestSummaryDigest);
+                }
+              }}
+              className="w-full rounded-[8px] bg-white border border-[#EBEBED] shadow-[0_1px_2px_rgba(0,0,0,0.02)] px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:bg-[#FAFAFC] active:bg-[#F3F4F6] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C60100]/30"
+            >
+              <div
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                  latestSummaryDigest.kind === 'weekly'
+                    ? 'bg-[#FEF3C7] text-[#D97706]'
+                    : 'bg-[#FFF3E8] text-[#C85A17]'
+                }`}
+              >
+                {latestSummaryDigest.kind === 'weekly' ? (
+                  <Trophy className="w-4 h-4" strokeWidth={2.1} aria-hidden="true" />
+                ) : (
+                  <Sunrise className="w-4 h-4" strokeWidth={2.1} aria-hidden="true" />
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`px-1.5 py-[1px] rounded text-[10.5px] font-semibold leading-snug shrink-0 ${
+                      latestSummaryDigest.kind === 'weekly'
+                        ? 'bg-[#FEF3C7] text-[#B45309]'
+                        : 'bg-[#FEF0F0] text-[#C60100]'
+                    }`}
+                  >
+                    {latestSummaryDigest.kind === 'weekly' ? '上周周报' : '昨日早报'}
+                  </span>
+                  <span className="text-[11px] text-[#86868B] tabular-nums truncate">
+                    {latestSummaryDigest.rangeLabel} · {latestSummaryDigest.totalRatings}评
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-[#141518] font-medium leading-snug truncate">
+                  {latestSummaryDigest.aiLeadIn}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="inline-flex items-center text-[12px] font-semibold text-[#C60100] leading-none">
+                  查看
+                  <ChevronRight className="w-3.5 h-3.5 -ml-0.5" aria-hidden="true" />
+                </span>
+                <span aria-hidden="true" className="w-px h-3 bg-[#E5E5EA] mx-0.5" />
+                <button
+                  type="button"
+                  data-testid="rating-feed-summary-digest-dismiss"
+                  onClick={handleDismissSummaryDigest}
+                  className="min-h-[36px] px-1.5 -my-1.5 rounded text-[11.5px] text-[#8E8E93] hover:text-[#4B5563] active:bg-black/[0.04] transition-colors cursor-pointer"
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* 100% Hupu-Precision Player Cards (8px crisp card radius, 4px quote radius, star zone isolated from detail nav) */}
       <section aria-label="园区球员打分列表" className="px-3 space-y-2.5">
         {filteredPlayers.length === 0 ? (
@@ -595,7 +716,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                 {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip */}
                 {player.topComment ? (
                   <div className="mt-[10px] flex items-center">
-                    <span className="relative inline-flex items-center max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
+                    <span className="relative inline-flex items-center gap-1.5 max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
                       <svg
                         viewBox="0 0 24 18"
                         fill="none"
@@ -607,9 +728,22 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
                           fill="currentColor"
                         />
                       </svg>
-                      <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
-                        {player.topComment.content}
-                      </span>
+                      {player.topComment.content.trim().length > 0 ? (
+                        <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
+                          {player.topComment.content}
+                        </span>
+                      ) : (
+                        <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
+                          分享了现场图片
+                        </span>
+                      )}
+                      {(player.topComment.imageCount ?? 0) > 0 && (
+                        <span className="relative z-[1] shrink-0 text-[10.5px] font-semibold text-[#C66A3D] bg-[#F8E4D3]/90 px-1.5 py-[1px] rounded-[3px] leading-[1.3] tabular-nums">
+                          {(player.topComment.imageCount ?? 0) > 1
+                            ? `图×${player.topComment.imageCount}`
+                            : '图片'}
+                        </span>
+                      )}
                     </span>
                   </div>
                 ) : hasNoComments ? (

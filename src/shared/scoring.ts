@@ -869,6 +869,101 @@ export function shouldResetDailyData(storedDateKey: string, now: Date = new Date
   return storedDateKey !== getShanghaiDateKey(now);
 }
 
+export interface ShanghaiClockParts {
+  dateKey: string;
+  weekKey: string;
+  year: number;
+  month: number;
+  day: number;
+  /** 0 = Sunday, 1 = Monday ... 6 = Saturday */
+  weekday: number;
+  hour: number;
+  minute: number;
+}
+
+export function getShanghaiClockParts(date: Date = new Date()): ShanghaiClockParts {
+  const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
+  const shifted = new Date(date.getTime() + shanghaiOffsetMs);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const weekday = shifted.getUTCDay();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const dateKey = `${year}-${pad(month)}-${pad(day)}`;
+  return {
+    dateKey,
+    weekKey: getShanghaiWeekKey(date),
+    year,
+    month,
+    day,
+    weekday,
+    hour,
+    minute,
+  };
+}
+
+export function getPreviousShanghaiDateKey(dateKey: string): string {
+  const parsedMs = Date.parse(`${dateKey.trim()}T12:00:00+08:00`);
+  if (!Number.isFinite(parsedMs)) return '';
+  return getShanghaiDateKey(new Date(parsedMs - 24 * 60 * 60 * 1000));
+}
+
+export function isWeeklyVoteWindowOpen(
+  weekendOnly: boolean,
+  now: Date = new Date(),
+): { isOpen: boolean; opensAt?: string } {
+  if (!weekendOnly) {
+    return { isOpen: true };
+  }
+  const clock = getShanghaiClockParts(now);
+  // Weekend in Asia/Shanghai: Saturday (6) or Sunday (0)
+  if (clock.weekday === 6 || clock.weekday === 0) {
+    return { isOpen: true };
+  }
+  const daysUntilSaturday = 6 - clock.weekday;
+  const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
+  const shifted = new Date(now.getTime() + shanghaiOffsetMs);
+  const saturdayMidnightUtcMs =
+    Date.UTC(
+      shifted.getUTCFullYear(),
+      shifted.getUTCMonth(),
+      shifted.getUTCDate() + daysUntilSaturday,
+      0,
+      0,
+      0,
+    ) - shanghaiOffsetMs;
+  return {
+    isOpen: false,
+    opensAt: new Date(saturdayMidnightUtcMs).toISOString(),
+  };
+}
+
+export function isHalfCourtBallSpinEligible(
+  room: Partial<Pick<MatchRoom, 'roomKind' | 'courtType' | 'mode'>>,
+): boolean {
+  if (isDiningRoom(room)) return false;
+  if (room.courtType === 'half') return true;
+  return room.mode === 'half_2v2' || room.mode === 'half_3v3' || room.mode === 'half_4v4';
+}
+
+export function isRoomInBallSpinCollectingOrSelf(
+  room: Partial<Pick<MatchRoom, 'ballSpin' | 'courtType' | 'mode' | 'roomKind'>>,
+): boolean {
+  if (!isHalfCourtBallSpinEligible(room)) return false;
+  const phase = room.ballSpin?.phase;
+  return phase === 'collecting' || phase === 'spinning_self';
+}
+
+export function isUserInBallSpinPool(
+  room: Partial<Pick<MatchRoom, 'ballSpin'>>,
+  userId?: string | null,
+): boolean {
+  if (!userId) return false;
+  return (room.ballSpin?.pool ?? []).some((m) => m.userId === userId);
+}
+
 export function normalizeStars(stars: number): number {
   if (!Number.isFinite(stars)) return 0;
   return Math.max(0, Math.min(5, Math.round(stars * 2) / 2));
@@ -986,6 +1081,7 @@ export function computePlayerSummary(
             : bestComment.authorNickname,
           anonymous: Boolean(bestComment.anonymous),
           content: bestComment.content,
+          imageCount: bestComment.images?.length ?? 0,
           likeCount: bestComment.likedBy.length,
         }
       : null,
@@ -1131,7 +1227,7 @@ export function getRoomTeamCountChangeBlockReason(
     MatchRoom,
     'mode' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam'
   > &
-    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind'>>,
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind' | 'ballSpin' | 'courtType'>>,
   targetTeamCount: number,
   targetMode: RoomMode = room.mode,
   now: Date = new Date(),
@@ -1149,6 +1245,20 @@ export function getRoomTeamCountChangeBlockReason(
   if (targetTeamCount === currentTeamCount) return null;
   if (isRoomStarted(room, now)) {
     return '房间已开打，队伍数量不可更改';
+  }
+  if (room.ballSpin?.phase === 'spinning_self') {
+    return '正在进行全员自抽转球，请先完成或取消自抽后再调整队伍数';
+  }
+  if (room.ballSpin?.phase === 'collecting') {
+    const poolCount = room.ballSpin.pool?.length ?? 0;
+    const starterCount = getRoomAllStarterMembers({
+      ...room,
+      teamSize: room.teamSize ?? ROOM_MODE_CONFIGS[room.mode]?.teamSize ?? room.redTeam.length,
+    }).length;
+    const nextCapacity = targetTeamCount * targetCfg.teamSize;
+    if (starterCount + poolCount > nextCapacity) {
+      return `待分组大池已有 ${starterCount + poolCount} 人，无法缩减为 ${targetTeamCount} 队（上限 ${nextCapacity} 人）`;
+    }
   }
   if (targetTeamCount < currentTeamCount) {
     const teams = getRoomTeams({
@@ -1178,7 +1288,7 @@ export function getRoomModeChangeBlockReason(
     MatchRoom,
     'mode' | 'status' | 'scheduledAt' | 'createdAt' | 'redTeam' | 'blueTeam' | 'bench'
   > &
-    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind'>>,
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'roomKind' | 'ballSpin' | 'courtType'>>,
   targetMode: RoomMode,
   now: Date = new Date(),
 ): string | null {
@@ -1189,6 +1299,24 @@ export function getRoomModeChangeBlockReason(
   }
   if (isRoomStarted(room, now)) {
     return '房间已开打，赛制不可更改';
+  }
+  if (room.ballSpin?.phase === 'spinning_self') {
+    return '正在进行全员自抽转球，请先完成或取消自抽后再切换赛制';
+  }
+  if (room.ballSpin?.phase === 'collecting') {
+    const poolCount = room.ballSpin.pool?.length ?? 0;
+    if (targetCfg.courtType !== 'half' && poolCount > 0) {
+      return `待分组大池中还有 ${poolCount} 人，请先完成转球分队后再切换至全场模式`;
+    }
+    const starterCount = getRoomAllStarterMembers({
+      ...room,
+      teamSize: room.teamSize ?? ROOM_MODE_CONFIGS[room.mode]?.teamSize ?? room.redTeam.length,
+    }).length;
+    const effectiveTeams = targetCfg.allowMultiTeam ? getRoomTeamCount(room) : ROOM_TEAM_COUNT_DEFAULT;
+    const nextCapacity = effectiveTeams * targetCfg.teamSize;
+    if (starterCount + poolCount > nextCapacity) {
+      return `待分组大池已有 ${starterCount + poolCount} 人，无法切换为${targetCfg.label}（上限 ${nextCapacity} 人）`;
+    }
   }
   if (!targetCfg.allowBench && room.bench.length > 0) {
     return `当前替补席已有 ${room.bench.length} 人，无法切换为${targetCfg.label}`;
@@ -1398,6 +1526,9 @@ export function updateRoomModeAndBench(
   } else {
     delete nextRoom.extraTeams;
   }
+  if (nextCfg.courtType !== 'half') {
+    delete nextRoom.ballSpin;
+  }
 
   return {
     ok: true,
@@ -1547,6 +1678,7 @@ export function leaveRoomWithHostTransfer(
   const remaining: RoomSlotMember[] = [
     ...getRoomAllStarterMembers(nextRoom),
     ...nextRoom.bench,
+    ...(nextRoom.ballSpin?.pool ?? []),
   ];
 
   if (remaining.length === 0) {
@@ -1865,7 +1997,7 @@ export function canKickRoomMember(
     | 'mode'
     | 'diningMembers'
   > &
-    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams'>>,
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'ballSpin'>>,
   targetUserId: string,
   now: Date = new Date(),
 ): boolean {
@@ -1877,7 +2009,10 @@ export function canKickRoomMember(
     if (targetUserId === room.creatorId) return false;
     return getDiningMembers(room).some((m) => m.userId === targetUserId);
   }
-  return getMemberRoomTeam(room as MatchRoom, targetUserId) !== null;
+  return (
+    getMemberRoomTeam(room as MatchRoom, targetUserId) !== null ||
+    isUserInBallSpinPool(room, targetUserId)
+  );
 }
 
 export function isValidBootstrapResponse(value: unknown): value is BootstrapResponse {
@@ -1984,7 +2119,7 @@ export function getRoomDisplayState(
     | 'diningCapacity'
     | 'diningMembers'
   > &
-    Partial<Pick<MatchRoom, 'teamCount' | 'extraTeams'>>,
+    Partial<Pick<MatchRoom, 'teamCount' | 'extraTeams' | 'ballSpin' | 'courtType'>>,
   now: Date = new Date(),
 ): RoomDisplayState {
   if (room.status === 'ended') {
@@ -1998,6 +2133,12 @@ export function getRoomDisplayState(
       return 'full';
     }
     return 'waiting';
+  }
+  const totalSlots = getRoomTotalStarterSlots(room);
+  const assignedCount = getRoomAllStarterMembers(room).length;
+  const poolCount = isRoomInBallSpinCollectingOrSelf(room) ? (room.ballSpin?.pool?.length ?? 0) : 0;
+  if (totalSlots > 0 && assignedCount + poolCount >= totalSlots) {
+    return 'full';
   }
   const teams = getRoomTeams(room);
   if (

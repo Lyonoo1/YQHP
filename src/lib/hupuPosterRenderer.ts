@@ -2,10 +2,45 @@ import {
   formatJerseyNumber,
   starsToHupuScore,
 } from '../shared/scoring';
+import { buildCommentImageUrl } from '../shared/commentImageRules';
 import { derivePlayerStyleTitle, type PlayerStyleTitle } from '../shared/hotCommentTags';
 import { pickRandomPosterTheme, type PosterBackdropTheme } from '../shared/posterThemes';
 import type { CommentRecord, PlayerSummary } from '../shared/types';
 import { getCustomAvatarImageSrc, getDefaultAvatarBgHex } from '../components/PlayerAvatar';
+
+const POSTER_BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+function drawCoverImageRounded(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+) {
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, h, radius);
+  ctx.clip();
+  const srcW = img.naturalWidth || img.width || 1;
+  const srcH = img.naturalHeight || img.height || 1;
+  const scale = Math.max(w / srcW, h / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const dx = x + (w - drawW) / 2;
+  const dy = y + (h - drawH) / 2;
+  ctx.fillStyle = '#F3F4F6';
+  ctx.fillRect(x, y, w, h);
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, h, radius);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.08)';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  ctx.restore();
+}
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -706,19 +741,73 @@ export async function renderHupuPosterDataUrl({
 
   const displayComments = comments.slice(0, 2);
 
-  // Measure each comment block dynamically so poster fits 1 or 2 comments cleanly
+  // Preload attached comment images (up to 3 per comment) so poster height & aspect fit cleanly
+  const loadedImagesByComment = await Promise.all(
+    displayComments.map(async (c) => {
+      const imgs = (c.images ?? []).slice(0, 3);
+      if (imgs.length === 0) return [] as HTMLImageElement[];
+      const settled = await Promise.all(
+        imgs.map((rec) =>
+          loadImage(buildCommentImageUrl(rec.filename, POSTER_BASE_PATH)).catch(() => null),
+        ),
+      );
+      return settled.filter((el): el is HTMLImageElement => Boolean(el));
+    }),
+  );
+
+  // Measure each comment block dynamically so poster fits 1 or 2 comments + images cleanly
   const measureCanvas = document.createElement('canvas');
   const measureCtx = measureCanvas.getContext('2d');
   if (!measureCtx) throw new Error('浏览器不支持画布渲染');
   measureCtx.font = `500 27px ${fontSans}`;
 
-  const measuredBlocks = displayComments.map((c) => {
-    const lines = wrapLines(measureCtx, c.content, commentTextMaxW, 6);
+  const measuredBlocks = displayComments.map((c, idx) => {
+    const lines = c.content.trim() ? wrapLines(measureCtx, c.content, commentTextMaxW, 6) : [];
+    const loadedImages = loadedImagesByComment[idx] ?? [];
     const hasStars = !c.anonymous && c.authorStars !== null;
     const headerH = hasStars ? 74 : 50;
-    const bodyH = Math.max(1, lines.length) * lineHeight;
-    const totalH = headerH + bodyH + 34;
-    return { comment: c, lines, hasStars, headerH, totalH };
+    const bodyH = lines.length > 0 ? lines.length * lineHeight : 0;
+
+    let imageBlockH = 0;
+    let singleImageW = 0;
+    let singleImageH = 0;
+    let gridCellSize = 0;
+    const imageGap = 12;
+
+    if (loadedImages.length === 1) {
+      const img = loadedImages[0];
+      const natW = img.naturalWidth || img.width || 4;
+      const natH = img.naturalHeight || img.height || 3;
+      const maxSingleW = Math.min(340, commentTextMaxW);
+      const maxSingleH = 240;
+      const fitScale = Math.min(maxSingleW / natW, maxSingleH / natH);
+      singleImageW = Math.max(130, Math.round(natW * fitScale));
+      singleImageH = Math.max(110, Math.round(natH * fitScale));
+      imageBlockH = singleImageH + (lines.length > 0 ? 18 : 8);
+    } else if (loadedImages.length >= 2) {
+      const cols = loadedImages.length === 2 ? 2 : 3;
+      gridCellSize = Math.floor(
+        (Math.min(commentTextMaxW, cols === 2 ? 360 : commentTextMaxW) - imageGap * (cols - 1)) /
+          cols,
+      );
+      imageBlockH = gridCellSize + (lines.length > 0 ? 18 : 8);
+    }
+
+    const effectiveContentH = Math.max(lines.length === 0 && loadedImages.length === 0 ? lineHeight : 0, bodyH + imageBlockH);
+    const totalH = headerH + effectiveContentH + 34;
+    return {
+      comment: c,
+      lines,
+      loadedImages,
+      singleImageW,
+      singleImageH,
+      gridCellSize,
+      imageGap,
+      hasStars,
+      headerH,
+      bodyH,
+      totalH,
+    };
   });
 
   const emptyStateH = 190;
@@ -990,11 +1079,49 @@ export async function renderHupuPosterDataUrl({
 
       // Comment content text
       const textStartY = cursorY + block.headerH + 22;
-      ctx.fillStyle = '#181A1F';
-      ctx.font = `500 27px ${fontSans}`;
-      block.lines.forEach((line, lineIdx) => {
-        ctx.fillText(line, commentTextLeftX, textStartY + lineIdx * lineHeight);
-      });
+      if (block.lines.length > 0) {
+        ctx.fillStyle = '#181A1F';
+        ctx.font = `500 27px ${fontSans}`;
+        block.lines.forEach((line, lineIdx) => {
+          ctx.fillText(line, commentTextLeftX, textStartY + lineIdx * lineHeight);
+        });
+      } else if (block.loadedImages.length === 0) {
+        ctx.fillStyle = '#8E95A2';
+        ctx.font = `500 25px ${fontSans}`;
+        ctx.fillText('[图片评论]', commentTextLeftX, textStartY);
+      }
+
+      // Attached comment images drawn seamlessly below text
+      if (block.loadedImages.length > 0) {
+        const imgTopY =
+          block.lines.length > 0
+            ? cursorY + block.headerH + block.bodyH + 14
+            : cursorY + block.headerH + 6;
+        if (block.loadedImages.length === 1) {
+          drawCoverImageRounded(
+            ctx,
+            block.loadedImages[0],
+            commentTextLeftX,
+            imgTopY,
+            block.singleImageW,
+            block.singleImageH,
+            12,
+          );
+        } else {
+          block.loadedImages.forEach((img, imgIdx) => {
+            const ix = commentTextLeftX + imgIdx * (block.gridCellSize + block.imageGap);
+            drawCoverImageRounded(
+              ctx,
+              img,
+              ix,
+              imgTopY,
+              block.gridCellSize,
+              block.gridCellSize,
+              12,
+            );
+          });
+        }
+      }
 
       cursorY += block.totalH;
     }
