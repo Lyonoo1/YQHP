@@ -10,7 +10,7 @@ import {
 import {
   IOS_FLOATING_ACCESSORY_OFFSET_PX,
   isIOSDevice,
-  isStandalonePWA,
+  isWeChatBrowser,
 } from '../lib/visualViewport';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 
@@ -87,7 +87,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const dragRafRef = useRef<number | null>(null);
   const pendingOffsetRef = useRef<number>(0);
   const isIOS = useMemo(() => isIOSDevice(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const isWeChat = useMemo(() => isWeChatBrowser(), []);
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -375,7 +375,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   };
 
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
-  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && isIOS && !isStandalone;
+  const reserveFloatingAccessorySpace = floatingCard && isKeyboardOpen && isIOS && !isWeChat;
 
   const backdropStyle: React.CSSProperties = {
     margin: 0,

@@ -22,7 +22,7 @@ import { track, usePageView } from '../lib/track';
 import {
   computeComposerViewportPlacement,
   isIOSDevice,
-  isStandalonePWA,
+  isWeChatBrowser,
 } from '../lib/visualViewport';
 import {
   loadAiChatHistory,
@@ -106,18 +106,18 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const isIOS = useMemo(() => isIOSDevice(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const isWeChat = useMemo(() => isWeChatBrowser(), []);
   const composerPlacement = useMemo(
     () =>
       computeComposerViewportPlacement({
         isKeyboardOpen,
         isIOS,
-        isStandalone,
+        isWeChat,
         restingMinPx: 12,
         keyboardMinPx: 10,
         floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isStandalone],
+    [isKeyboardOpen, isIOS, isWeChat],
   );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);

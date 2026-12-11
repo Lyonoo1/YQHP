@@ -5,6 +5,7 @@ import {
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
   IOS_FLOATING_ACCESSORY_OFFSET_PX,
+  needsIOSAccessoryClearance,
 } from './visualViewport';
 
 test('computeModalViewportLayout keeps default inset-0 when no keyboard is open', () => {
@@ -70,13 +71,13 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) bar on WeChat/Safari and stays docked compact on Standalone PWA & Android', () => {
-  // Non-standalone iOS (WeChat WKWebView / Safari) + keyboard open -> detached floating card lifted 60px, compact 10px internal padding
+test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) bar on Standalone PWA/Safari and stays docked compact on WeChat & Android', () => {
+  // iOS Standalone PWA / Safari + keyboard open -> capsule overlaps visualViewport, lift floating card
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: true,
-      isStandalone: false,
+      isWeChat: false,
       restingMinPx: 8,
       keyboardMinPx: 8,
       floatingMinPx: 10,
@@ -88,12 +89,12 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
     },
   );
 
-  // iOS Standalone PWA + keyboard open -> docked flush with compact 8px padding (visualViewport already excludes accessory bar)
+  // iOS WeChat + keyboard open -> WebView already ends above the accessory bar, dock flush
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: true,
-      isStandalone: true,
+      isWeChat: true,
       restingMinPx: 8,
     }),
     {
@@ -108,7 +109,7 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: false,
-      isStandalone: false,
+      isWeChat: false,
       restingMinPx: 6,
     }),
     {
@@ -123,7 +124,7 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
     computeComposerViewportPlacement({
       isKeyboardOpen: false,
       isIOS: true,
-      isStandalone: false,
+      isWeChat: false,
       restingMinPx: 8,
     }),
     {
@@ -132,6 +133,12 @@ test('computeComposerViewportPlacement floats composer above iOS 26 (^ v ✓) ba
       paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))',
     },
   );
+});
+
+test('needsIOSAccessoryClearance only on non-WeChat iOS', () => {
+  assert.equal(needsIOSAccessoryClearance(true, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, true), false);
+  assert.equal(needsIOSAccessoryClearance(false, false), false);
 });
 
 test('getComposerKeyboardPaddingBottom never returns a hardcoded 68px white bottom slab', () => {

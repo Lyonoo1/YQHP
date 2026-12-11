@@ -15,7 +15,11 @@ export interface ModalViewportLayout {
 export interface ComposerViewportPlacementOptions {
   isKeyboardOpen: boolean;
   isIOS?: boolean;
-  isStandalone?: boolean;
+  /**
+   * True inside WeChat's WKWebView. WeChat shrinks the WebView above the native (^ v ✓)
+   * accessory bar, so no extra clearance is needed there.
+   */
+  isWeChat?: boolean;
   restingMinPx?: number;
   keyboardMinPx?: number;
   floatingMinPx?: number;
@@ -23,7 +27,7 @@ export interface ComposerViewportPlacementOptions {
 
 export interface ComposerViewportPlacement {
   /**
-   * True on non-standalone iOS (WeChat WKWebView / Safari) while the software keyboard is open,
+   * True on iOS Standalone PWA / Safari (not WeChat) while the software keyboard is open,
    * where iOS 26 floats Liquid Glass (^ v ✓) capsules over the bottom ~60px of visualViewport.
    * Detaching the composer into a floating rounded card lifted above that zone avoids both
    * capsule occlusion (Apple keyboard) and a solid white bottom slab (WeType / subtracted viewport).
@@ -40,7 +44,7 @@ const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
 
 /**
  * Vertical clearance (px) for the iOS 26 floating Liquid Glass (^ v ✓) accessory capsules
- * in non-standalone iOS containers (WeChat WKWebView / Safari). Applied as a transparent lift
+ * in iOS Standalone PWA / Safari (WeChat already excludes it from visualViewport). Applied as a transparent lift
  * under a floating composer card rather than solid white footer padding.
  */
 export const IOS_FLOATING_ACCESSORY_OFFSET_PX = 60;
@@ -57,10 +61,32 @@ export function isIOSDevice(): boolean {
 }
 
 /**
+ * Detects WeChat's in-app browser (WKWebView on iOS).
+ * Field-verified on iOS 26: WeChat resizes its WebView so visualViewport ends ABOVE the native
+ * (^ v ✓) keyboard accessory bar — lifting the composer there leaves a ~60px empty gap.
+ * Standalone PWA / Safari instead extend visualViewport UNDER the floating accessory capsule,
+ * which then covers the composer's bottom row unless we lift it.
+ */
+export function isWeChatBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /MicroMessenger/i.test(navigator.userAgent || '');
+}
+
+/**
+ * True when the iOS keyboard accessory capsule overlaps the bottom of visualViewport
+ * (Standalone PWA / Safari), i.e. bottom-anchored UI must be lifted above it.
+ */
+export function needsIOSAccessoryClearance(
+  isIOS: boolean = isIOSDevice(),
+  isWeChat: boolean = isWeChatBrowser(),
+): boolean {
+  return isIOS && !isWeChat;
+}
+
+/**
  * Detects iOS / mobile Standalone PWA mode (added to Home Screen).
- * In iOS 26 Standalone PWA, visualViewport.height already excludes the floating
- * (^ v ✓) accessory capsule, whereas in non-standalone iOS browsers (WeChat WKWebView / Safari)
- * visualViewport.height can still be overlapped by the floating capsule.
+ * Note: on iOS 26 Standalone PWA the floating (^ v ✓) accessory capsule DOES overlap
+ * visualViewport (see needsIOSAccessoryClearance).
  */
 export function isStandalonePWA(): boolean {
   if (typeof window === 'undefined') return false;
@@ -75,8 +101,9 @@ export function isStandalonePWA(): boolean {
 /**
  * Computes how a sticky/bottom composer should sit relative to the active visualViewport.
  * - Keyboard closed: docked flush at the bottom with safe-area-inset-bottom.
- * - Keyboard open on Standalone PWA / Android / Desktop: docked flush with compact padding (no white gap).
- * - Keyboard open on non-standalone iOS (WeChat WKWebView / Safari): detached floating card lifted
+ * - Keyboard open on WeChat / Android / Desktop: docked flush with compact padding (no white gap),
+ *   because visualViewport already ends above any native accessory bar.
+ * - Keyboard open on iOS Standalone PWA / Safari: detached floating card lifted
  *   above the bottom 60px floating-capsule danger zone with compact internal padding (zero occlusion,
  *   zero solid white slab regardless of Apple Keyboard vs WeType).
  */
@@ -86,7 +113,7 @@ export function computeComposerViewportPlacement(
   const {
     isKeyboardOpen,
     isIOS = isIOSDevice(),
-    isStandalone = isStandalonePWA(),
+    isWeChat = isWeChatBrowser(),
     restingMinPx = 8,
     keyboardMinPx = restingMinPx,
     floatingMinPx = 10,
@@ -100,7 +127,7 @@ export function computeComposerViewportPlacement(
     };
   }
 
-  if (isIOS && !isStandalone) {
+  if (needsIOSAccessoryClearance(isIOS, isWeChat)) {
     return {
       floating: true,
       floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
@@ -123,12 +150,12 @@ export function getComposerKeyboardPaddingBottom(
   isKeyboardOpen: boolean,
   isIOS: boolean = isIOSDevice(),
   restingMinPx = 8,
-  isStandalone: boolean = isStandalonePWA(),
+  isWeChat: boolean = isWeChatBrowser(),
 ): string {
   return computeComposerViewportPlacement({
     isKeyboardOpen,
     isIOS,
-    isStandalone,
+    isWeChat,
     restingMinPx,
     keyboardMinPx: restingMinPx,
     floatingMinPx: restingMinPx,

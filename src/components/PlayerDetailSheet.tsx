@@ -29,7 +29,7 @@ import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   computeComposerViewportPlacement,
   isIOSDevice,
-  isStandalonePWA,
+  isWeChatBrowser,
 } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
@@ -183,7 +183,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   // VisualViewport keyboard synchronization via direct DOM updates (zero React re-renders during scroll)
   const isIOS = useMemo(() => isIOSDevice(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const isWeChat = useMemo(() => isWeChatBrowser(), []);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
     backdropRef,
@@ -193,12 +193,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       computeComposerViewportPlacement({
         isKeyboardOpen,
         isIOS,
-        isStandalone,
+        isWeChat,
         restingMinPx: 8,
         keyboardMinPx: 8,
         floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isStandalone],
+    [isKeyboardOpen, isIOS, isWeChat],
   );
 
   useEffect(() => {
