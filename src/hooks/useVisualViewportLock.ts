@@ -2,19 +2,61 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import {
   computeModalViewportLayout,
   hasIOSFilePickerOpenedInSession,
+  isIOSAccessoryInsetRecovered,
+  recordIOSKeyboardHeightDrop,
   subscribeIOSFilePickerOpened,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
 
+const NON_KEYBOARD_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+function isEditableActiveElement(): boolean {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) {
+    return false;
+  }
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (active instanceof HTMLInputElement) {
+    return !NON_KEYBOARD_INPUT_TYPES.has(active.type);
+  }
+  return (active as HTMLElement).isContentEditable === true;
+}
+
 /**
  * Reactively tracks whether an `<input type="file">` native picker has been opened in this
- * session, allowing iOS Standalone PWA overlays to lift above the floating (^ v ✓) accessory bar
- * immediately once WebKit enters its post-PHPicker visualViewport desync state.
+ * session, allowing iOS Standalone PWA overlays to compensate once WebKit enters its post-PHPicker
+ * visualViewport desync state.
  */
 export function useIOSFilePickerOpened(): boolean {
   return useSyncExternalStore(
     subscribeIOSFilePickerOpened,
     hasIOSFilePickerOpenedInSession,
+    () => false,
+  );
+}
+
+/**
+ * Reactively tracks whether post-picker keyboard measurements on iOS Standalone PWA confirmed
+ * that WebKit resumed subtracting the (~60px) accessory bar from `visualViewport.height`.
+ */
+export function useIOSAccessoryInsetRecovered(): boolean {
+  return useSyncExternalStore(
+    subscribeIOSFilePickerOpened,
+    isIOSAccessoryInsetRecovered,
     () => false,
   );
 }
@@ -70,11 +112,20 @@ export function useVisualViewportLock({
     if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
     let rafId = 0;
+    let blurRecoveryTimer: number | null = null;
+    let forceKeyboardClosed = false;
     const timers: number[] = [];
     let lastAppliedLock = false;
     let lastAppliedTop = -1;
     let lastAppliedHeight = -1;
     let lastAppliedKbd = false;
+
+    const clearBlurRecoveryTimer = () => {
+      if (blurRecoveryTimer !== null) {
+        window.clearTimeout(blurRecoveryTimer);
+        blurRecoveryTimer = null;
+      }
+    };
 
     const applyBackdropBox = (next: ModalViewportLayout) => {
       const el = backdropRef.current;
@@ -122,12 +173,30 @@ export function useVisualViewportLock({
         baselineHeightRef.current = curH;
       }
 
-      const next = computeModalViewportLayout({
+      const visualHeight = vv?.height ?? curH;
+      const rawNext = computeModalViewportLayout({
         layoutHeight: curH,
-        visualHeight: vv?.height ?? curH,
+        visualHeight,
         visualOffsetTop: vv?.offsetTop ?? 0,
         baselineHeight: baselineHeightRef.current,
       });
+
+      if (!rawNext.isKeyboardOpen || isEditableActiveElement()) {
+        forceKeyboardClosed = false;
+      }
+
+      const next: ModalViewportLayout = forceKeyboardClosed
+        ? {
+            isKeyboardOpen: false,
+            shouldLockViewport: false,
+            top: 0,
+            height: Math.round(curH),
+          }
+        : rawNext;
+
+      if (next.isKeyboardOpen) {
+        recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight);
+      }
 
       applyBackdropBox(next);
 
@@ -154,6 +223,26 @@ export function useVisualViewportLock({
       timers.push(window.setTimeout(schedule, 1100));
     };
 
+    const handleFocusIn = () => {
+      clearBlurRecoveryTimer();
+      forceKeyboardClosed = false;
+      scheduleFocusSync();
+    };
+
+    const handleFocusOut = () => {
+      scheduleFocusSync();
+      clearBlurRecoveryTimer();
+      // Guard against iOS 26 leaving visualViewport.height stuck at keyboard height after the
+      // keyboard dismisses (WebKit bug), which would otherwise strand the composer mid-screen.
+      blurRecoveryTimer = window.setTimeout(() => {
+        blurRecoveryTimer = null;
+        if (!isEditableActiveElement() && prevKeyboardOpenRef.current) {
+          forceKeyboardClosed = true;
+          schedule();
+        }
+      }, 420);
+    };
+
     const handleVisibilityOrPageShow = () => {
       if (document.visibilityState !== 'hidden') {
         scheduleFocusSync();
@@ -165,20 +254,21 @@ export function useVisualViewportLock({
     vv?.addEventListener('resize', schedule);
     vv?.addEventListener('scroll', schedule);
     window.addEventListener('resize', schedule);
-    window.addEventListener('focusin', scheduleFocusSync);
-    window.addEventListener('focusout', scheduleFocusSync);
+    window.addEventListener('focusin', handleFocusIn);
+    window.addEventListener('focusout', handleFocusOut);
     window.addEventListener('pageshow', handleVisibilityOrPageShow);
     document.addEventListener('visibilitychange', handleVisibilityOrPageShow);
 
     return () => {
       scheduleFocusSyncRef.current = null;
+      clearBlurRecoveryTimer();
       if (rafId) window.cancelAnimationFrame(rafId);
       for (const t of timers) window.clearTimeout(t);
       vv?.removeEventListener('resize', schedule);
       vv?.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
-      window.removeEventListener('focusin', scheduleFocusSync);
-      window.removeEventListener('focusout', scheduleFocusSync);
+      window.removeEventListener('focusin', handleFocusIn);
+      window.removeEventListener('focusout', handleFocusOut);
       window.removeEventListener('pageshow', handleVisibilityOrPageShow);
       document.removeEventListener('visibilitychange', handleVisibilityOrPageShow);
     };

@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useIOSFilePickerOpened, useVisualViewportLock } from '../hooks/useVisualViewportLock';
+import {
+  useIOSAccessoryInsetRecovered,
+  useIOSFilePickerOpened,
+  useVisualViewportLock,
+} from '../hooks/useVisualViewportLock';
 import {
   computeBackdropOpacity,
   computeDragOffset,
@@ -98,6 +102,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
+  const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -386,7 +391,14 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
   const needsAccessoryClearance =
-    isKeyboardOpen && needsIOSAccessoryClearance(isIOS, isWeChat, isStandalone, filePickerOpened);
+    isKeyboardOpen &&
+    needsIOSAccessoryClearance(
+      isIOS,
+      isWeChat,
+      isStandalone,
+      filePickerOpened,
+      accessoryInsetRecovered,
+    );
   const reserveFloatingAccessorySpace = floatingCard && needsAccessoryClearance;
 
   const backdropStyle: React.CSSProperties = {

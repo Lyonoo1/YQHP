@@ -13,7 +13,11 @@ import {
 } from 'lucide-react';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
-import { useIOSFilePickerOpened, useVisualViewportLock } from '../hooks/useVisualViewportLock';
+import {
+  useIOSAccessoryInsetRecovered,
+  useIOSFilePickerOpened,
+  useVisualViewportLock,
+} from '../hooks/useVisualViewportLock';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import {
@@ -187,6 +191,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
+  const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
     backdropRef,
@@ -199,11 +204,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         isWeChat,
         isStandalone,
         filePickerOpened,
+        accessoryInsetRecovered,
         restingMinPx: 8,
         keyboardMinPx: 8,
-        floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened],
+    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened, accessoryInsetRecovered],
   );
 
   useEffect(() => {
@@ -1702,38 +1707,22 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
               </section>
             </>
           )}
-          {composerPlacement.floating && <div className="h-[260px] shrink-0" aria-hidden="true" />}
         </div>
 
-        {/* Soft non-interactive bottom frost scrim when composer detaches above iOS floating (^ v ✓) capsule */}
-        {composerPlacement.floating ? (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-[55] h-[76px] bg-gradient-to-t from-white/95 via-white/80 to-transparent"
-          />
-        ) : null}
-
-        {/* Sticky / Floating Comment & Reply Composer Bar (same DOM node across docked/floating so textarea never remounts) */}
+        {/* Sticky Bottom Comment & Reply Composer Bar (always docked in flex flow with solid bg-white so scrolled content never leaks underneath) */}
         <footer
           ref={footerRef}
-          data-composer-floating={String(composerPlacement.floating)}
+          data-composer-floating="false"
           onPointerDownCapture={handleFooterPressStart}
           onTouchStartCapture={handleFooterPressStart}
           onPointerUpCapture={handleFooterPressEnd}
           onPointerCancelCapture={handleFooterPressEnd}
           onTouchEndCapture={handleFooterPressEnd}
           onTouchCancelCapture={handleFooterPressEnd}
-          className={
-            composerPlacement.floating
-              ? 'absolute inset-x-2 z-[56] max-h-[calc(100%-120px-env(safe-area-inset-top,0px))] overflow-y-auto no-scrollbar overscroll-y-contain rounded-2xl bg-white border border-[#E5E7EB] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 pt-2'
-              : `shrink-0 max-h-[calc(100%-52px)] overflow-y-auto no-scrollbar overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
-                  isKeyboardOpen ? 'pt-1.5' : 'pt-2'
-                }`
-          }
+          className={`shrink-0 max-h-[calc(100%-52px-env(safe-area-inset-top,0px))] overflow-y-auto no-scrollbar overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
+            isKeyboardOpen ? 'pt-1.5' : 'pt-2'
+          }`}
           style={{
-            ...(composerPlacement.floating
-              ? { bottom: `${composerPlacement.floatingBottomOffsetPx}px` }
-              : {}),
             paddingBottom: composerPlacement.paddingBottom,
           }}
         >

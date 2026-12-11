@@ -5,9 +5,11 @@ import {
   computeModalViewportLayout,
   getComposerKeyboardPaddingBottom,
   hasIOSFilePickerOpenedInSession,
-  IOS_FLOATING_ACCESSORY_OFFSET_PX,
+  IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX,
+  isIOSAccessoryInsetRecovered,
   markIOSFilePickerOpened,
   needsIOSAccessoryClearance,
+  recordIOSKeyboardHeightDrop,
   resetIOSFilePickerOpenedForTest,
   subscribeIOSFilePickerOpened,
 } from './visualViewport';
@@ -48,7 +50,7 @@ test('computeModalViewportLayout releases lock on iOS 26 stale visualOffsetTop a
   assert.equal(staleAfterDismiss.height, 852);
 });
 
-test('computeModalViewportLayout locks backdrop to visualViewport when iOS keyboard shifts page up', () => {
+test('computeModalViewportLayout locks backdrop to visualViewport and clamps overscroll offsetTop', () => {
   const iosKeyboard = computeModalViewportLayout({
     layoutHeight: 852,
     visualHeight: 482,
@@ -59,6 +61,15 @@ test('computeModalViewportLayout locks backdrop to visualViewport when iOS keybo
   assert.equal(iosKeyboard.shouldLockViewport, true);
   assert.equal(iosKeyboard.top, 295);
   assert.equal(iosKeyboard.height, 482);
+
+  // Overscrolled / stale offsetTop exceeding layoutHeight - visualHeight must clamp cleanly
+  const overscrolled = computeModalViewportLayout({
+    layoutHeight: 852,
+    visualHeight: 516,
+    visualOffsetTop: 500,
+  });
+  assert.equal(overscrolled.top, 336);
+  assert.equal(overscrolled.height, 516);
 });
 
 test('computeModalViewportLayout detects keyboard on Android resizes-content using baselineHeight', () => {
@@ -75,8 +86,8 @@ test('computeModalViewportLayout detects keyboard on Android resizes-content usi
   assert.equal(androidResized.height, 460);
 });
 
-test('computeComposerViewportPlacement docks flush before file picker and floats above (^ v ✓) bar on iOS Standalone PWA after file picker', () => {
-  // iOS Standalone PWA BEFORE file picker -> visualViewport already ends above (^ v ✓), dock flush
+test('computeComposerViewportPlacement always stays docked and reserves solid clearance on iOS Safari and post-picker Standalone PWA', () => {
+  // iOS Standalone PWA BEFORE file picker -> visualViewport already ends above (^ v ✓), compact 8px
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
@@ -86,7 +97,6 @@ test('computeComposerViewportPlacement docks flush before file picker and floats
       filePickerOpened: false,
       restingMinPx: 8,
       keyboardMinPx: 8,
-      floatingMinPx: 10,
     }),
     {
       floating: false,
@@ -95,7 +105,7 @@ test('computeComposerViewportPlacement docks flush before file picker and floats
     },
   );
 
-  // iOS Standalone PWA AFTER file picker -> WebApp.app stops excluding (^ v ✓), float above it
+  // iOS Standalone PWA AFTER file picker -> docked solid padding clears (^ v ✓) with zero gap/bleed
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
@@ -103,18 +113,36 @@ test('computeComposerViewportPlacement docks flush before file picker and floats
       isWeChat: false,
       isStandalone: true,
       filePickerOpened: true,
+      accessoryInsetRecovered: false,
       restingMinPx: 8,
       keyboardMinPx: 8,
-      floatingMinPx: 10,
     }),
     {
-      floating: true,
-      floatingBottomOffsetPx: IOS_FLOATING_ACCESSORY_OFFSET_PX,
-      paddingBottom: '10px',
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
     },
   );
 
-  // iOS WeChat (even after file picker) -> WebView still ends above accessory bar, dock flush
+  // iOS Safari (non-standalone, even before file picker) -> docked solid padding clears (^ v ✓)
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isWeChat: false,
+      isStandalone: false,
+      filePickerOpened: false,
+      restingMinPx: 8,
+      keyboardMinPx: 8,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+  );
+
+  // iOS WeChat (even after file picker) -> WebView already ends above accessory bar, compact 8px
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
@@ -148,13 +176,13 @@ test('computeComposerViewportPlacement docks flush before file picker and floats
     },
   );
 
-  // Keyboard closed on iOS Standalone PWA (even after file picker) -> docked with safe-area-inset-bottom
+  // Keyboard closed on iOS Safari / Standalone PWA -> docked with safe-area-inset-bottom
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: false,
       isIOS: true,
       isWeChat: false,
-      isStandalone: true,
+      isStandalone: false,
       filePickerOpened: true,
       restingMinPx: 8,
     }),
@@ -166,42 +194,72 @@ test('computeComposerViewportPlacement docks flush before file picker and floats
   );
 });
 
-test('needsIOSAccessoryClearance activates only on iOS Standalone PWA after file picker opens', () => {
-  assert.equal(needsIOSAccessoryClearance(true, false, true, false), false);
-  assert.equal(needsIOSAccessoryClearance(true, false, true, true), true);
-  assert.equal(needsIOSAccessoryClearance(true, false, false, true), false);
-  assert.equal(needsIOSAccessoryClearance(true, true, false, true), false);
-  assert.equal(needsIOSAccessoryClearance(false, false, true, true), false);
+test('needsIOSAccessoryClearance covers iOS Safari always and iOS Standalone PWA after file picker unless recovered', () => {
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, false, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, true), false);
+  assert.equal(needsIOSAccessoryClearance(true, true, false, true, false), false);
+  assert.equal(needsIOSAccessoryClearance(false, false, false, true, false), false);
 });
 
-test('markIOSFilePickerOpened notifies subscribers once and updates session flag', () => {
+test('markIOSFilePickerOpened and recordIOSKeyboardHeightDrop detect missing vs recovered accessory inset in Standalone PWA', () => {
   resetIOSFilePickerOpenedForTest();
   assert.equal(hasIOSFilePickerOpenedInSession(), false);
+  assert.equal(isIOSAccessoryInsetRecovered(), false);
 
   let notifications = 0;
   const unsubscribe = subscribeIOSFilePickerOpened(() => {
     notifications += 1;
   });
 
+  // Pre-picker clean keyboard open on iPhone 16 Pro (402x874): drop = 417px (358 keyboard + 59 bar)
+  recordIOSKeyboardHeightDrop(402, 417, true);
+  assert.equal(notifications, 0);
+
+  // Open photo picker -> flips filePickerOpened on and notifies once
   markIOSFilePickerOpened();
   assert.equal(hasIOSFilePickerOpenedInSession(), true);
+  assert.equal(isIOSAccessoryInsetRecovered(), false);
   assert.equal(notifications, 1);
 
-  // Idempotent on repeat calls
+  // Repeat call is idempotent
   markIOSFilePickerOpened();
   assert.equal(notifications, 1);
+
+  // Post-picker keyboard open missing the ~59px accessory bar (drop = 358px) -> keeps clearance active
+  recordIOSKeyboardHeightDrop(402, 358, true);
+  assert.equal(isIOSAccessoryInsetRecovered(), false);
+  assert.equal(notifications, 1);
+
+  // If WebKit recovers and subtracts the full 417px again -> avoids double-padding
+  recordIOSKeyboardHeightDrop(402, 415, true);
+  assert.equal(isIOSAccessoryInsetRecovered(), true);
+  assert.equal(notifications, 2);
+
+  // If drop shrinks again (358px) -> re-enables clearance immediately
+  recordIOSKeyboardHeightDrop(402, 358, true);
+  assert.equal(isIOSAccessoryInsetRecovered(), false);
+  assert.equal(notifications, 3);
 
   unsubscribe();
   resetIOSFilePickerOpenedForTest();
 });
 
-test('getComposerKeyboardPaddingBottom never returns a hardcoded 68px white bottom slab', () => {
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, false), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, true), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true, false, true), '8px');
-  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false, false, false), '6px');
+test('getComposerKeyboardPaddingBottom returns compact padding when cleared and accessory-safe padding on iOS Safari / post-picker PWA', () => {
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, false, false), '8px');
   assert.equal(
-    getComposerKeyboardPaddingBottom(false, true, 6, false, true, true),
+    getComposerKeyboardPaddingBottom(true, true, 8, false, true, true, false),
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+  );
+  assert.equal(
+    getComposerKeyboardPaddingBottom(true, true, 8, false, false, false, false),
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+  );
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true, false, true, false), '8px');
+  assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false, false, false, false), '6px');
+  assert.equal(
+    getComposerKeyboardPaddingBottom(false, true, 6, false, false, true, false),
     'max(6px, env(safe-area-inset-bottom, 0px))',
   );
 });

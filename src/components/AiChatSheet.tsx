@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
-import { useIOSFilePickerOpened } from '../hooks/useVisualViewportLock';
+import { useIOSAccessoryInsetRecovered, useIOSFilePickerOpened } from '../hooks/useVisualViewportLock';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
@@ -111,6 +111,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const isWeChat = useMemo(() => isWeChatBrowser(), []);
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
+  const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const composerPlacement = useMemo(
     () =>
       computeComposerViewportPlacement({
@@ -119,11 +120,11 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         isWeChat,
         isStandalone,
         filePickerOpened,
+        accessoryInsetRecovered,
         restingMinPx: 12,
         keyboardMinPx: 10,
-        floatingMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened],
+    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened, accessoryInsetRecovered],
   );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);
@@ -2011,17 +2012,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
               )}
             </div>
           )}
-          {composerPlacement.floating && <div className="h-[156px] shrink-0" aria-hidden="true" />}
         </div>
         </div>
 
         {/* Floating Jump-to-Bottom Pill when user scrolls up to browse history */}
         {showJumpToBottom && messages.length > 0 && (
-          <div
-            className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
-              composerPlacement.floating ? 'bottom-[146px]' : 'bottom-3'
-            }`}
-          >
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4">
             <button
               ref={jumpButtonRef}
               type="button"
@@ -2042,27 +2038,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         )}
       </div>
 
-      {/* Soft bottom frost scrim when floating over chat transcript above iOS (^ v ✓) capsule */}
-      {composerPlacement.floating ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[76px] bg-gradient-to-t from-white/95 via-white/80 to-transparent"
-        />
-      ) : null}
-
-      {/* Pure White Floating / Docked Composer Dock (same DOM node so textarea never remounts) */}
+      {/* Pure White Docked Composer Dock (always docked in flex flow so messages never peek underneath) */}
       <div
-        data-composer-floating={String(composerPlacement.floating)}
-        className={
-          composerPlacement.floating
-            ? 'pointer-events-none absolute inset-x-0 z-20 px-3 pt-1'
-            : 'relative z-10 px-3.5 pt-2 bg-white shrink-0'
-        }
+        data-composer-floating="false"
+        className="relative z-10 px-3.5 pt-2 bg-white shrink-0"
         style={{
-          ...(composerPlacement.floating
-            ? { bottom: `${composerPlacement.floatingBottomOffsetPx}px` }
-            : {}),
-          paddingBottom: composerPlacement.floating ? '0px' : composerPlacement.paddingBottom,
+          paddingBottom: composerPlacement.paddingBottom,
         }}
       >
         <div className={`pointer-events-auto ${isFullscreen ? 'w-full max-w-[780px] mx-auto' : ''}`}>
