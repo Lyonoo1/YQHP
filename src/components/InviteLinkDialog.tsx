@@ -375,7 +375,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
           ) : remainingSlots <= 0 && !alreadyInTargetTeam && !inviteeAlreadyInTarget ? (
             <div className="space-y-3">
               <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] rounded-xl px-3 py-2.5">
-                {resolvedTeamLabel}当前已满员，你可以关闭弹窗进入房间查看其他空位或替补席。
+                {resolvedTeamLabel}当前已满员，你可以关闭弹窗进入房间查看其他空位或轮换席。
               </p>
               <button
                 type="button"

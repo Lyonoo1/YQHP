@@ -672,7 +672,7 @@ export function detectConversationTopic(
   if (/约饭|聚餐|饭局|餐厅|点菜|干饭|请客|aa\s*制/.test(combined)) {
     return 'dining';
   }
-  if (/约球|球房|分队|红队|蓝队|替补|阵容|5v5|3v3|4v4|2v2|组局/.test(combined)) {
+  if (/约球|球房|分队|红队|蓝队|替补|轮换|阵容|5v5|3v3|4v4|2v2|组局/.test(combined)) {
     return 'room_matchup';
   }
   if (/个人球探|我的评分|我的排名|提升建议|提分|适合和我搭档/.test(combined)) {
@@ -817,8 +817,8 @@ export function buildFollowUpSuggestionPool(params: {
         tag: '摇人补位',
         label: featuredRoom ? `「${featuredRoom.title}」最适合再摇谁补位？` : '园区里最适合再邀请哪位球友补位？',
         prompt: featuredRoom
-          ? `结合园区花名册球手特点，「${featuredRoom.title}」如果还要补位或找替补，最推荐邀请哪两位园区球友？`
-          : '结合园区花名册球手特点，这场球局如果还要补人或找替补，最推荐邀请哪两位园区球友？',
+          ? `结合园区花名册球手特点，「${featuredRoom.title}」如果还要补位或找轮换，最推荐邀请哪两位园区球友？`
+          : '结合园区花名册球手特点，这场球局如果还要补人或找轮换，最推荐邀请哪两位园区球友？',
         source: 'local',
       },
       {

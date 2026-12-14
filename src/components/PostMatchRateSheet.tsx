@@ -83,7 +83,7 @@ export const PostMatchRateSheet: React.FC<PostMatchRateSheetProps> = ({
       }
     }
     for (const slot of room.bench) {
-      pushMember(slot.userId, '替补', 'text-[#4B5563] bg-[#F3F4F6]');
+      pushMember(slot.userId, '轮换', 'text-[#4B5563] bg-[#F3F4F6]');
     }
 
     return list;

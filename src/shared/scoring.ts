@@ -465,11 +465,11 @@ export function getRoomTeamCount(
 
 export function getRoomTeamLabel(team: RoomTeamSlot, teamCount: number = ROOM_TEAM_COUNT_DEFAULT): string {
   if (team === 'dining') return '约饭席位';
-  if (team === 'bench') return '替补席';
-  if (team === 'bench_red') return '红队替补';
-  if (team === 'bench_blue') return '蓝队替补';
+  if (team === 'bench') return '轮换席';
+  if (team === 'bench_red') return '红队轮换';
+  if (team === 'bench_blue') return '蓝队轮换';
   const idx = getTeamSlotIndex(team);
-  if (idx === -1) return '替补席';
+  if (idx === -1) return '轮换席';
   if (teamCount > ROOM_TEAM_COUNT_DEFAULT || idx >= ROOM_TEAM_COUNT_DEFAULT) {
     return `${idx + 1}队`;
   }
@@ -1319,7 +1319,7 @@ export function getRoomModeChangeBlockReason(
     }
   }
   if (!targetCfg.allowBench && room.bench.length > 0) {
-    return `当前替补席已有 ${room.bench.length} 人，无法切换为${targetCfg.label}`;
+    return `当前轮换席已有 ${room.bench.length} 人，无法切换为${targetCfg.label}`;
   }
   const currentTeamCount = getRoomTeamCount(room);
   const teams = getRoomTeams({
@@ -1448,12 +1448,12 @@ export function updateRoomModeAndBench(
     if (options.benchLimit !== undefined) {
       const parsedBench = Number(options.benchLimit);
       if (!isValidBenchLimit(parsedBench)) {
-        return { ok: false, error: '替补席人数上限无效' };
+        return { ok: false, error: '轮换席人数上限无效' };
       }
       if (parsedBench < room.bench.length) {
         return {
           ok: false,
-          error: `当前已有 ${room.bench.length} 名替补，上限不能低于当前人数`,
+          error: `当前已有 ${room.bench.length} 名轮换，上限不能低于当前人数`,
         };
       }
       const nextPerTeam = Math.floor(parsedBench / 2);
@@ -1461,13 +1461,13 @@ export function updateRoomModeAndBench(
       if (nextPerTeam < redBench.length) {
         return {
           ok: false,
-          error: `红队替补已有 ${redBench.length} 人，每队替补上限不能低于当前人数`,
+          error: `红队轮换已有 ${redBench.length} 人，每队轮换上限不能低于当前人数`,
         };
       }
       if (nextPerTeam < blueBench.length) {
         return {
           ok: false,
-          error: `蓝队替补已有 ${blueBench.length} 人，每队替补上限不能低于当前人数`,
+          error: `蓝队轮换已有 ${blueBench.length} 人，每队轮换上限不能低于当前人数`,
         };
       }
       nextBenchLimit = parsedBench;
@@ -1773,10 +1773,10 @@ export function joinRoomSlot(
 
   if (isBenchTeamSlot(targetTeam)) {
     if (cleaned.benchLimit <= 0) {
-      return { ok: false, error: '当前房间未开启替补席' };
+      return { ok: false, error: '当前房间未开启轮换席' };
     }
     if (cleaned.bench.length >= cleaned.benchLimit) {
-      return { ok: false, error: '替补席已满' };
+      return { ok: false, error: '轮换席已满' };
     }
     const perTeamLimit = getPerTeamBenchLimit(cleaned);
     const { red: redBench, blue: blueBench } = getBenchMembersBySide(cleaned);
@@ -1784,12 +1784,12 @@ export function joinRoomSlot(
 
     if (targetTeam === 'bench_red') {
       if (redBench.length >= perTeamLimit) {
-        return { ok: false, error: '红队替补席已满' };
+        return { ok: false, error: '红队轮换席已满' };
       }
       chosenSide = 'red';
     } else if (targetTeam === 'bench_blue') {
       if (blueBench.length >= perTeamLimit) {
-        return { ok: false, error: '蓝队替补席已满' };
+        return { ok: false, error: '蓝队轮换席已满' };
       }
       chosenSide = 'blue';
     } else {
@@ -1804,7 +1804,7 @@ export function joinRoomSlot(
     }
 
     if (!chosenSide) {
-      return { ok: false, error: '替补席已满' };
+      return { ok: false, error: '轮换席已满' };
     }
 
     const benchMember: RoomSlotMember = {
@@ -2041,7 +2041,7 @@ export function repositionRoomMember(
 
   if (target.kind === 'bench_member') {
     if (room.benchLimit <= 0) {
-      return { ok: false, error: '当前房间未开启替补席' };
+      return { ok: false, error: '当前房间未开启轮换席' };
     }
     const cleanTargetId = target.targetUserId.trim();
     if (cleanTargetId === cleanSourceId) {
@@ -2049,7 +2049,7 @@ export function repositionRoomMember(
     }
     const targetBenchIdx = nextBench.findIndex((m) => m.userId === cleanTargetId);
     if (targetBenchIdx === -1) {
-      return { ok: false, error: '目标球手不在替补席中' };
+      return { ok: false, error: '目标球手不在轮换席中' };
     }
     const targetMember = nextBench[targetBenchIdx];
 
@@ -2089,13 +2089,13 @@ export function repositionRoomMember(
 
   // target.kind === 'bench_zone'
   if (room.benchLimit <= 0) {
-    return { ok: false, error: '当前房间未开启替补席' };
+    return { ok: false, error: '当前房间未开启轮换席' };
   }
   if (target.side !== 'red' && target.side !== 'blue') {
-    return { ok: false, error: '无效的替补席目标' };
+    return { ok: false, error: '无效的轮换席目标' };
   }
   const perTeamLimit = getPerTeamBenchLimit(room);
-  const sideLabel = target.side === 'red' ? '红队替补席' : '蓝队替补席';
+  const sideLabel = target.side === 'red' ? '红队轮换席' : '蓝队轮换席';
   const sideCount = nextBench.filter((m) => m.benchTeam === target.side).length;
 
   if (srcBenchIdx !== -1) {
@@ -2150,7 +2150,7 @@ export function addRoomInvite(
     return { ok: false, error: `${invite.inviteeNickname} 已经在${label}中` };
   }
   if (isBenchTeamSlot(invite.targetTeam) && room.benchLimit <= 0) {
-    return { ok: false, error: '当前房间未开启替补席' };
+    return { ok: false, error: '当前房间未开启轮换席' };
   }
   if (getAvailableSlotsForTeam(room, invite.targetTeam) <= 0) {
     return { ok: false, error: `${label}已满员，无法发送邀请` };
@@ -2786,9 +2786,9 @@ export const INVITE_TEAM_LABEL: Record<RoomTeamSlot, string> = {
   team_4: '4队',
   team_5: '5队',
   team_6: '6队',
-  bench: '替补席',
-  bench_red: '红队替补',
-  bench_blue: '蓝队替补',
+  bench: '轮换席',
+  bench_red: '红队轮换',
+  bench_blue: '蓝队轮换',
   dining: '约饭席位',
 };
 
@@ -2858,7 +2858,7 @@ export function formatRoomInviteShareText(
   const filledStarters = getRoomAllStarterMembers(room).length;
   const totalStarters = getRoomTotalStarterSlots(room);
   const benchText =
-    room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : '';
+    room.benchLimit > 0 ? ` · 轮换 ${room.bench.length}/${room.benchLimit}` : '';
   const modeSummary = teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
 
   const inviteLine = options.inviteeNickname

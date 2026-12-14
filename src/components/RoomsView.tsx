@@ -560,7 +560,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             `已将「${preview.sourceMember.nickname}」移至${teamLabel} ${target.slotIndex + 1}号位`,
           );
         } else if (target.kind === 'bench_zone') {
-          const sideLabel = target.side === 'red' ? '红队替补' : '蓝队替补';
+          const sideLabel = target.side === 'red' ? '红队轮换' : '蓝队轮换';
           onToast(`已将「${preview.sourceMember.nickname}」移至${sideLabel}`);
         }
       } catch (err) {
@@ -1592,7 +1592,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
                           {cfg.label}
                           {teamCount > ROOM_TEAM_COUNT_DEFAULT ? ` · ${teamCount}队接波` : ''}
-                          {room.benchLimit > 0 ? ` · 替补${room.bench.length}/${room.benchLimit}` : ''} ·{' '}
+                          {room.benchLimit > 0 ? ` · 轮换${room.bench.length}/${room.benchLimit}` : ''} ·{' '}
                           {room.courtNote}
                         </p>
                         <p className="text-[11px] text-[#4B5563] mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
@@ -2164,10 +2164,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 : 'border-[#E6E8EC]';
                           const kickLabel =
                             side === 'red'
-                              ? '红队替补'
+                              ? '红队轮换'
                               : side === 'blue'
-                                ? '蓝队替补'
-                                : '替补席';
+                                ? '蓝队轮换'
+                                : '轮换席';
                           const isDraggingSub =
                             activeDrag?.roomId === room.id &&
                             activeDrag.member.userId === sub.userId;
@@ -2283,7 +2283,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   <div className="flex items-center gap-1 min-w-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-[#C60100] shrink-0" />
                                     <span className="text-[11px] font-semibold text-[#B91C1C] truncate">
-                                      红队替补 ({redBench.length}/{perTeamLimit})
+                                      红队轮换 ({redBench.length}/{perTeamLimit})
                                     </span>
                                   </div>
                                   {!isSpectator && canJoinRedBench && (
@@ -2292,10 +2292,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       data-track="click_room_invite_open"
                                       disabled={isBusy}
                                       onClick={() => openInviteModal(room.id, 'bench_red')}
-                                      aria-label={`邀请球手加入 ${room.title} 红队替补`}
+                                      aria-label={`邀请球手加入 ${room.title} 红队轮换`}
                                       className="px-1.5 py-0.5 rounded-md bg-white border border-[#FECACA] text-[10px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2] shrink-0"
                                     >
-                                      邀替补
+                                      邀轮换
                                     </button>
                                   )}
                                 </div>
@@ -2306,27 +2306,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       type="button"
                                       disabled
                                       data-testid="spectator-disabled-bench-red"
-                                      aria-label="红队替补空位（游客不可加入）"
+                                      aria-label="红队轮换空位（游客不可加入）"
                                       className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6]/80 text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center cursor-not-allowed select-none"
                                     >
-                                      替补空位
+                                      轮换空位
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
                                       disabled={isBusy}
                                       onClick={() => handleJoinSlot(room.id, 'bench_red')}
-                                      aria-label={`加入 ${room.title} 红队替补`}
+                                      aria-label={`加入 ${room.title} 红队轮换`}
                                       className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#FCA5A5] bg-[#FEF2F2]/45 hover:bg-[#FEF2F2] text-xs font-medium text-[#B91C1C] flex items-center justify-center gap-1 transition-colors"
                                     >
                                       <Plus className="w-3.5 h-3.5 shrink-0" />
-                                      <span>红队替补</span>
+                                      <span>红队轮换</span>
                                     </button>
                                   )
                                 ) : (
                                   redBench.length === 0 && (
                                     <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
-                                      暂无红队替补
+                                      暂无红队轮换
                                     </p>
                                   )
                                 )}
@@ -2348,7 +2348,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   <div className="flex items-center gap-1 min-w-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
                                     <span className="text-[11px] font-semibold text-[#1D4ED8] truncate">
-                                      蓝队替补 ({blueBench.length}/{perTeamLimit})
+                                      蓝队轮换 ({blueBench.length}/{perTeamLimit})
                                     </span>
                                   </div>
                                   {!isSpectator && canJoinBlueBench && (
@@ -2357,10 +2357,10 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       data-track="click_room_invite_open"
                                       disabled={isBusy}
                                       onClick={() => openInviteModal(room.id, 'bench_blue')}
-                                      aria-label={`邀请球手加入 ${room.title} 蓝队替补`}
+                                      aria-label={`邀请球手加入 ${room.title} 蓝队轮换`}
                                       className="px-1.5 py-0.5 rounded-md bg-white border border-[#BFDBFE] text-[10px] font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] shrink-0"
                                     >
-                                      邀替补
+                                      邀轮换
                                     </button>
                                   )}
                                 </div>
@@ -2371,27 +2371,27 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       type="button"
                                       disabled
                                       data-testid="spectator-disabled-bench-blue"
-                                      aria-label="蓝队替补空位（游客不可加入）"
+                                      aria-label="蓝队轮换空位（游客不可加入）"
                                       className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#E5E7EB] bg-[#F3F4F6]/80 text-[11px] font-medium text-[#9CA3AF] flex items-center justify-center cursor-not-allowed select-none"
                                     >
-                                      替补空位
+                                      轮换空位
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
                                       disabled={isBusy}
                                       onClick={() => handleJoinSlot(room.id, 'bench_blue')}
-                                      aria-label={`加入 ${room.title} 蓝队替补`}
+                                      aria-label={`加入 ${room.title} 蓝队轮换`}
                                       className="w-full min-h-[40px] px-2 rounded-xl border border-dashed border-[#93C5FD] bg-[#EFF6FF]/45 hover:bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8] flex items-center justify-center gap-1 transition-colors"
                                     >
                                       <Plus className="w-3.5 h-3.5 shrink-0" />
-                                      <span>蓝队替补</span>
+                                      <span>蓝队轮换</span>
                                     </button>
                                   )
                                 ) : (
                                   blueBench.length === 0 && (
                                     <p className="text-[11px] text-[#9CA3AF] px-1 py-1.5">
-                                      暂无蓝队替补
+                                      暂无蓝队轮换
                                     </p>
                                   )
                                 )}
@@ -2401,7 +2401,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             {unassignedBench.length > 0 && (
                               <div className="space-y-1">
                                 <span className="block text-[10px] font-medium text-[#6B7280] px-0.5">
-                                  未分队替补 ({unassignedBench.length})
+                                  未分队轮换 ({unassignedBench.length})
                                 </span>
                                 <div className="grid grid-cols-2 gap-1.5">
                                   {unassignedBench.map((sub) =>
@@ -2986,7 +2986,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                       {room.bench.length > 0 && (
                         <div className="pt-2 border-t border-[#E6E8EC] space-y-1.5">
                           <span className="block text-[11px] font-semibold text-[#4B5563] px-0.5">
-                            替补席 ({room.bench.length}人)
+                            轮换席 ({room.bench.length}人)
                           </span>
                           <div className="grid grid-cols-2 gap-1.5">
                             {room.bench.map((sub, idx) => {
@@ -3459,11 +3459,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-xs font-semibold text-[#4B5563]">
-                      全场 5v5 每队替补人数
+                      全场 5v5 每队轮换人数
                     </span>
                     <span className="text-xs font-bold text-[#141518] tabular-nums">
                       {benchPerTeam === 0
-                        ? '不设替补'
+                        ? '不设轮换'
                         : `红/蓝各 ${benchPerTeam} 人（共 ${benchLimit} 人）`}
                     </span>
                   </div>
@@ -3479,7 +3479,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             : 'border-[#DCE0E6] bg-white text-[#374151]'
                         }`}
                       >
-                        {perTeam === 0 ? '无替补' : `各${perTeam}替补`}
+                        {perTeam === 0 ? '无轮换' : `各${perTeam}轮换`}
                       </button>
                     ))}
                   </div>
@@ -3494,7 +3494,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         onClick={() =>
                           setBenchLimit(Math.max(BENCH_MIN_PER_TEAM, benchPerTeam - 1) * 2)
                         }
-                        aria-label="减少每队替补人数"
+                        aria-label="减少每队轮换人数"
                         className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
                       >
                         -
@@ -3508,7 +3508,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                         onClick={() =>
                           setBenchLimit(Math.min(BENCH_MAX_PER_TEAM, benchPerTeam + 1) * 2)
                         }
-                        aria-label="增加每队替补人数"
+                        aria-label="增加每队轮换人数"
                         className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
                       >
                         +
@@ -3782,7 +3782,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         const modeLimitHint = isPlaying
           ? '房间已开打，赛制已锁定不可更改'
           : benchCount > 0
-            ? `替补席已有 ${benchCount} 人，暂不可切回半场`
+            ? `轮换席已有 ${benchCount} 人，暂不可切回半场`
             : firstBlockedModeReason;
         const firstBlockedTeamCountReason =
           !isPlaying && effectiveCfg.allowMultiTeam
@@ -3915,11 +3915,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-xs font-semibold text-[#4B5563]">
-                        全场 5v5 每队替补上限
+                        全场 5v5 每队轮换上限
                       </span>
                       <span className="text-xs font-bold text-[#141518] tabular-nums">
                         {editBenchPerTeam === 0
-                          ? '不设替补'
+                          ? '不设轮换'
                           : `红/蓝各 ${editBenchPerTeam} 人（共 ${editBenchLimit} 人）`}
                       </span>
                     </div>
@@ -3938,7 +3938,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 : 'border-[#DCE0E6] bg-white text-[#374151]'
                             }`}
                           >
-                            {perTeam === 0 ? '无替补' : `各${perTeam}替补`}
+                            {perTeam === 0 ? '无轮换' : `各${perTeam}轮换`}
                           </button>
                         );
                       })}
@@ -3954,7 +3954,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           onClick={() =>
                             setEditBenchLimit(Math.max(minBenchPerTeam, editBenchPerTeam - 1) * 2)
                           }
-                          aria-label="减少每队替补上限"
+                          aria-label="减少每队轮换上限"
                           className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
                         >
                           -
@@ -3970,7 +3970,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               Math.min(BENCH_MAX_PER_TEAM, editBenchPerTeam + 1) * 2,
                             )
                           }
-                          aria-label="增加每队替补上限"
+                          aria-label="增加每队轮换上限"
                           className="w-8 h-8 rounded-lg border border-[#DCE0E6] bg-white text-sm font-bold text-[#141518] disabled:opacity-40"
                         >
                           +
@@ -3982,7 +3982,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                 {willClearBenchInvites && (
                   <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2">
-                    保存后将自动撤回 {pendingBenchInvites} 条替补席待确认邀请
+                    保存后将自动撤回 {pendingBenchInvites} 条轮换席待确认邀请
                   </p>
                 )}
 
@@ -4330,7 +4330,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               ...captainModalRoom.redTeam
                 .map((m, i) => (m ? { member: m, seatLabel: `${i + 1}号位` } : null))
                 .filter((x): x is { member: RoomSlotMember; seatLabel: string } => Boolean(x)),
-              ...redBench.map((m) => ({ member: m, seatLabel: '红队替补' })),
+              ...redBench.map((m) => ({ member: m, seatLabel: '红队轮换' })),
             ],
             titleColor: 'text-[#C60100]',
             dotColor: 'bg-[#C60100]',
@@ -4345,7 +4345,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               ...captainModalRoom.blueTeam
                 .map((m, i) => (m ? { member: m, seatLabel: `${i + 1}号位` } : null))
                 .filter((x): x is { member: RoomSlotMember; seatLabel: string } => Boolean(x)),
-              ...blueBench.map((m) => ({ member: m, seatLabel: '蓝队替补' })),
+              ...blueBench.map((m) => ({ member: m, seatLabel: '蓝队轮换' })),
             ],
             titleColor: 'text-[#1D4ED8]',
             dotColor: 'bg-[#1D4ED8]',

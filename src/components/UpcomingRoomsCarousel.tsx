@@ -257,7 +257,7 @@ export const UpcomingRoomsCarousel: React.FC<UpcomingRoomsCarouselProps> = ({
                           : teamCount > ROOM_TEAM_COUNT_DEFAULT
                             ? `${cfg.label} · ${teamCount}队接波 · 已报 ${filledStarters}/${totalStarters}`
                             : `${cfg.label} · 红 ${redCount}/${room.teamSize} vs 蓝 ${blueCount}/${room.teamSize}${
-                                room.benchLimit > 0 ? ` · 替补 ${room.bench.length}/${room.benchLimit}` : ''
+                                room.benchLimit > 0 ? ` · 轮换 ${room.bench.length}/${room.benchLimit}` : ''
                               }`}
                       </p>
                       <p className="text-[11px] text-white/60 flex items-center gap-1 truncate">

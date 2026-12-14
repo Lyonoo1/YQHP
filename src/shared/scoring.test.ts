@@ -988,7 +988,7 @@ test('updateRoomModeAndBench supports expanding, sparse-slot shrinking, capacity
   };
   assert.match(
     getRoomModeChangeBlockReason(benchOccupiedRoom, 'half_4v4', now) ?? '',
-    /替补席已有 1 人/,
+    /轮换席已有 1 人/,
   );
   assert.equal(updateRoomModeAndBench(benchOccupiedRoom, { mode: 'half_4v4' }, now).ok, false);
 

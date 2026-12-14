@@ -1348,7 +1348,7 @@ export function deriveRatingHeroRoomSpotlight(
     if (top.displayState === 'full' || missing === 0) {
       seatLabel =
         top.benchCount > 0
-          ? `满员+${top.benchCount}替补`
+          ? `满员+${top.benchCount}轮换`
           : `${top.starterCount}/${top.totalStarterSlots} 已满`;
     } else {
       seatLabel = `${top.starterCount}/${top.totalStarterSlots} 差${missing}人`;
