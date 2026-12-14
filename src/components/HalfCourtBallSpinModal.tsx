@@ -375,7 +375,7 @@ export const HalfCourtBallSpinModal: React.FC<HalfCourtBallSpinModalProps> = ({
             )}
           </div>
           <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-            {room.title} · 半场无队长 · 系统均衡随机分队
+            {room.title} · 系统均衡随机分队
           </p>
         </div>
       </div>

@@ -1588,6 +1588,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               <span>编辑</span>
                             </button>
                           )}
+                          {canManageRoomCaptain(currentUser, room) && (
+                            <button
+                              type="button"
+                              data-testid={`room-captain-btn-${room.id}`}
+                              disabled={isBusy}
+                              onClick={() => setCaptainModalRoomId(room.id)}
+                              aria-label={`设置 ${room.title} 红蓝队队长`}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md border border-[#E6E8EC] bg-[#FAFBFD] hover:border-[#C60100] hover:text-[#C60100] text-[11px] font-medium text-[#4B5563] shrink-0 transition-colors"
+                            >
+                              <Shield className="w-3 h-3 text-[#C60100]" aria-hidden="true" />
+                              <span>设队长</span>
+                            </button>
+                          )}
                         </div>
                         <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums truncate">
                           {cfg.label}
@@ -1631,51 +1644,6 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
                     {/* Multi-Team Custom Lobby Grid (2 columns per row) */}
                     <div className="p-3 bg-[#FAFBFD]">
-                      {room.mode === 'full_5v5' && (() => {
-                        const redCapId = getRoomCaptainId(room, 'red');
-                        const blueCapId = getRoomCaptainId(room, 'blue');
-                        const canSetCaptain = canManageRoomCaptain(currentUser, room);
-                        if (!canSetCaptain && !redCapId && !blueCapId) return null;
-                        const allRoomMembers = [...getRoomAllStarterMembers(room), ...room.bench];
-                        const redCapName = redCapId
-                          ? allRoomMembers.find((m) => m.userId === redCapId)?.nickname ?? null
-                          : null;
-                        const blueCapName = blueCapId
-                          ? allRoomMembers.find((m) => m.userId === blueCapId)?.nickname ?? null
-                          : null;
-                        return (
-                          <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E6E8EC] flex items-center justify-between gap-2">
-                            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0 text-[11px]">
-                              <span className="inline-flex items-center gap-1 text-[#6B7280] min-w-0">
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#C60100] shrink-0" />
-                                <span className="shrink-0">红队长</span>
-                                <span className={`font-semibold truncate ${redCapName ? 'text-[#C60100]' : 'text-[#9CA3AF]'}`}>
-                                  {redCapName ?? '待定'}
-                                </span>
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-[#6B7280] min-w-0">
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
-                                <span className="shrink-0">蓝队长</span>
-                                <span className={`font-semibold truncate ${blueCapName ? 'text-[#1D4ED8]' : 'text-[#9CA3AF]'}`}>
-                                  {blueCapName ?? '待定'}
-                                </span>
-                              </span>
-                            </div>
-                            {canSetCaptain && (
-                              <button
-                                type="button"
-                                data-testid={`room-captain-btn-${room.id}`}
-                                onClick={() => setCaptainModalRoomId(room.id)}
-                                aria-label={`设置 ${room.title} 红蓝队队长`}
-                                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F5F5F7] hover:bg-[#ECEEF2] active:scale-95 text-[11px] font-semibold text-[#1D1D1F] transition-all"
-                              >
-                                <Shield className="w-3 h-3 text-[#C60100]" aria-hidden="true" />
-                                <span>设队长</span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })()}
                       {/* Half-Court Ball-Spin Strip / Self-Spin Live Banner */}
                       {isHalfBallSpinEligible && !isStarted && ballSpinPhase === 'spinning_self' && (
                         <div className="mb-2.5 px-3 py-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-between gap-2.5">
@@ -1716,8 +1684,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               <Shuffle className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
                               <span className="truncate">
                                 {ballSpinCount > 0
-                                  ? `已完成第 ${ballSpinCount} 次线上转球分队（半场无队长）`
-                                  : '半场支持线上转球随机分队（无队长）'}
+                                  ? `已完成第 ${ballSpinCount} 次线上转球分队`
+                                  : '半场支持线上转球随机分队'}
                               </span>
                             </span>
                             {canManage && (
@@ -1744,7 +1712,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 <span>待分组大池（{ballSpinPool.length}/{totalStarters} 人）</span>
                               </p>
                               <p className="text-[11px] text-[#6B7280] mt-0.5">
-                                半场无队长 · 先集合进池，支持房主一键全转或大家自抽分队
+                                先集合进池，支持房主一键全转或大家自抽分队
                               </p>
                             </div>
                             {!isSpectator && ballSpinPool.length < totalStarters && (
@@ -3448,7 +3416,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   </div>
                   <p className="text-[11px] text-[#6B7280] mt-1">
                     {groupingMode === 'spin'
-                      ? '半场无队长：先集合进待分组大池，支持房主一键全转或大家自抽分队'
+                      ? '先集合进待分组大池，支持房主一键全转或大家自抽分队'
                       : '创建后直接落座红队1号位，开打前仍可随时切换线上转球重分'}
                   </p>
                 </div>
