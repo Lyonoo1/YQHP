@@ -381,7 +381,7 @@ export const HalfCourtBallSpinModal: React.FC<HalfCourtBallSpinModalProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pt-4 pb-2 space-y-4">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar pt-4 pb-2 space-y-4">
         {/* Central Spin Stage */}
         <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.05] px-4 py-5 flex flex-col items-center text-center">
           <BasketballGraphic spinning={isSpinningVisual} />
@@ -395,7 +395,7 @@ export const HalfCourtBallSpinModal: React.FC<HalfCourtBallSpinModalProps> = ({
                     : '篮球旋转中，正在均衡打散分队...'}
                 </p>
                 <p className="text-xs text-[#6B7280]">
-                  各队人数自动均衡，不设队长，落定即同步全场
+                  各队人数自动均衡，落定即同步全场
                 </p>
               </>
             ) : phase === 'collecting' ? (
@@ -789,18 +789,6 @@ export const HalfCourtBallSpinModal: React.FC<HalfCourtBallSpinModalProps> = ({
             )}
           </div>
         )}
-      </div>
-
-      {/* Bottom Close Action */}
-      <div className="pt-3 border-t border-[#F0F2F5] shrink-0">
-        <button
-          type="button"
-          disabled={isSpinningVisual}
-          onClick={onClose}
-          className="w-full min-h-[44px] rounded-xl bg-[#F5F5F7] hover:bg-[#ECEEF2] text-sm font-semibold text-[#1D1D1F] transition-colors disabled:opacity-50"
-        >
-          {phase === 'assigned' && spinCount > 0 ? '完成查看阵容' : '关闭'}
-        </button>
       </div>
     </BottomSheetModal>
   );
