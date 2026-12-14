@@ -682,6 +682,20 @@ export const api = {
     });
   },
 
+  repositionRoomMember(
+    roomId: string,
+    sourceUserId: string,
+    target:
+      | { kind: 'starter'; team: 'red' | 'blue' | 'team_3' | 'team_4' | 'team_5' | 'team_6'; slotIndex: number }
+      | { kind: 'bench_member'; targetUserId: string }
+      | { kind: 'bench_zone'; side: 'red' | 'blue' },
+  ): Promise<BootstrapResponse> {
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/reposition`, {
+      method: 'POST',
+      body: JSON.stringify({ sourceUserId, target }),
+    });
+  },
+
   updateRoom(
     roomId: string,
     payload: {

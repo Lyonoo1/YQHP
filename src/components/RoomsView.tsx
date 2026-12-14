@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  ArrowLeftRight,
   Plus,
   Trash2,
   Users,
@@ -39,6 +41,7 @@ import {
   canKickRoomMember,
   canManageRoom,
   canManageRoomCaptain,
+  canRepositionRoomMembers,
   DINING_CAPACITY_PRESETS,
   DINING_COST_MODE_LABELS,
   DINING_DEFAULT_CAPACITY,
@@ -73,11 +76,13 @@ import {
   isRoomInBallSpinCollectingOrSelf,
   isStarterTeamSlot,
   isUserInBallSpinPool,
+  repositionRoomMember,
   ROOM_MODE_CONFIGS,
   ROOM_MODES,
   ROOM_TEAM_COUNT_DEFAULT,
   ROOM_TEAM_COUNT_OPTIONS,
   sortActiveRoomsBySchedule,
+  type RoomRepositionTarget,
 } from '../shared/scoring';
 import type {
   BootstrapResponse,
@@ -94,6 +99,7 @@ import type {
   RoomTeamSlot,
 } from '../shared/types';
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
+import { useRoomRosterDrag } from '../hooks/useRoomRosterDrag';
 import { BottomSheetModal } from './BottomSheetModal';
 import { DiningRoomCard } from './DiningRoomCard';
 import { HalfCourtBallSpinModal } from './HalfCourtBallSpinModal';
@@ -247,7 +253,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     return found;
   }, [ballSpinModalRoomId, rooms, now]);
 
-  const sortedRooms = useMemo(() => sortActiveRoomsBySchedule(rooms), [rooms]);
+  const [optimisticRoomOverrides, setOptimisticRoomOverrides] = useState<
+    Record<string, MatchRoom>
+  >({});
+
+  const effectiveRooms = useMemo(
+    () => rooms.map((r) => optimisticRoomOverrides[r.id] ?? r),
+    [rooms, optimisticRoomOverrides],
+  );
+
+  const sortedRooms = useMemo(
+    () => sortActiveRoomsBySchedule(effectiveRooms),
+    [effectiveRooms],
+  );
 
   const dismissedStorageKey = currentUser
     ? `yqhp_dismissed_ended_rooms_${currentUser.id}`
@@ -491,6 +509,95 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
+  // 精准在房间创建满 1 分钟时刷新 now，让「长按拖动调整位置」提示准时消失
+  useEffect(() => {
+    const nowMs = now.getTime();
+    let earliestRemaining = Number.POSITIVE_INFINITY;
+    for (const room of rooms) {
+      if (isDiningRoom(room)) continue;
+      const createdMs = Date.parse(room.createdAt);
+      if (!Number.isFinite(createdMs)) continue;
+      const remaining = createdMs + 60_000 - nowMs;
+      if (remaining > 0 && remaining < earliestRemaining) {
+        earliestRemaining = remaining;
+      }
+    }
+    if (!Number.isFinite(earliestRemaining)) return;
+    const timer = window.setTimeout(() => {
+      setNow(new Date());
+    }, earliestRemaining + 50);
+    return () => window.clearTimeout(timer);
+  }, [rooms, now]);
+
+  const handleRepositionDrop = useCallback(
+    async (roomId: string, sourceUserId: string, target: RoomRepositionTarget) => {
+      const room = effectiveRooms.find((r) => r.id === roomId);
+      if (!room) return;
+      const preview = repositionRoomMember(room, sourceUserId, target, new Date());
+      if (!preview.ok) {
+        onToast(preview.error);
+        return;
+      }
+      if (preview.action === 'noop') return;
+
+      setOptimisticRoomOverrides((prev) => ({ ...prev, [roomId]: preview.room }));
+      try {
+        const next = await api.repositionRoomMember(roomId, sourceUserId, target);
+        onDataUpdate(next);
+        setOptimisticRoomOverrides((prev) => {
+          if (!(roomId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[roomId];
+          return copy;
+        });
+        if (preview.action === 'swapped' && preview.swappedMember) {
+          onToast(
+            `已将「${preview.sourceMember.nickname}」与「${preview.swappedMember.nickname}」互换位置`,
+          );
+        } else if (target.kind === 'starter') {
+          const teamLabel = getRoomTeamLabel(target.team, getRoomTeamCount(room));
+          onToast(
+            `已将「${preview.sourceMember.nickname}」移至${teamLabel} ${target.slotIndex + 1}号位`,
+          );
+        } else if (target.kind === 'bench_zone') {
+          const sideLabel = target.side === 'red' ? '红队替补' : '蓝队替补';
+          onToast(`已将「${preview.sourceMember.nickname}」移至${sideLabel}`);
+        }
+      } catch (err) {
+        setOptimisticRoomOverrides((prev) => {
+          if (!(roomId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[roomId];
+          return copy;
+        });
+        onToast(err instanceof Error ? err.message : '调整位置失败，请稍后重试');
+      }
+    },
+    [effectiveRooms, onDataUpdate, onToast],
+  );
+
+  const canDropOnBenchZone = useCallback(
+    (roomId: string, sourceUserId: string, side: 'red' | 'blue') => {
+      const room = effectiveRooms.find((r) => r.id === roomId);
+      if (!room) return false;
+      const check = repositionRoomMember(
+        room,
+        sourceUserId,
+        { kind: 'bench_zone', side },
+        new Date(),
+      );
+      return check.ok && check.action !== 'noop';
+    },
+    [effectiveRooms],
+  );
+
+  const { activeDrag, startCardPointerDown, shouldSuppressClick } = useRoomRosterDrag({
+    onDrop: (roomId, sourceUserId, target) => {
+      void handleRepositionDrop(roomId, sourceUserId, target);
+    },
+    canDropOnBenchZone,
+  });
+
   const highlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -505,7 +612,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     setHighlightedRoomId(roomId);
     const el = document.getElementById(`room-card-${roomId}`);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     if (highlightTimerRef.current) {
       window.clearTimeout(highlightTimerRef.current);
@@ -1427,6 +1534,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 const displayState = getRoomDisplayState(room, now);
                 const isStarted = displayState === 'playing';
                 const isHighlighted = highlightedRoomId === room.id;
+                const canDragRoster =
+                  canRepositionRoomMembers(currentUser, room, now) && !isBusy;
+                const createdAtMs = Date.parse(room.createdAt);
+                const showDragHint =
+                  canDragRoster &&
+                  !inBallSpinFlow &&
+                  Number.isFinite(createdAtMs) &&
+                  now.getTime() - createdAtMs < 60_000;
 
                 const statusBadge =
                   displayState === 'playing'
@@ -1448,7 +1563,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <article
                     key={room.id}
                     id={`room-card-${room.id}`}
-                    className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
+                    className={`scroll-mt-3 bg-white rounded-2xl border overflow-hidden transition-shadow ${
                       isHighlighted
                         ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
                         : 'border-[#E6E8EC]'
@@ -1766,7 +1881,20 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
+                        <>
+                          {showDragHint && (
+                            <div
+                              data-testid={`roster-drag-hint-${room.id}`}
+                              className="mb-2.5 flex items-center gap-1.5 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] px-2.5 py-1.5 text-[11px] font-medium text-[#9A3412]"
+                            >
+                              <ArrowLeftRight
+                                className="w-3.5 h-3.5 text-[#EA580C] shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>长按球手卡片可拖动调整位置或互换</span>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-2 gap-2.5">
                           {roomTeams.map((team) => {
                             const teamFilled = team.members.filter(Boolean).length;
                             const teamCaptainId =
@@ -1808,6 +1936,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                     member.userId,
                                     now,
                                   );
+                                  const isDraggingThis =
+                                    activeDrag?.roomId === room.id &&
+                                    activeDrag.member.userId === member.userId;
+                                  const slotDropKey = `starter:${team.slot}:${slotIdx}`;
+                                  const isDropHovered =
+                                    activeDrag?.roomId === room.id &&
+                                    activeDrag.hoverKey === slotDropKey;
                                   const captainCardAccent = isCaptain
                                     ? team.slot === 'red'
                                       ? 'border-[#FCA5A5] bg-[#FFFDFD]'
@@ -1816,15 +1951,48 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   return (
                                     <div
                                       key={`${team.slot}-${slotIdx}`}
+                                      data-drop-room={canDragRoster ? room.id : undefined}
+                                      data-drop-kind={canDragRoster ? 'starter' : undefined}
+                                      data-drop-team={canDragRoster ? team.slot : undefined}
+                                      data-drop-slot={canDragRoster ? slotIdx : undefined}
+                                      data-drop-user={canDragRoster ? member.userId : undefined}
+                                      onPointerDown={
+                                        canDragRoster
+                                          ? (e) =>
+                                              startCardPointerDown(
+                                                e,
+                                                room.id,
+                                                member,
+                                                canDragRoster,
+                                              )
+                                          : undefined
+                                      }
+                                      onContextMenu={
+                                        canDragRoster ? (e) => e.preventDefault() : undefined
+                                      }
                                       className={`min-h-[46px] ${
                                         canKick ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                                      } py-1.5 rounded-xl border flex items-center ${
-                                        isMe ? `bg-white ${team.theme.meBorder}` : captainCardAccent
+                                      } py-1.5 rounded-xl border flex items-center transition-all ${
+                                        isDraggingThis
+                                          ? 'opacity-35 border-dashed border-[#C60100] bg-[#FEF2F2]/40'
+                                          : isDropHovered
+                                            ? 'border-[#C60100] ring-2 ring-[#C60100]/45 bg-[#FEF2F2]/70 scale-[1.01]'
+                                            : isMe
+                                              ? `bg-white ${team.theme.meBorder}`
+                                              : captainCardAccent
+                                      } ${
+                                        canDragRoster
+                                          ? 'cursor-grab active:cursor-grabbing select-none'
+                                          : ''
                                       }`}
                                     >
                                       <button
                                         type="button"
-                                        onClick={() => onViewActivity(member.userId)}
+                                        onClick={() => {
+                                          if (!shouldSuppressClick()) {
+                                            onViewActivity(member.userId);
+                                          }
+                                        }}
                                         aria-label={`查看 ${member.nickname} 的个人活动记录`}
                                         className={`shrink-0 rounded-lg hover:ring-2 ${team.theme.hoverRing} active:scale-95 transition-all`}
                                       >
@@ -1871,6 +2039,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                       {canKick && (
                                         <button
                                           type="button"
+                                          data-no-drag="true"
                                           disabled={isBusy}
                                           onClick={() =>
                                             openKickConfirm(
@@ -1916,26 +2085,46 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                   );
                                 }
 
+                                const emptyDropKey = `starter:${team.slot}:${slotIdx}`;
+                                const isEmptyHovered =
+                                  activeDrag?.roomId === room.id &&
+                                  activeDrag.hoverKey === emptyDropKey;
+
                                 return (
                                   <button
                                     key={`${team.slot}-empty-${slotIdx}`}
                                     type="button"
                                     disabled={isBusy}
+                                    data-drop-room={canDragRoster ? room.id : undefined}
+                                    data-drop-kind={canDragRoster ? 'starter' : undefined}
+                                    data-drop-team={canDragRoster ? team.slot : undefined}
+                                    data-drop-slot={canDragRoster ? slotIdx : undefined}
                                     onClick={() => handleJoinSlot(room.id, team.slot, slotIdx)}
                                     aria-label={`加入 ${room.title} ${team.label} ${slotIdx + 1}号位`}
-                                    className={`w-full min-h-[46px] px-2.5 rounded-xl border border-dashed text-xs font-medium flex items-center justify-center gap-1 transition-colors ${team.theme.emptySlot}`}
+                                    className={`w-full min-h-[46px] px-2.5 rounded-xl border border-dashed text-xs font-medium flex items-center justify-center gap-1 transition-all ${
+                                      isEmptyHovered
+                                        ? 'border-[#C60100] ring-2 ring-[#C60100]/40 bg-[#FEF2F2]/80 text-[#C60100] scale-[1.01]'
+                                        : team.theme.emptySlot
+                                    }`}
                                   >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>
-                                      加入{team.label} {slotIdx + 1}
-                                    </span>
+                                    {isEmptyHovered ? (
+                                      <span>松手移至此位置</span>
+                                    ) : (
+                                      <>
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>
+                                          加入{team.label} {slotIdx + 1}
+                                        </span>
+                                      </>
+                                    )}
                                   </button>
                                 );
                               })}
                             </div>
                           );
                         })}
-                        </div>
+                          </div>
+                        </>
                       )}
 
                       {/* Full-Court 5v5 Bench Section (Red / Blue Columns) */}
@@ -1979,16 +2168,45 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               : side === 'blue'
                                 ? '蓝队替补'
                                 : '替补席';
+                          const isDraggingSub =
+                            activeDrag?.roomId === room.id &&
+                            activeDrag.member.userId === sub.userId;
+                          const subDropKey = `bench_member:${sub.userId}`;
+                          const isSubHovered =
+                            activeDrag?.roomId === room.id && activeDrag.hoverKey === subDropKey;
                           return (
                             <div
                               key={sub.userId}
+                              data-drop-room={canDragRoster ? room.id : undefined}
+                              data-drop-kind={canDragRoster ? 'bench_member' : undefined}
+                              data-drop-user={canDragRoster ? sub.userId : undefined}
+                              onPointerDown={
+                                canDragRoster
+                                  ? (e) => startCardPointerDown(e, room.id, sub, canDragRoster)
+                                  : undefined
+                              }
+                              onContextMenu={canDragRoster ? (e) => e.preventDefault() : undefined}
                               className={`${
                                 canKickSub ? 'px-2 gap-1.5' : 'px-2.5 gap-2'
-                              } py-1.5 rounded-xl bg-white border ${borderClass} flex items-center`}
+                              } py-1.5 rounded-xl border flex items-center transition-all ${
+                                isDraggingSub
+                                  ? 'opacity-35 border-dashed border-[#C60100] bg-[#FEF2F2]/40'
+                                  : isSubHovered
+                                    ? 'border-[#C60100] ring-2 ring-[#C60100]/45 bg-[#FEF2F2]/70 scale-[1.01]'
+                                    : `bg-white ${borderClass}`
+                              } ${
+                                canDragRoster
+                                  ? 'cursor-grab active:cursor-grabbing select-none'
+                                  : ''
+                              }`}
                             >
                               <button
                                 type="button"
-                                onClick={() => onViewActivity(sub.userId)}
+                                onClick={() => {
+                                  if (!shouldSuppressClick()) {
+                                    onViewActivity(sub.userId);
+                                  }
+                                }}
                                 aria-label={`查看 ${sub.nickname} 的个人活动记录`}
                                 className="shrink-0 rounded-lg hover:ring-2 hover:ring-[#C60100]/35 active:scale-95 transition-all"
                               >
@@ -2032,6 +2250,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               {canKickSub && (
                                 <button
                                   type="button"
+                                  data-no-drag="true"
                                   disabled={isBusy}
                                   onClick={() => openKickConfirm(room, sub, kickLabel)}
                                   aria-label={`移出 ${sub.nickname}`}
@@ -2049,7 +2268,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           <div className="mt-3 pt-2.5 border-t border-[#E6E8EC] space-y-2">
                             <div className="grid grid-cols-2 gap-2.5">
                               {/* Red Bench Column */}
-                              <div className="space-y-1.5 min-w-0">
+                              <div
+                                data-drop-room={canDragRoster ? room.id : undefined}
+                                data-drop-kind={canDragRoster ? 'bench_zone' : undefined}
+                                data-drop-side={canDragRoster ? 'red' : undefined}
+                                className={`space-y-1.5 min-w-0 rounded-xl transition-all ${
+                                  activeDrag?.roomId === room.id &&
+                                  activeDrag.hoverKey === 'bench_zone:red'
+                                    ? 'ring-2 ring-[#C60100]/65 bg-[#FEF2F2]/60 p-1 -m-1'
+                                    : ''
+                                }`}
+                              >
                                 <div className="flex items-center justify-between px-0.5 gap-1">
                                   <div className="flex items-center gap-1 min-w-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-[#C60100] shrink-0" />
@@ -2104,7 +2333,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               </div>
 
                               {/* Blue Bench Column */}
-                              <div className="space-y-1.5 min-w-0">
+                              <div
+                                data-drop-room={canDragRoster ? room.id : undefined}
+                                data-drop-kind={canDragRoster ? 'bench_zone' : undefined}
+                                data-drop-side={canDragRoster ? 'blue' : undefined}
+                                className={`space-y-1.5 min-w-0 rounded-xl transition-all ${
+                                  activeDrag?.roomId === room.id &&
+                                  activeDrag.hoverKey === 'bench_zone:blue'
+                                    ? 'ring-2 ring-[#1D4ED8]/65 bg-[#EFF6FF]/65 p-1 -m-1'
+                                    : ''
+                                }`}
+                              >
                                 <div className="flex items-center justify-between px-0.5 gap-1">
                                   <div className="flex items-center gap-1 min-w-0">
                                     <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] shrink-0" />
@@ -2502,7 +2741,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <article
                     key={room.id}
                     id={`room-card-${room.id}`}
-                    className={`bg-white rounded-2xl border overflow-hidden transition-shadow ${
+                    className={`scroll-mt-3 bg-white rounded-2xl border overflow-hidden transition-shadow ${
                       isHighlighted
                         ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
                         : dining
@@ -4251,6 +4490,49 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
         onToast={onToast}
         onRequireAuth={onRequireAuth}
       />
+
+      {/* Floating Roster Drag Ghost Preview */}
+      {activeDrag &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'fixed',
+              left: 0,
+              top: 0,
+              width: `${activeDrag.cardWidth}px`,
+              transform: `translate3d(${Math.round(
+                activeDrag.pointerX - activeDrag.offsetX,
+              )}px, ${Math.round(activeDrag.pointerY - activeDrag.offsetY)}px, 0) scale(1.04)`,
+              zIndex: 70,
+              pointerEvents: 'none',
+            }}
+            className="rounded-xl border-2 border-[#C60100] bg-white/95 shadow-2xl px-2.5 py-1.5 flex items-center gap-2"
+          >
+            <PlayerAvatar
+              nickname={activeDrag.member.nickname}
+              jerseyNumber={activeDrag.member.jerseyNumber}
+              avatarBg={activeDrag.member.avatarBg}
+              avatarPreset={activeDrag.member.avatarPreset}
+              role={activeDrag.member.role}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-[#141518] truncate">
+                {activeDrag.member.nickname}
+              </p>
+              <p className="text-[10px] font-semibold text-[#C60100] leading-tight">
+                {activeDrag.hoverMode === 'swap'
+                  ? '松手互换位置'
+                  : activeDrag.hoverMode === 'move'
+                    ? '松手移入此位'
+                    : '拖动至目标位置'}
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

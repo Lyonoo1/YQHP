@@ -41,7 +41,12 @@ import {
   UPLOADED_COMMENT_IMAGE_FILENAME_RE,
   formatCommentImageSize,
 } from './src/shared/commentImageRules';
-import { isAdminRole, normalizeAccount } from './src/shared/scoring';
+import {
+  isAdminRole,
+  isStarterTeamSlot,
+  normalizeAccount,
+  type RoomRepositionTarget,
+} from './src/shared/scoring';
 import { isAdminPage } from './src/shared/trackEvents';
 import {
   SITE_FEATURE_FLAG_KEYS,
@@ -1545,6 +1550,69 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     });
     res.json(store.getBootstrap(req.user!));
   });
+
+  router.post(
+    '/api/rooms/:roomId/reposition',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const { sourceUserId, target } = req.body ?? {};
+      if (typeof sourceUserId !== 'string' || !sourceUserId.trim()) {
+        res.status(400).json({ error: '缺少要调整位置的球手参数' });
+        return;
+      }
+      if (!target || typeof target !== 'object') {
+        res.status(400).json({ error: '无效的目标位置参数' });
+        return;
+      }
+      let parsedTarget: RoomRepositionTarget | null = null;
+      if (
+        target.kind === 'starter' &&
+        typeof target.team === 'string' &&
+        isStarterTeamSlot(target.team as RoomTeamSlot) &&
+        typeof target.slotIndex === 'number' &&
+        Number.isInteger(target.slotIndex)
+      ) {
+        parsedTarget = {
+          kind: 'starter',
+          team: target.team,
+          slotIndex: target.slotIndex,
+        };
+      } else if (
+        target.kind === 'bench_member' &&
+        typeof target.targetUserId === 'string' &&
+        target.targetUserId.trim()
+      ) {
+        parsedTarget = {
+          kind: 'bench_member',
+          targetUserId: target.targetUserId.trim(),
+        };
+      } else if (
+        target.kind === 'bench_zone' &&
+        (target.side === 'red' || target.side === 'blue')
+      ) {
+        parsedTarget = {
+          kind: 'bench_zone',
+          side: target.side,
+        };
+      }
+      if (!parsedTarget) {
+        res.status(400).json({ error: '无效的目标位置参数' });
+        return;
+      }
+
+      const result = store.repositionRoomMember(
+        req.user!,
+        String(req.params.roomId),
+        sourceUserId.trim(),
+        parsedTarget,
+      );
+      if (!result.ok) {
+        res.status(result.status ?? 400).json({ error: result.error });
+        return;
+      }
+      res.json(store.getBootstrap(req.user!));
+    },
+  );
 
   router.patch('/api/rooms/:roomId', requireAuth, (req: AuthedRequest, res: Response) => {
     const {

@@ -31,6 +31,7 @@ interface InviteLinkDialogProps {
   onDataUpdate: (next: BootstrapResponse) => void;
   onRequireRegister: () => void;
   onToast: (msg: string) => void;
+  onJumpToRoom?: (roomId: string) => void;
 }
 
 function formatScheduleLabel(iso?: string): string {
@@ -58,6 +59,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   onDataUpdate,
   onRequireRegister,
   onToast,
+  onJumpToRoom,
 }) => {
   const [busy, setBusy] = useState(false);
   const [showSwitchLogin, setShowSwitchLogin] = useState(false);
@@ -130,11 +132,16 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     );
   }
 
+  const handleCloseAndFocus = () => {
+    onClose();
+    onJumpToRoom?.(room.id);
+  };
+
   if (isDiningRoom(room)) {
     return (
       <BottomSheetModal
         ariaLabel="约饭局不支持通用链接加入"
-        onClose={onClose}
+        onClose={handleCloseAndFocus}
         panelClassName="w-full max-w-[440px] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl"
       >
         <div
@@ -151,7 +158,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
         </p>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleCloseAndFocus}
           className="w-full mt-5 h-11 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-sm font-semibold"
         >
           前往约球房列表
@@ -189,7 +196,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
       }
       onDataUpdate(next);
       onToast(`已加入「${room.title}」${resolvedTeamLabel}`);
-      onClose();
+      handleCloseAndFocus();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '加入失败，请稍后重试');
     } finally {
@@ -199,7 +206,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
 
   const handleDeclineWithActiveSession = async () => {
     if (!matchingInvite) {
-      onClose();
+      handleCloseAndFocus();
       return;
     }
     if (!currentUser || currentUser.id !== matchingInvite.inviteeId) {
@@ -213,7 +220,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
       const next = await api.respondToRoomInvite(room.id, matchingInvite.id, 'decline');
       onDataUpdate(next);
       onToast('已婉拒该约球邀请');
-      onClose();
+      handleCloseAndFocus();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -245,7 +252,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
         const next = await api.respondToRoomInvite(room.id, matchingInvite.id, 'decline');
         onDataUpdate(next);
         onToast('已婉拒该约球邀请');
-        onClose();
+        handleCloseAndFocus();
         return;
       }
 
@@ -257,7 +264,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
       }
       onDataUpdate(next);
       onToast(`已以「${res.user.nickname}」加入「${room.title}」${resolvedTeamLabel}`);
-      onClose();
+      handleCloseAndFocus();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '登录或操作失败，请稍后重试');
     } finally {
@@ -272,7 +279,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   return (
     <BottomSheetModal
       ariaLabel={`收到约球邀请：${room.title}`}
-      onClose={onClose}
+      onClose={handleCloseAndFocus}
       panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col"
     >
         <div
@@ -339,7 +346,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               </p>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseAndFocus}
                 className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
               >
                 知道了，去围观房间
@@ -359,7 +366,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               </p>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseAndFocus}
                 className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
               >
                 查看当前约球房
@@ -372,7 +379,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               </p>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseAndFocus}
                 className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
               >
                 去房间看看其他空位
@@ -385,7 +392,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               </p>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseAndFocus}
                 className="w-full h-11 rounded-xl bg-[#C60100] text-white text-sm font-semibold"
               >
                 进入房间查看
@@ -406,7 +413,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={onClose}
+                    onClick={handleCloseAndFocus}
                     className="w-full h-11 rounded-xl bg-[#C60100] text-white text-sm font-semibold"
                   >
                     查看房间阵容
@@ -461,7 +468,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={onClose}
+                        onClick={handleCloseAndFocus}
                         className="min-h-[42px] rounded-xl border border-[#DCE0E6] bg-white text-[#4B5563] text-xs font-semibold"
                       >
                         先看看房间
@@ -471,7 +478,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={onClose}
+                      onClick={handleCloseAndFocus}
                       className="w-full min-h-[42px] rounded-xl border border-[#DCE0E6] bg-white text-[#4B5563] text-xs font-semibold"
                     >
                       先看看房间
@@ -569,7 +576,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onClose();
+                    handleCloseAndFocus();
                     onRequireRegister();
                   }}
                   className="text-[#C60100] font-medium hover:underline py-1"
@@ -590,7 +597,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={onClose}
+                    onClick={handleCloseAndFocus}
                     className="text-[#6B7280] py-1"
                   >
                     仅浏览房间

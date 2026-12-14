@@ -186,7 +186,7 @@ export const DiningRoomCard: React.FC<DiningRoomCardProps> = ({
     <article
       id={`room-card-${room.id}`}
       data-room-kind="dining"
-      className={`bg-white rounded-2xl border border-t-[3px] border-t-[#C60100] overflow-hidden transition-shadow ${
+      className={`scroll-mt-3 bg-white rounded-2xl border border-t-[3px] border-t-[#C60100] overflow-hidden transition-shadow ${
         isHighlighted
           ? 'border-[#C60100] ring-2 ring-[#C60100]/25'
           : 'border-[#F3D2CE]'

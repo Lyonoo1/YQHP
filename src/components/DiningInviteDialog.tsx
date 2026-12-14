@@ -22,12 +22,14 @@ import {
 import type {
   BootstrapResponse,
   DiningInviteResolveResponse,
+  MatchRoom,
   PublicPlayer,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 
 interface DiningInviteDialogProps {
   token: string | null;
+  rooms: MatchRoom[];
   currentUser: PublicPlayer | null;
   onClose: () => void;
   onDataUpdate: (next: BootstrapResponse) => void;
@@ -38,6 +40,7 @@ interface DiningInviteDialogProps {
 
 export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
   token,
+  rooms,
   currentUser,
   onClose,
   onDataUpdate,
@@ -94,7 +97,27 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
     prevTokenTrackedRef.current = token;
   }, [token]);
 
+  const resolvedRoomId = resolved?.room?.id ?? null;
+  const activeTargetRoomId =
+    resolvedRoomId && rooms.some((r) => r.id === resolvedRoomId) ? resolvedRoomId : null;
+
+  const preFocusedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!token || !activeTargetRoomId || !onJumpToRoom) return;
+    const key = `${token}:${activeTargetRoomId}`;
+    if (preFocusedRef.current === key) return;
+    preFocusedRef.current = key;
+    onJumpToRoom(activeTargetRoomId);
+  }, [token, activeTargetRoomId, onJumpToRoom]);
+
   if (!token) return null;
+
+  const handleCloseAndFocus = () => {
+    onClose();
+    if (activeTargetRoomId && onJumpToRoom) {
+      onJumpToRoom(activeTargetRoomId);
+    }
+  };
 
   const handleLoginAndVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,7 +165,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
           : `已婉拒「${roomTitle}」的约饭邀请`,
       );
       onClose();
-      if (action === 'accept' && roomId && onJumpToRoom) {
+      if (roomId && next.rooms.some((r) => r.id === roomId) && onJumpToRoom) {
         onJumpToRoom(roomId);
       }
     } catch (err) {
@@ -161,7 +184,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
   return (
     <BottomSheetModal
       ariaLabel={isOpenInvite ? '约饭邀请' : '约饭本人专属邀请验证'}
-      onClose={onClose}
+      onClose={handleCloseAndFocus}
       panelClassName="w-full max-w-[460px] max-h-[88dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-7 shadow-2xl flex flex-col"
     >
       <div
@@ -293,7 +316,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
+                  handleCloseAndFocus();
                   onRequireRegister();
                 }}
                 className="text-[#D97706] font-medium hover:underline py-1"
@@ -312,7 +335,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
                   返回提示
                 </button>
               ) : (
-                <button type="button" onClick={onClose} className="text-[#6B7280] py-1">
+                <button type="button" onClick={handleCloseAndFocus} className="text-[#6B7280] py-1">
                   暂不登录
                 </button>
               )}
@@ -346,7 +369,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseAndFocus}
                 className="min-h-[44px] rounded-xl border border-[#DCE0E6] bg-white text-[#4B5563] text-xs font-semibold"
               >
                 关闭
@@ -409,10 +432,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    if (roomInfo?.id && onJumpToRoom) onJumpToRoom(roomInfo.id);
-                  }}
+                  onClick={handleCloseAndFocus}
                   className="w-full h-11 rounded-xl bg-[#D97706] text-white text-sm font-semibold"
                 >
                   前往查看饭局
@@ -425,7 +445,7 @@ export const DiningInviteDialog: React.FC<DiningInviteDialogProps> = ({
                 </p>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleCloseAndFocus}
                   className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
                 >
                   查看当前房间

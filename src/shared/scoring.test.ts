@@ -1837,3 +1837,124 @@ test('getRoomMatchDateKey and getRoomPostMatchRatingProgress compute match date 
     completed: true,
   });
 });
+
+test('repositionRoomMember supports moving, swapping, bench swaps, multi-team, captain rules, and locks', async () => {
+  const { canRepositionRoomMembers, repositionRoomMember } = await import('./scoring');
+
+  const mkMember = (id: string, nickname: string, benchTeam?: 'red' | 'blue') => ({
+    userId: id,
+    nickname,
+    jerseyNumber: id.replace(/\D/g, '').padStart(2, '0'),
+    avatarBg: '#111827',
+    joinedAt: '2026-12-01T10:00:00.000Z',
+    ...(benchTeam ? { benchTeam } : {}),
+  });
+
+  const baseRoom: MatchRoom = {
+    id: 'room_reposition',
+    title: '5v5 排阵测试',
+    mode: 'full_5v5',
+    courtType: 'full',
+    teamSize: 5,
+    benchLimit: 4, // 2 red bench + 2 blue bench
+    courtNote: '园区一号场',
+    creatorId: 'u1',
+    creatorNickname: '房主',
+    status: 'recruiting',
+    redCaptainId: 'u1',
+    blueCaptainId: 'u2',
+    redTeam: [mkMember('u1', '房主'), mkMember('u3', '小红'), null, null, null],
+    blueTeam: [mkMember('u2', '蓝队'), null, null, null, null],
+    bench: [
+      mkMember('u4', '红替1', 'red'),
+      mkMember('u5', '红替2', 'red'),
+      mkMember('u6', '蓝替1', 'blue'),
+    ],
+    invites: [],
+    scheduledAt: '2026-12-01T20:00:00.000Z',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  };
+  const beforeStart = new Date('2026-12-01T12:00:00.000Z');
+  const afterStart = new Date('2026-12-01T20:30:00.000Z');
+
+  // Permissions: host & admin allowed before start; normal player & after start blocked
+  assert.equal(canRepositionRoomMembers({ id: 'u1', role: 'player' }, baseRoom, beforeStart), true);
+  assert.equal(canRepositionRoomMembers({ id: 'u9', role: 'admin' }, baseRoom, beforeStart), true);
+  assert.equal(canRepositionRoomMembers({ id: 'u2', role: 'player' }, baseRoom, beforeStart), false);
+  assert.equal(canRepositionRoomMembers({ id: 'u1', role: 'player' }, baseRoom, afterStart), false);
+
+  // 1. Move starter -> empty slot on same team
+  const r1 = repositionRoomMember(baseRoom, 'u3', { kind: 'starter', team: 'red', slotIndex: 4 }, beforeStart);
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.action, 'moved');
+    assert.equal(r1.room.redTeam[1], null);
+    assert.equal(r1.room.redTeam[4]?.userId, 'u3');
+    assert.equal(r1.room.redCaptainId, 'u1');
+  }
+
+  // 2. Swap red captain (u1) with blue captain (u2) -> both captains cleared
+  const r2 = repositionRoomMember(baseRoom, 'u1', { kind: 'starter', team: 'blue', slotIndex: 0 }, beforeStart);
+  assert.equal(r2.ok, true);
+  if (r2.ok) {
+    assert.equal(r2.action, 'swapped');
+    assert.equal(r2.room.redTeam[0]?.userId, 'u2');
+    assert.equal(r2.room.blueTeam[0]?.userId, 'u1');
+    assert.equal(r2.room.redCaptainId, undefined);
+    assert.equal(r2.room.blueCaptainId, undefined);
+  }
+
+  // 3. Swap red captain (u1) with red bench (u4) even though red bench is full (2/2) -> succeeds & keeps red captain!
+  const r3 = repositionRoomMember(baseRoom, 'u1', { kind: 'bench_member', targetUserId: 'u4' }, beforeStart);
+  assert.equal(r3.ok, true);
+  if (r3.ok) {
+    assert.equal(r3.action, 'swapped');
+    assert.equal(r3.room.redTeam[0]?.userId, 'u4');
+    assert.equal(r3.room.redTeam[0]?.benchTeam, undefined);
+    const u1Bench = r3.room.bench.find((m) => m.userId === 'u1');
+    assert.equal(u1Bench?.benchTeam, 'red');
+    assert.equal(r3.room.redCaptainId, 'u1');
+  }
+
+  // 4. Move starter to full red bench zone -> rejected; move to blue bench zone (1/2) -> succeeds
+  const r4Fail = repositionRoomMember(baseRoom, 'u3', { kind: 'bench_zone', side: 'red' }, beforeStart);
+  assert.equal(r4Fail.ok, false);
+  const r4Ok = repositionRoomMember(baseRoom, 'u3', { kind: 'bench_zone', side: 'blue' }, beforeStart);
+  assert.equal(r4Ok.ok, true);
+  if (r4Ok.ok) {
+    assert.equal(r4Ok.action, 'moved');
+    assert.equal(r4Ok.room.redTeam[1], null);
+    assert.equal(r4Ok.room.bench.find((m) => m.userId === 'u3')?.benchTeam, 'blue');
+  }
+
+  // 5. Swap red bench (u4) with blue bench (u6) -> sides swapped
+  const r5 = repositionRoomMember(baseRoom, 'u4', { kind: 'bench_member', targetUserId: 'u6' }, beforeStart);
+  assert.equal(r5.ok, true);
+  if (r5.ok) {
+    assert.equal(r5.action, 'swapped');
+    assert.equal(r5.room.bench.find((m) => m.userId === 'u4')?.benchTeam, 'blue');
+    assert.equal(r5.room.bench.find((m) => m.userId === 'u6')?.benchTeam, 'red');
+  }
+
+  // 6. Multi-team 3v3: move to team_3
+  const multiRoom: MatchRoom = {
+    ...baseRoom,
+    mode: 'half_3v3',
+    courtType: 'half',
+    teamSize: 3,
+    teamCount: 3,
+    benchLimit: 0,
+    redCaptainId: undefined,
+    blueCaptainId: undefined,
+    redTeam: [mkMember('u1', '房主'), null, null],
+    blueTeam: [mkMember('u2', '蓝队'), null, null],
+    extraTeams: [[null, null, null]],
+    bench: [],
+  };
+  const r6 = repositionRoomMember(multiRoom, 'u2', { kind: 'starter', team: 'team_3', slotIndex: 2 }, beforeStart);
+  assert.equal(r6.ok, true);
+  if (r6.ok) {
+    assert.equal(r6.room.blueTeam[0], null);
+    assert.equal(r6.room.extraTeams?.[0]?.[2]?.userId, 'u2');
+  }
+});

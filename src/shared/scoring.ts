@@ -1880,6 +1880,253 @@ export function joinRoomSlot(
   };
 }
 
+export type RoomRepositionTarget =
+  | { kind: 'starter'; team: RoomStarterTeamSlot; slotIndex: number }
+  | { kind: 'bench_member'; targetUserId: string }
+  | { kind: 'bench_zone'; side: 'red' | 'blue' };
+
+export function canRepositionRoomMembers(
+  actor: Pick<PublicPlayer, 'id' | 'role'> | null | undefined,
+  room: Pick<
+    MatchRoom,
+    | 'creatorId'
+    | 'status'
+    | 'scheduledAt'
+    | 'createdAt'
+    | 'redTeam'
+    | 'blueTeam'
+    | 'bench'
+    | 'roomKind'
+    | 'mode'
+  > &
+    Partial<Pick<MatchRoom, 'teamSize' | 'teamCount' | 'extraTeams' | 'ballSpin'>>,
+  now: Date = new Date(),
+): boolean {
+  if (!actor || isDiningRoom(room)) return false;
+  if (!canManageRoom(actor, room)) return false;
+  if (isRoomStarted(room, now) || room.status === 'ended') return false;
+  if (isRoomInBallSpinCollectingOrSelf(room)) return false;
+  return true;
+}
+
+export function repositionRoomMember(
+  room: MatchRoom,
+  sourceUserId: string,
+  target: RoomRepositionTarget,
+  now: Date = new Date(),
+):
+  | {
+      ok: true;
+      room: MatchRoom;
+      action: 'moved' | 'swapped' | 'noop';
+      sourceMember: RoomSlotMember;
+      swappedMember?: RoomSlotMember;
+    }
+  | { ok: false; error: string } {
+  if (isDiningRoom(room)) {
+    return { ok: false, error: '约饭局不支持调整球场位置' };
+  }
+  if (isRoomStarted(room, now) || room.status === 'ended') {
+    return { ok: false, error: '房间已开打，无法调整人员位置' };
+  }
+  if (isRoomInBallSpinCollectingOrSelf(room)) {
+    return { ok: false, error: '转球分队进行中，暂不支持手动调整位置' };
+  }
+
+  const cleanSourceId = sourceUserId.trim();
+  if (!cleanSourceId) {
+    return { ok: false, error: '请选择要调整位置的球手' };
+  }
+
+  const teamCount = getRoomTeamCount(room);
+  const teams = getRoomTeams(room);
+  const nextTeams: (RoomSlotMember | null)[][] = teams.map((t) => [...t.members]);
+  const nextBench: RoomSlotMember[] = [...room.bench];
+
+  let srcTeamIdx = -1;
+  let srcSlotIdx = -1;
+  let srcBenchIdx = -1;
+  let sourceMember: RoomSlotMember | null = null;
+
+  for (let t = 0; t < nextTeams.length; t += 1) {
+    const idx = nextTeams[t].findIndex((slot) => slot?.userId === cleanSourceId);
+    if (idx !== -1) {
+      srcTeamIdx = t;
+      srcSlotIdx = idx;
+      sourceMember = nextTeams[t][idx];
+      break;
+    }
+  }
+  if (!sourceMember) {
+    srcBenchIdx = nextBench.findIndex((m) => m.userId === cleanSourceId);
+    if (srcBenchIdx !== -1) {
+      sourceMember = nextBench[srcBenchIdx];
+    }
+  }
+  if (!sourceMember) {
+    return { ok: false, error: '该球手不在当前房间中' };
+  }
+
+  const prevRedCaptainId = room.redCaptainId;
+  const prevBlueCaptainId = room.blueCaptainId;
+  const buildNextRoom = (): MatchRoom => {
+    const extraCount = Math.max(0, teamCount - ROOM_TEAM_COUNT_DEFAULT);
+    const nextRoom: MatchRoom = {
+      ...room,
+      redTeam: nextTeams[0] ?? [...room.redTeam],
+      blueTeam: nextTeams[1] ?? [...room.blueTeam],
+      bench: nextBench,
+      ...(extraCount > 0
+        ? { extraTeams: nextTeams.slice(ROOM_TEAM_COUNT_DEFAULT) }
+        : {}),
+      ...(prevRedCaptainId ? { redCaptainId: prevRedCaptainId } : {}),
+      ...(prevBlueCaptainId ? { blueCaptainId: prevBlueCaptainId } : {}),
+    };
+    return sanitizeRoomCaptains(nextRoom);
+  };
+
+  if (target.kind === 'starter') {
+    if (!isStarterTeamSlot(target.team)) {
+      return { ok: false, error: '无效的目标队伍' };
+    }
+    const targetTeamIdx = getTeamSlotIndex(target.team);
+    if (targetTeamIdx < 0 || targetTeamIdx >= teamCount) {
+      return { ok: false, error: '该房间未开启该队伍' };
+    }
+    if (
+      !Number.isInteger(target.slotIndex) ||
+      target.slotIndex < 0 ||
+      target.slotIndex >= nextTeams[targetTeamIdx].length
+    ) {
+      return { ok: false, error: '无效的目标位置' };
+    }
+
+    const occupant = nextTeams[targetTeamIdx][target.slotIndex];
+    if (occupant?.userId === cleanSourceId) {
+      return { ok: true, room, action: 'noop', sourceMember };
+    }
+
+    const sourceAsStarter: RoomSlotMember = { ...sourceMember };
+    delete sourceAsStarter.benchTeam;
+    nextTeams[targetTeamIdx][target.slotIndex] = sourceAsStarter;
+
+    if (srcTeamIdx !== -1) {
+      if (occupant) {
+        const occupantAsStarter: RoomSlotMember = { ...occupant };
+        delete occupantAsStarter.benchTeam;
+        nextTeams[srcTeamIdx][srcSlotIdx] = occupantAsStarter;
+      } else {
+        nextTeams[srcTeamIdx][srcSlotIdx] = null;
+      }
+    } else if (srcBenchIdx !== -1) {
+      if (occupant) {
+        const occupantAsBench: RoomSlotMember = {
+          ...occupant,
+          ...(sourceMember.benchTeam ? { benchTeam: sourceMember.benchTeam } : {}),
+        };
+        nextBench[srcBenchIdx] = occupantAsBench;
+      } else {
+        nextBench.splice(srcBenchIdx, 1);
+      }
+    }
+
+    return {
+      ok: true,
+      room: buildNextRoom(),
+      action: occupant ? 'swapped' : 'moved',
+      sourceMember,
+      ...(occupant ? { swappedMember: occupant } : {}),
+    };
+  }
+
+  if (target.kind === 'bench_member') {
+    if (room.benchLimit <= 0) {
+      return { ok: false, error: '当前房间未开启替补席' };
+    }
+    const cleanTargetId = target.targetUserId.trim();
+    if (cleanTargetId === cleanSourceId) {
+      return { ok: true, room, action: 'noop', sourceMember };
+    }
+    const targetBenchIdx = nextBench.findIndex((m) => m.userId === cleanTargetId);
+    if (targetBenchIdx === -1) {
+      return { ok: false, error: '目标球手不在替补席中' };
+    }
+    const targetMember = nextBench[targetBenchIdx];
+
+    if (srcBenchIdx !== -1) {
+      const targetForSrc: RoomSlotMember = {
+        ...targetMember,
+        ...(sourceMember.benchTeam ? { benchTeam: sourceMember.benchTeam } : {}),
+      };
+      if (!sourceMember.benchTeam) delete targetForSrc.benchTeam;
+      const srcForTarget: RoomSlotMember = {
+        ...sourceMember,
+        ...(targetMember.benchTeam ? { benchTeam: targetMember.benchTeam } : {}),
+      };
+      if (!targetMember.benchTeam) delete srcForTarget.benchTeam;
+      nextBench[srcBenchIdx] = targetForSrc;
+      nextBench[targetBenchIdx] = srcForTarget;
+    } else if (srcTeamIdx !== -1) {
+      const targetAsStarter: RoomSlotMember = { ...targetMember };
+      delete targetAsStarter.benchTeam;
+      const srcAsBench: RoomSlotMember = {
+        ...sourceMember,
+        ...(targetMember.benchTeam ? { benchTeam: targetMember.benchTeam } : {}),
+      };
+      if (!targetMember.benchTeam) delete srcAsBench.benchTeam;
+      nextTeams[srcTeamIdx][srcSlotIdx] = targetAsStarter;
+      nextBench[targetBenchIdx] = srcAsBench;
+    }
+
+    return {
+      ok: true,
+      room: buildNextRoom(),
+      action: 'swapped',
+      sourceMember,
+      swappedMember: targetMember,
+    };
+  }
+
+  // target.kind === 'bench_zone'
+  if (room.benchLimit <= 0) {
+    return { ok: false, error: '当前房间未开启替补席' };
+  }
+  if (target.side !== 'red' && target.side !== 'blue') {
+    return { ok: false, error: '无效的替补席目标' };
+  }
+  const perTeamLimit = getPerTeamBenchLimit(room);
+  const sideLabel = target.side === 'red' ? '红队替补席' : '蓝队替补席';
+  const sideCount = nextBench.filter((m) => m.benchTeam === target.side).length;
+
+  if (srcBenchIdx !== -1) {
+    if (sourceMember.benchTeam === target.side) {
+      return { ok: true, room, action: 'noop', sourceMember };
+    }
+    if (sideCount >= perTeamLimit) {
+      return { ok: false, error: `${sideLabel}已满` };
+    }
+    nextBench[srcBenchIdx] = { ...sourceMember, benchTeam: target.side };
+    return {
+      ok: true,
+      room: buildNextRoom(),
+      action: 'moved',
+      sourceMember,
+    };
+  }
+
+  if (nextBench.length >= room.benchLimit || sideCount >= perTeamLimit) {
+    return { ok: false, error: `${sideLabel}已满` };
+  }
+  nextTeams[srcTeamIdx][srcSlotIdx] = null;
+  nextBench.push({ ...sourceMember, benchTeam: target.side });
+  return {
+    ok: true,
+    room: buildNextRoom(),
+    action: 'moved',
+    sourceMember,
+  };
+}
+
 export function addRoomInvite(
   room: MatchRoom,
   invite: RoomInviteRecord,

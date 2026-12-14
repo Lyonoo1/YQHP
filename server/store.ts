@@ -109,6 +109,7 @@ import {
   pickRandomSpectatorAvatarPreset,
   pruneAndCountOnlinePresence,
   removeRoomInvite,
+  repositionRoomMember,
   setRoomCaptainInRoom,
   shouldAutoStartRoom,
   shouldResetWeeklyData,
@@ -119,6 +120,7 @@ import {
   validateProfileUpdateInput,
   validateRegistrationInput,
   type RoomCaptainSide,
+  type RoomRepositionTarget,
 } from '../src/shared/scoring';
 import type {
   AdminActivityCommentItem,
@@ -5894,6 +5896,43 @@ export class ParkHupuStore {
       this.saveRoomInTx(result.room);
     });
     return { ok: true, room: result.room, assignedUserId: result.assignedUserId };
+  }
+
+  public repositionRoomMember(
+    actor: PublicPlayer,
+    roomId: string,
+    sourceUserId: string,
+    target: RoomRepositionTarget,
+  ):
+    | {
+        ok: true;
+        room: MatchRoom;
+        action: 'moved' | 'swapped' | 'noop';
+      }
+    | { ok: false; error: string; status?: 400 | 403 | 404 } {
+    this.ensureDailyFreshness();
+    const liveActor = this.resolveRoomActor(actor);
+    const room = this.getActiveRoomById(roomId);
+    if (!room) {
+      return { ok: false, error: '房间不存在或已解散', status: 404 };
+    }
+    if (isDiningRoom(room)) {
+      return { ok: false, error: '约饭局不支持调整球场位置', status: 400 };
+    }
+    if (!canManageRoom(liveActor, room)) {
+      return { ok: false, error: '仅房主或管理员可调整人员位置', status: 403 };
+    }
+
+    const result = repositionRoomMember(room, sourceUserId, target, new Date());
+    if (!result.ok) {
+      return { ok: false, error: result.error, status: 400 };
+    }
+    if (result.action !== 'noop') {
+      withImmediateTransaction(this.sqlite, () => {
+        this.saveRoomInTx(result.room);
+      });
+    }
+    return { ok: true, room: result.room, action: result.action };
   }
 
   public updateRoom(

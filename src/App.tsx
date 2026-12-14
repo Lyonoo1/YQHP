@@ -332,6 +332,16 @@ export default function App() {
     }
   }, []);
 
+  const preFocusedInviteRoomIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const targetRoomId = pendingLinkInvite?.roomId ?? null;
+    if (!targetRoomId || !data) return;
+    if (preFocusedInviteRoomIdRef.current === targetRoomId) return;
+    if (!data.rooms.some((r) => r.id === targetRoomId)) return;
+    preFocusedInviteRoomIdRef.current = targetRoomId;
+    handleJumpToRoom(targetRoomId);
+  }, [pendingLinkInvite?.roomId, data, handleJumpToRoom]);
+
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
@@ -1797,6 +1807,7 @@ export default function App() {
             onDataUpdate={handleDataUpdate}
             onRequireRegister={() => openAuth('register')}
             onToast={showToast}
+            onJumpToRoom={handleJumpToRoom}
           />
         )}
 
@@ -1804,6 +1815,7 @@ export default function App() {
         {pendingDiningInviteToken && data && (
           <DiningInviteDialog
             token={pendingDiningInviteToken}
+            rooms={data.rooms}
             currentUser={data.currentUser}
             onClose={dismissInviteLink}
             onDataUpdate={handleDataUpdate}
