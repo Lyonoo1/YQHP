@@ -1391,13 +1391,10 @@ export default function App() {
             }`}
           >
           {loading ? (
-            <div className="min-h-full flex flex-col pb-2">
-              <div className="flex-1 px-4 py-12 space-y-3">
-                <div className="h-32 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-                <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-                <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-              </div>
-              <BeianFooter className="pt-2" />
+            <div className="px-4 py-12 space-y-3">
+              <div className="h-32 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+              <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+              <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
             </div>
           ) : error || !data ? (
             <div className="min-h-full flex flex-col pb-2">
