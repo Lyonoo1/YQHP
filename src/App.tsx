@@ -38,6 +38,7 @@ import {
 } from './shared/types';
 import { AiChatSheet, type AiChatLaunchIntent } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
+import { BeianFooter } from './components/BeianFooter';
 import { CommentPosterModal } from './components/CommentPosterModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InstallGuideModal } from './components/InstallGuideModal';
@@ -1384,84 +1385,90 @@ export default function App() {
             className={`relative flex-1 min-h-0 overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
               activeTab === 'ratings' && !loading && !error && data
                 ? 'overscroll-y-none'
-                : 'overscroll-y-contain pb-4'
+                : 'overscroll-y-contain'
             }`}
           >
           {loading ? (
-            <div className="px-4 py-12 space-y-3">
-              <div className="h-32 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-              <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
-              <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+            <div className="min-h-full flex flex-col pb-2">
+              <div className="flex-1 px-4 py-12 space-y-3">
+                <div className="h-32 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+                <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+                <div className="h-20 rounded-2xl bg-[#E5E7EB] animate-pulse" />
+              </div>
+              <BeianFooter className="pt-2" />
             </div>
           ) : error || !data ? (
-            <div className="px-4 py-16 text-center">
-              <p className="text-sm font-semibold text-[#141518]">
-                {error ?? '数据加载异常'}
-              </p>
-              <button
-                type="button"
-                onClick={() => fetchBootstrap(false)}
-                className="mt-4 min-h-[44px] px-5 rounded-xl bg-[#C60100] text-white text-sm font-semibold"
-              >
-                重新加载
-              </button>
+            <div className="min-h-full flex flex-col pb-2">
+              <div className="flex-1 px-4 py-16 text-center">
+                <p className="text-sm font-semibold text-[#141518]">
+                  {error ?? '数据加载异常'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fetchBootstrap(false)}
+                  className="mt-4 min-h-[44px] px-5 rounded-xl bg-[#C60100] text-white text-sm font-semibold"
+                >
+                  重新加载
+                </button>
+              </div>
+              <BeianFooter className="pt-2" />
             </div>
-          ) : (
-            <>
-              {activeTab === 'ratings' && (
-                <RatingFeedView
-                  players={data.players}
-                  commentsByPlayer={data.commentsByPlayer}
-                  rooms={data.rooms}
-                  roomHistory={data.roomHistory ?? []}
-                  onlineCount={data.onlineCount}
-                  currentUserId={currentUserId}
-                  currentDate={data.currentDate}
-                  query={ratingSearchQuery}
-                  quickFilter={ratingQuickFilter}
-                  pinnedPlayerIds={pinnedFilterPlayerIds}
-                  onClearQuery={() => setRatingSearchQuery('')}
-                  onClearQuickFilter={handleClearQuickFilter}
-                  onSelectPlayer={(id) => {
-                    setFocusCommentTarget(null);
-                    setSelectedPlayerId(id);
-                  }}
-                  onQuickRate={handleDirectCardRate}
-                  onOpenCommentComposer={handleOpenCommentComposer}
-                  onRequireAuth={handleRequireLogin}
-                  onViewActivity={(id) => setActivityPlayerId(id)}
-                  ratingPlayerId={directRatingPlayerId}
-                  optimisticStarsByPlayer={optimisticStarsByPlayer}
-                  styleTitleByPlayer={styleTitleByPlayer}
-                  promptPackVersion={commentPromptPackVersion}
-                  scrollContainerRef={mainRef}
-                  onRefresh={handleRefreshRatings}
-                  refreshDisabled={Boolean(
-                    selectedPlayerId ||
-                      rateComposerTarget ||
-                      shareCommentTarget ||
-                      activityPlayerId ||
-                      authModalOpen ||
-                      notificationsOpen ||
-                      activeSummaryDigest ||
-                      aiChatOpen ||
-                      installGuideOpen,
-                  )}
-                  latestSummaryDigest={data.latestSummaryDigest ?? null}
-                  onOpenSummaryDigest={setActiveSummaryDigest}
-                  installBanner={
-                    pwaInstall.showLightBanner ? (
-                      <InstallLightBanner
-                        env={pwaInstall.env}
-                        isInstallable={pwaInstall.isInstallable}
-                        onAction={() => void handleInstallAction()}
-                        onDismiss={pwaInstall.dismissBanner}
-                      />
-                    ) : null
-                  }
-                />
+          ) : activeTab === 'ratings' ? (
+            <RatingFeedView
+              players={data.players}
+              commentsByPlayer={data.commentsByPlayer}
+              rooms={data.rooms}
+              roomHistory={data.roomHistory ?? []}
+              onlineCount={data.onlineCount}
+              currentUserId={currentUserId}
+              currentDate={data.currentDate}
+              query={ratingSearchQuery}
+              quickFilter={ratingQuickFilter}
+              pinnedPlayerIds={pinnedFilterPlayerIds}
+              onClearQuery={() => setRatingSearchQuery('')}
+              onClearQuickFilter={handleClearQuickFilter}
+              onSelectPlayer={(id) => {
+                setFocusCommentTarget(null);
+                setSelectedPlayerId(id);
+              }}
+              onQuickRate={handleDirectCardRate}
+              onOpenCommentComposer={handleOpenCommentComposer}
+              onRequireAuth={handleRequireLogin}
+              onViewActivity={(id) => setActivityPlayerId(id)}
+              ratingPlayerId={directRatingPlayerId}
+              optimisticStarsByPlayer={optimisticStarsByPlayer}
+              styleTitleByPlayer={styleTitleByPlayer}
+              promptPackVersion={commentPromptPackVersion}
+              scrollContainerRef={mainRef}
+              onRefresh={handleRefreshRatings}
+              refreshDisabled={Boolean(
+                selectedPlayerId ||
+                  rateComposerTarget ||
+                  shareCommentTarget ||
+                  activityPlayerId ||
+                  authModalOpen ||
+                  notificationsOpen ||
+                  activeSummaryDigest ||
+                  aiChatOpen ||
+                  installGuideOpen,
               )}
-
+              latestSummaryDigest={data.latestSummaryDigest ?? null}
+              onOpenSummaryDigest={setActiveSummaryDigest}
+              installBanner={
+                pwaInstall.showLightBanner ? (
+                  <InstallLightBanner
+                    env={pwaInstall.env}
+                    isInstallable={pwaInstall.isInstallable}
+                    onAction={() => void handleInstallAction()}
+                    onDismiss={pwaInstall.dismissBanner}
+                  />
+                ) : null
+              }
+              footer={<BeianFooter className="mt-auto pt-2" />}
+            />
+          ) : (
+            <div className="min-h-full flex flex-col pb-2">
+              <div className="flex-1">
               {activeTab === 'leaderboard' && (
                 <LeaderboardView
                   players={data.players}
@@ -1553,7 +1560,9 @@ export default function App() {
                   }}
                 />
               )}
-            </>
+              </div>
+              <BeianFooter className="-mt-3.5" />
+            </div>
           )}
           </main>
         </div>

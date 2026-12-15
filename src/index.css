@@ -89,6 +89,10 @@
     background-color: var(--ios-top-edge-bg);
     pointer-events: none;
   }
+
+  .beian-footer {
+    display: none;
+  }
 }
 
 html[data-ios-standalone="true"] #ios-top-edge {
@@ -101,6 +105,10 @@ html[data-ios-standalone="true"] #ios-top-edge {
   z-index: 1;
   background-color: var(--ios-top-edge-bg);
   pointer-events: none;
+}
+
+html[data-ios-standalone="true"] .beian-footer {
+  display: none;
 }
 
 .pt-safe {
