@@ -16,6 +16,10 @@ import {
   getTodayBasketballPlayerIds,
   type RatingQuickFilter,
 } from '../lib/ratingFeedFilter';
+import {
+  getMsUntilSummaryDigestBannerCutoff,
+  isSummaryDigestBannerVisibleNow,
+} from '../lib/summaryDigestBanner';
 import { track } from '../lib/track';
 import { isRosterUser } from '../shared/scoring';
 import type {
@@ -214,6 +218,9 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   const [dismissedDigestId, setDismissedDigestId] = useState<string | null>(() =>
     readDigestDismissed(latestSummaryDigest?.id) ? (latestSummaryDigest?.id ?? null) : null,
   );
+  const [withinSummaryBannerWindow, setWithinSummaryBannerWindow] = useState<boolean>(() =>
+    isSummaryDigestBannerVisibleNow(),
+  );
   useEffect(() => {
     if (!latestSummaryDigest?.id) {
       setDismissedDigestId(null);
@@ -222,6 +229,45 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
     setDismissedDigestId(
       readDigestDismissed(latestSummaryDigest.id) ? latestSummaryDigest.id : null,
     );
+  }, [latestSummaryDigest?.id]);
+
+  useEffect(() => {
+    if (!latestSummaryDigest?.id) return;
+    let timer: number | null = null;
+
+    const syncBannerWindow = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const visible = isSummaryDigestBannerVisibleNow();
+      setWithinSummaryBannerWindow(visible);
+      if (!visible) return;
+      const msUntilCutoff = getMsUntilSummaryDigestBannerCutoff();
+      if (msUntilCutoff !== null) {
+        timer = window.setTimeout(() => {
+          setWithinSummaryBannerWindow(isSummaryDigestBannerVisibleNow());
+        }, msUntilCutoff + 50);
+      }
+    };
+
+    syncBannerWindow();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncBannerWindow();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', syncBannerWindow);
+
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', syncBannerWindow);
+    };
   }, [latestSummaryDigest?.id]);
 
   const handleDismissSummaryDigest = (e: React.MouseEvent) => {
@@ -299,6 +345,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   const showSummaryCard = Boolean(
     !hasActiveFilter &&
       latestSummaryDigest &&
+      withinSummaryBannerWindow &&
       dismissedDigestId !== latestSummaryDigest.id,
   );
   const activeQuickFilterLabel = quickFilter ? getRatingQuickFilterLabel(quickFilter) : '';

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bell, Flame, History, Plus, Search, Sparkles, Star, Swords, User, X } from 'lucide-react';
 import { api, sendPresenceLeave, setAuthToken } from './lib/api';
 import type { ToastOptions } from './lib/toast';
+import { getDefaultLeaderboardSort } from './lib/leaderboardDefaultTab';
 import {
   DEFAULT_AI_PREFERENCES,
   loadAiPreferences,
@@ -210,7 +211,9 @@ export default function App() {
   const [ratingQuickFilter, setRatingQuickFilter] = useState<RatingQuickFilter | null>(null);
   const [ratingSearchFocused, setRatingSearchFocused] = useState(false);
   const [pinnedFilterPlayerIds, setPinnedFilterPlayerIds] = useState<Set<string>>(() => new Set());
-  const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>('heat');
+  const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>(() =>
+    getDefaultLeaderboardSort(),
+  );
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
