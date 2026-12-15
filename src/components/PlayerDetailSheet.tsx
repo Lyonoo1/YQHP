@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -1435,7 +1436,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     );
   };
 
-  return (
+  const sheetNode = (
     <div
       ref={backdropRef}
       className="fixed inset-0 z-[55] flex justify-center bg-black/45 overscroll-none"
@@ -2147,6 +2148,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       )}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(sheetNode, document.body);
+  }
+  return sheetNode;
 };
 
 export const PlayerDetailSheet = React.memo(PlayerDetailSheetInner);

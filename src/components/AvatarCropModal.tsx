@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   adjustOffsetForZoom,
@@ -248,7 +249,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     Math.abs(offset.x) > 0.5 ||
     Math.abs(offset.y) > 0.5;
 
-  return (
+  const modalNode = (
     <div
       role="dialog"
       aria-modal="true"
@@ -370,4 +371,9 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };
