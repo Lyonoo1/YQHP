@@ -222,10 +222,12 @@ test('computeComposerViewportPlacement drops Safari clearance only when safariVi
   );
 });
 
-test('needsIOSAccessoryClearance covers iOS Safari always and iOS Standalone PWA after file picker unless recovered', () => {
+test('needsIOSAccessoryClearance covers iOS Safari (unless URL pill excludes accessory) and iOS Standalone PWA after file picker unless recovered', () => {
   assert.equal(needsIOSAccessoryClearance(true, false, false, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, true), false);
   assert.equal(needsIOSAccessoryClearance(true, false, true, false, false), false);
   assert.equal(needsIOSAccessoryClearance(true, false, true, true, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, true), true);
   assert.equal(needsIOSAccessoryClearance(true, false, true, true, true), false);
   assert.equal(needsIOSAccessoryClearance(true, true, false, true, false), false);
   assert.equal(needsIOSAccessoryClearance(false, false, false, true, false), false);
@@ -327,5 +329,59 @@ test('Safari two-state detector: keeps clearance until a taller settled keyboard
   assert.equal(isSafariViewportExcludingAccessory(), true);
   clearSafariKeyboardViewportState();
   assert.equal(isSafariViewportExcludingAccessory(), false);
+  resetSafariKeyboardViewportForTest();
+});
+
+test('Safari cold-start detector recognizes portrait URL-pill state immediately without prior State B history', () => {
+  resetSafariKeyboardViewportForTest();
+
+  // iPhone 15/16 Pro (393x852): first-ever keyboard open lands in State A (URL pill + ^ v ✓ + keyboard -> vv ~385-400)
+  recordSafariKeyboardViewport(393, 385, false, 852);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+
+  // Even after State A settles and is stored as the only sample, it must remain classified as State A
+  recordSafariKeyboardViewport(393, 395, true, 852);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+
+  // iPhone SE (375x667): State A (vv = 280, drop = 387, 58%) -> true; State B (vv = 375, drop = 292, 43.8%) -> false
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 280, { viewportWidth: 375, fullHeight: 667 }),
+    true,
+  );
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 375, { viewportWidth: 375, fullHeight: 667 }),
+    false,
+  );
+
+  // iPhone 16 Pro Max (430x932): State A (vv = 445, drop = 487, 52.3%) -> true; State B (vv = 550, drop = 382, 41.0%) -> false
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 445, { viewportWidth: 430, fullHeight: 932 }),
+    true,
+  );
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 550, { viewportWidth: 430, fullHeight: 932 }),
+    false,
+  );
+
+  // State B settled on 393x852 (vv = 504) becomes a proven non-pill reference -> taller State B keyboard (vv = 455) keeps clearance
+  recordSafariKeyboardViewport(393, 504, true, 852);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+  recordSafariKeyboardViewport(393, 455, false, 852);
+  assert.equal(isSafariViewportExcludingAccessory(), false);
+
+  // Returning to State A (vv = 400 <= 504 - 80) drops clearance immediately
+  recordSafariKeyboardViewport(393, 400, false, 852);
+  assert.equal(isSafariViewportExcludingAccessory(), true);
+
+  // Landscape iPhone & iPad portrait do not trigger portrait cold-start heuristic
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 150, { viewportWidth: 852, fullHeight: 393 }),
+    false,
+  );
+  assert.equal(
+    classifySafariViewportExcludesAccessory(undefined, 480, { viewportWidth: 768, fullHeight: 1024 }),
+    false,
+  );
+
   resetSafariKeyboardViewportForTest();
 });

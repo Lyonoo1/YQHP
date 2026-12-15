@@ -45,6 +45,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -59,6 +60,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setSpectatorPreset(pickRandomSpectatorAvatarPreset());
       setSpectatorBg(AVATAR_BG_PALETTE[0].hex);
       setError(null);
+    } else {
+      setIsKeyboardOpen(false);
     }
   }, [open, initialMode, defaultAccount]);
 
@@ -154,22 +157,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       ariaLabel={mode === 'login' ? '球手账号密码登录' : '注册并加入球员榜'}
       onClose={onClose}
       zIndexClass="z-[65]"
-      panelClassName="w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 pt-2 pb-6 shadow-2xl flex flex-col"
+      showHandle={!isKeyboardOpen}
+      onKeyboardChange={setIsKeyboardOpen}
+      panelClassName={`w-full max-w-[460px] max-h-[86dvh] bg-white rounded-t-3xl sm:rounded-2xl px-5 ${
+        isKeyboardOpen ? 'pt-3 pb-3' : 'pt-2 pb-6'
+      } shadow-2xl flex flex-col`}
     >
         <div
           data-sheet-drag-zone="true"
-          className="flex items-center justify-between mb-3 shrink-0 cursor-grab active:cursor-grabbing touch-none select-none"
+          className={`flex items-center justify-between ${
+            isKeyboardOpen ? 'mb-2' : 'mb-3'
+          } shrink-0 cursor-grab active:cursor-grabbing touch-none select-none`}
         >
-          <h2 className="text-lg font-bold text-[#141518]">
+          <h2 className={`${isKeyboardOpen ? 'text-base' : 'text-lg'} font-bold text-[#141518]`}>
             {mode === 'login' ? '球手登录' : '新用户注册'}
           </h2>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#F2F4F7] rounded-xl mb-4 shrink-0">
+        <div
+          className={`grid grid-cols-2 gap-1 p-1 bg-[#F2F4F7] rounded-xl ${
+            isKeyboardOpen ? 'mb-2.5' : 'mb-4'
+          } shrink-0`}
+        >
           <button
             type="button"
             onClick={() => switchMode('login')}
-            className={`min-h-[40px] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`${
+              isKeyboardOpen ? 'min-h-[36px]' : 'min-h-[40px]'
+            } text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
               mode === 'login'
                 ? 'bg-white text-[#C60100] shadow-xs'
                 : 'text-[#6B7280]'
@@ -180,7 +195,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <button
             type="button"
             onClick={() => switchMode('register')}
-            className={`min-h-[40px] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`${
+              isKeyboardOpen ? 'min-h-[36px]' : 'min-h-[40px]'
+            } text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
               mode === 'register'
                 ? 'bg-white text-[#C60100] shadow-xs'
                 : 'text-[#6B7280]'
@@ -193,7 +210,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 px-3 py-2.5 mb-3 rounded-xl bg-[#FEF2F2] text-[#B91C1C] text-xs shrink-0"
+            className={`flex items-start gap-2 px-3 py-2 ${
+              isKeyboardOpen ? 'mb-2' : 'mb-3'
+            } rounded-xl bg-[#FEF2F2] text-[#B91C1C] text-xs shrink-0`}
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{error}</span>
@@ -201,11 +220,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         )}
 
         {mode === 'login' ? (
-          <form onSubmit={handleLogin} className="space-y-3.5 overflow-y-auto app-scroll pr-0.5">
+          <form
+            onSubmit={handleLogin}
+            className={`${
+              isKeyboardOpen ? 'space-y-2.5 pb-3' : 'space-y-3.5'
+            } overflow-y-auto app-scroll pr-0.5`}
+          >
             <div>
               <label
                 htmlFor="auth-login-account"
-                className="block text-xs font-medium text-[#4B5563] mb-1.5"
+                className={`block text-xs font-medium text-[#4B5563] ${
+                  isKeyboardOpen ? 'mb-1' : 'mb-1.5'
+                }`}
               >
                 球手账号
               </label>
@@ -219,14 +245,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 required
                 autoComplete="username"
                 autoCapitalize="characters"
-                className="w-full h-11 px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                className={`w-full ${
+                  isKeyboardOpen ? 'h-10' : 'h-11'
+                } px-3.5 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white`}
               />
             </div>
 
             <div>
               <label
                 htmlFor="auth-login-password"
-                className="block text-xs font-medium text-[#4B5563] mb-1.5"
+                className={`block text-xs font-medium text-[#4B5563] ${
+                  isKeyboardOpen ? 'mb-1' : 'mb-1.5'
+                }`}
               >
                 登录密码
               </label>
@@ -240,13 +270,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   maxLength={32}
                   required
                   autoComplete="current-password"
-                  className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white"
+                  className={`w-full ${
+                    isKeyboardOpen ? 'h-10' : 'h-11'
+                  } pl-3.5 pr-11 rounded-xl border border-[#DCE0E6] bg-[#FAFBFD] text-sm text-[#141518] focus:outline-none focus:border-[#C60100] focus:bg-white`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowLoginPassword((v) => !v)}
                   aria-label={showLoginPassword ? '隐藏密码' : '显示密码'}
-                  className="absolute right-0 top-0 h-11 w-11 flex items-center justify-center text-[#6B7280] hover:text-[#141518]"
+                  className={`absolute right-0 top-0 ${
+                    isKeyboardOpen ? 'h-10 w-10' : 'h-11 w-11'
+                  } flex items-center justify-center text-[#6B7280] hover:text-[#141518]`}
                 >
                   {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -256,7 +290,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="w-full h-12 rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.99] text-white font-semibold text-sm transition-all disabled:opacity-60 flex items-center justify-center gap-1.5"
+              className={`w-full ${
+                isKeyboardOpen ? 'h-11' : 'h-12'
+              } rounded-xl bg-[#C60100] hover:bg-[#A00100] active:scale-[0.99] text-white font-semibold text-sm transition-all disabled:opacity-60 flex items-center justify-center gap-1.5`}
             >
               <Lock className="w-4 h-4" aria-hidden="true" />
               <span>{submitting ? '验证中...' : '登录'}</span>
@@ -295,7 +331,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </form>
         ) : (
-          <form onSubmit={handleRegister} className="space-y-3.5 overflow-y-auto app-scroll pr-0.5">
+          <form
+            onSubmit={handleRegister}
+            className={`${
+              isKeyboardOpen ? 'space-y-2.5 pb-3' : 'space-y-3.5'
+            } overflow-y-auto app-scroll pr-0.5`}
+          >
             <div>
               <span className="block text-xs font-medium text-[#4B5563] mb-1.5">
                 注册身份

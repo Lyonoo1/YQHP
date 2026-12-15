@@ -230,14 +230,24 @@ export function useVisualViewportLock({
             // Re-sample once the value has had time to settle (keyboard / URL pill animation).
             timers.push(window.setTimeout(schedule, SAFARI_SETTLE_MS + 60));
           }
+          const sampleWidth = vv?.width ?? curW;
+          const screenPortraitH =
+            typeof window.screen?.height === 'number' && window.screen.height > 0
+              ? window.screen.height
+              : 0;
+          const safariFullHeight =
+            baselineHeightRef.current > sampleWidth
+              ? Math.max(baselineHeightRef.current, screenPortraitH)
+              : baselineHeightRef.current;
           recordSafariKeyboardViewport(
-            vv?.width ?? curW,
+            sampleWidth,
             visualHeight,
             // Reference only from a settled, focused, full-height keyboard (drop >= 200px) so
             // animation frames or iOS stuck-viewport glitches can never become the reference.
             now - safariSampleSince >= SAFARI_SETTLE_MS &&
               isEditableActiveElement() &&
               baselineHeightRef.current - visualHeight >= 200,
+            safariFullHeight,
           );
         } else {
           safariSampleHeight = -1;

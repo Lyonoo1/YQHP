@@ -17,7 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
-import { useIOSAccessoryInsetRecovered, useIOSFilePickerOpened } from '../hooks/useVisualViewportLock';
+import {
+  useIOSAccessoryInsetRecovered,
+  useIOSFilePickerOpened,
+  useSafariViewportExcludesAccessory,
+} from '../hooks/useVisualViewportLock';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
@@ -112,6 +116,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
+  const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
   const composerPlacement = useMemo(
     () =>
       computeComposerViewportPlacement({
@@ -121,10 +126,19 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         isStandalone,
         filePickerOpened,
         accessoryInsetRecovered,
+        safariViewportExcludesAccessory,
         restingMinPx: 12,
         keyboardMinPx: 10,
       }),
-    [isKeyboardOpen, isIOS, isWeChat, isStandalone, filePickerOpened, accessoryInsetRecovered],
+    [
+      isKeyboardOpen,
+      isIOS,
+      isWeChat,
+      isStandalone,
+      filePickerOpened,
+      accessoryInsetRecovered,
+      safariViewportExcludesAccessory,
+    ],
   );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [openingBatchIndex, setOpeningBatchIndex] = useState(0);

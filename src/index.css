@@ -252,6 +252,25 @@ html[data-ios-standalone="true"] .beian-footer {
   touch-action: pan-y;
 }
 
+/* 贴底弹窗键盘弹起态：去掉外层面板硬底边距，避免在键盘上方切出纯白实心块截断表单 */
+.sheet-panel-gpu[data-sheet-docked="true"][data-keyboard-open="true"] {
+  padding-bottom: 0px;
+}
+
+/* 仅当确实需要避让 iOS 26 悬浮 (^ v ✓) 胶囊（无 URL 胶囊状态或选图后 PWA）时：
+   若末尾子节点可滚动，把避让余量放进滚动区内部（内容铺满不截断且能滚出底部按钮）；
+   若面板末尾不可滚动（如固定底栏弹窗），则回退到外层面板抬高避让。 */
+.sheet-panel-gpu[data-sheet-docked="true"][data-accessory-clearance="true"]
+  > :is(.overflow-y-auto, .app-scroll, .sheet-scroll-layer):last-child {
+  padding-bottom: calc(var(--sheet-accessory-clearance, 64px) + 12px);
+}
+
+.sheet-panel-gpu[data-sheet-docked="true"][data-accessory-clearance="true"]:not(
+    :has(> :is(.overflow-y-auto, .app-scroll, .sheet-scroll-layer):last-child)
+  ) {
+  padding-bottom: var(--sheet-accessory-clearance, 64px);
+}
+
 .sheet-panel-gpu input,
 .sheet-panel-gpu select,
 .sheet-panel-gpu textarea {

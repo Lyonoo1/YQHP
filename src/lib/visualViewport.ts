@@ -201,6 +201,16 @@ export function resetIOSFilePickerOpenedForTest(): void {
  * Unknown / ambiguous -> state B (keep clearance): worst case is a blank band, never a hidden button.
  */
 export const SAFARI_URL_PILL_DROP_THRESHOLD_PX = 80;
+/**
+ * Cold-start portrait thresholds for iOS 26 Safari when no non-pill (State B) reference has ever
+ * been observed yet (e.g. first visit or Private Browsing). Across all portrait iPhones (SE to
+ * Pro Max), State B keyboard drop is <= 46% of screen height while State A (floating URL pill +
+ * ^ v ✓ bar + keyboard) is >= 50% (and >= 360pt).
+ */
+export const SAFARI_URL_PILL_COLD_START_MIN_DROP_PX = 360;
+export const SAFARI_URL_PILL_COLD_START_MIN_RATIO = 0.495;
+const SAFARI_COLD_START_MAX_PORTRAIT_WIDTH_PX = 500;
+const SAFARI_PROVEN_NO_PILL_MAX_RATIO = 0.47;
 const SAFARI_KB_STORAGE_KEY = 'yqhp:safari-kb-vv-max:v1';
 let safariKbMaxByWidth: Record<string, number> | null = null;
 let safariViewportExcludesAccessoryNow = false;
@@ -229,17 +239,53 @@ function setSafariViewportExcludesAccessory(next: boolean): void {
   for (const listener of safariKbListeners) listener();
 }
 
+export interface SafariViewportClassifyContext {
+  viewportWidth?: number;
+  fullHeight?: number;
+}
+
 /**
- * Pure classifier: true (state A, URL pill shown, no clearance needed) only when a reference
- * settled keyboard-open height exists and the current height is clearly shorter than it.
+ * Pure classifier: true (state A, URL pill shown, no clearance needed) when either:
+ * 1) A taller settled keyboard-open reference exists and currentHeight is clearly shorter; or
+ * 2) On cold start (no proven State B reference yet) on a portrait iPhone, the total height drop
+ *    relative to full screen height is large enough that Safari must be showing the URL pill.
  */
 export function classifySafariViewportExcludesAccessory(
   referenceMaxHeight: number | undefined,
   currentHeight: number,
+  context?: SafariViewportClassifyContext,
 ): boolean {
-  if (typeof referenceMaxHeight !== 'number' || !Number.isFinite(referenceMaxHeight)) return false;
   if (!Number.isFinite(currentHeight) || currentHeight <= 0) return false;
-  return currentHeight <= referenceMaxHeight - SAFARI_URL_PILL_DROP_THRESHOLD_PX;
+  const hasRef = typeof referenceMaxHeight === 'number' && Number.isFinite(referenceMaxHeight);
+  if (hasRef && currentHeight <= referenceMaxHeight - SAFARI_URL_PILL_DROP_THRESHOLD_PX) {
+    return true;
+  }
+
+  const viewportWidth = context?.viewportWidth;
+  const fullHeight = context?.fullHeight;
+  if (
+    typeof viewportWidth === 'number' &&
+    typeof fullHeight === 'number' &&
+    Number.isFinite(viewportWidth) &&
+    Number.isFinite(fullHeight) &&
+    viewportWidth > 0 &&
+    viewportWidth <= SAFARI_COLD_START_MAX_PORTRAIT_WIDTH_PX &&
+    fullHeight > viewportWidth
+  ) {
+    const refDropRatio = hasRef ? (fullHeight - referenceMaxHeight) / fullHeight : 1;
+    const hasProvenNoPillRef = hasRef && refDropRatio < SAFARI_PROVEN_NO_PILL_MAX_RATIO;
+    if (!hasProvenNoPillRef) {
+      const drop = fullHeight - currentHeight;
+      if (
+        drop >= SAFARI_URL_PILL_COLD_START_MIN_DROP_PX &&
+        drop / fullHeight >= SAFARI_URL_PILL_COLD_START_MIN_RATIO
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -251,6 +297,7 @@ export function recordSafariKeyboardViewport(
   viewportWidth: number,
   visualHeight: number,
   settled: boolean,
+  fullHeight?: number,
 ): void {
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return;
   if (!Number.isFinite(visualHeight) || visualHeight <= 0) return;
@@ -266,7 +313,10 @@ export function recordSafariKeyboardViewport(
     }
   }
   setSafariViewportExcludesAccessory(
-    classifySafariViewportExcludesAccessory(store[key], rounded),
+    classifySafariViewportExcludesAccessory(store[key], rounded, {
+      viewportWidth,
+      fullHeight,
+    }),
   );
 }
 
@@ -342,9 +392,10 @@ export function needsIOSAccessoryClearance(
   isStandalone: boolean = isStandalonePWA(),
   filePickerOpened: boolean = hasIOSFilePickerOpenedInSession(),
   accessoryInsetRecovered: boolean = isIOSAccessoryInsetRecovered(),
+  safariViewportExcludesAccessory: boolean = false,
 ): boolean {
   if (!isIOS || isWeChat) return false;
-  if (!isStandalone) return true;
+  if (!isStandalone) return !safariViewportExcludesAccessory;
   return filePickerOpened && !accessoryInsetRecovered;
 }
 
@@ -381,16 +432,14 @@ export function computeComposerViewportPlacement(
     };
   }
 
-  const isIOSSafariTab = isIOS && !isWeChat && !isStandalone;
-
   if (
-    !(safariViewportExcludesAccessory && isIOSSafariTab) &&
     needsIOSAccessoryClearance(
       isIOS,
       isWeChat,
       isStandalone,
       filePickerOpened,
       accessoryInsetRecovered,
+      safariViewportExcludesAccessory,
     )
   ) {
     return {

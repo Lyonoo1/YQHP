@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   useIOSAccessoryInsetRecovered,
   useIOSFilePickerOpened,
+  useSafariViewportExcludesAccessory,
   useVisualViewportLock,
 } from '../hooks/useVisualViewportLock';
 import {
@@ -103,10 +104,20 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const isStandalone = useMemo(() => isStandalonePWA(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
+  const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
+  const [skirtMetrics, setSkirtMetrics] = useState<{
+    backgroundColor: string;
+    maxWidth: string;
+    showPanelSkirt: boolean;
+  }>({
+    backgroundColor: '#ffffff',
+    maxWidth: '460px',
+    showPanelSkirt: !floatingCard,
+  });
 
   const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
     backdropRef,
@@ -389,6 +400,24 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     };
   };
 
+  useEffect(() => {
+    if (!isKeyboardOpen) return;
+    const panel = panelRef.current;
+    if (!panel || typeof window === 'undefined') return;
+    const computed = window.getComputedStyle(panel);
+    const bg = computed.backgroundColor;
+    const maxW =
+      computed.maxWidth && computed.maxWidth !== 'none'
+        ? computed.maxWidth
+        : `${Math.round(panel.getBoundingClientRect().width)}px`;
+    const isBottomDocked = !floatingCard && window.innerWidth < 640;
+    setSkirtMetrics({
+      backgroundColor: bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent' ? bg : '#ffffff',
+      maxWidth: maxW,
+      showPanelSkirt: isBottomDocked,
+    });
+  }, [isKeyboardOpen, floatingCard, panelClassName]);
+
   const isAnimatingOrDragging = isDragging || isClosing || !isEntered;
   const needsAccessoryClearance =
     isKeyboardOpen &&
@@ -398,8 +427,11 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       isStandalone,
       filePickerOpened,
       accessoryInsetRecovered,
+      safariViewportExcludesAccessory,
     );
   const reserveFloatingAccessorySpace = floatingCard && needsAccessoryClearance;
+  const needsPanelAccessoryClearance =
+    !floatingCard && needsAccessoryClearance && !handlesOwnKeyboardAccessory;
 
   const backdropStyle: React.CSSProperties = {
     margin: 0,
@@ -411,7 +443,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       : {}),
   };
 
-  const panelStyle: React.CSSProperties = {
+  const panelStyle: React.CSSProperties & { '--sheet-accessory-clearance'?: string } = {
     transform: isClosing
       ? floatingCard
         ? 'translate3d(0, 24px, 0)'
@@ -430,16 +462,9 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         ? 'transform 180ms ease-out, opacity 180ms ease-out'
         : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'transform' : 'auto',
-    ...(isKeyboardOpen
-      ? floatingCard
-        ? { maxHeight: '100%' }
-        : {
-            maxHeight: '100%',
-            paddingBottom:
-              needsAccessoryClearance && !handlesOwnKeyboardAccessory
-                ? `${IOS_FLOATING_ACCESSORY_OFFSET_PX}px`
-                : '0px',
-          }
+    ...(isKeyboardOpen ? { maxHeight: '100%' } : {}),
+    ...(needsPanelAccessoryClearance
+      ? { '--sheet-accessory-clearance': `${IOS_FLOATING_ACCESSORY_OFFSET_PX}px` }
       : {}),
   };
 
@@ -449,7 +474,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       data-keyboard-open={String(isKeyboardOpen)}
       className={`fixed inset-0 !m-0 ${zIndexClass} flex ${
         floatingCard ? 'items-center px-3' : 'items-end sm:items-center'
-      } justify-center bg-black/50 overflow-x-hidden overscroll-none touch-pan-y`}
+      } justify-center bg-black/50 overscroll-none touch-pan-y`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
@@ -464,10 +489,33 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         }
       }}
     >
+      {isKeyboardOpen && (
+        // iOS 26 Safari: locked backdrop ends at visualViewport bottom, while floating URL pill +
+        // (^ v ✓) glass capsules are translucent. Extend the dimmed scrim (and same-color sheet
+        // skirt for bottom-docked panels) down to the keyboard so the underlying page never bleeds through.
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-full flex justify-center bg-black/50 pointer-events-none"
+          style={{ height: '100vh' }}
+        >
+          {skirtMetrics.showPanelSkirt && (
+            <div
+              className="w-full h-full -mt-px"
+              style={{
+                maxWidth: skirtMetrics.maxWidth,
+                backgroundColor: skirtMetrics.backgroundColor,
+              }}
+            />
+          )}
+        </div>
+      )}
       <div
         ref={panelRef}
         onPointerDown={handlePanelPointerDown}
         data-sheet-panel="true"
+        data-sheet-docked={floatingCard ? undefined : 'true'}
+        data-keyboard-open={isKeyboardOpen ? 'true' : undefined}
+        data-accessory-clearance={needsPanelAccessoryClearance ? 'true' : undefined}
         className={`sheet-panel-gpu overflow-x-hidden overscroll-x-none touch-pan-y ${panelClassName}`}
         style={panelStyle}
       >
