@@ -8,6 +8,7 @@ import {
 } from './viewportEnv';
 
 export * from './viewportEnv';
+export * from './wechatKeyboardViewport';
 
 export interface VisualViewportMetrics {
   layoutHeight: number;
@@ -69,6 +70,11 @@ export interface ComposerViewportPlacementOptions {
    * Standalone PWA / WeChat behaviour is unchanged.
    */
   safariViewportExcludesAccessory?: boolean;
+  /**
+   * True when iOS 26+ WeChat WKWebView's keyboard-open `visualViewport` drop proves WebKit has
+   * already excluded the floating (^ v ✓) capsule (see `recordWeChatKeyboardViewport`).
+   */
+  weChatViewportExcludesAccessory?: boolean;
   restingMinPx?: number;
   keyboardMinPx?: number;
   floatingMinPx?: number;
@@ -389,6 +395,7 @@ export function needsIOSAccessoryClearance(
   isIOSLiquidGlass?: boolean,
   isIPad?: boolean,
   isMobileSafari?: boolean,
+  weChatViewportExcludesAccessory: boolean = false,
 ): boolean {
   if (!isIOS) return false;
   const hasIOSBrowserRuntime =
@@ -400,7 +407,7 @@ export function needsIOSAccessoryClearance(
     isIOSLiquidGlass ?? (hasIOSBrowserRuntime ? isIOSLiquidGlassWebKit() : true);
   if (!resolvedLiquidGlass) return false;
 
-  if (isWeChat) return true;
+  if (isWeChat) return !weChatViewportExcludesAccessory;
   if (isStandalone) return filePickerOpened && !accessoryInsetRecovered;
 
   const resolvedMobileSafari =
@@ -427,6 +434,7 @@ export function computeComposerViewportPlacement(
     filePickerOpened = hasIOSFilePickerOpenedInSession(),
     accessoryInsetRecovered = isIOSAccessoryInsetRecovered(),
     safariViewportExcludesAccessory = false,
+    weChatViewportExcludesAccessory = false,
     isIOSLiquidGlass,
     isIPad,
     isMobileSafari,
@@ -453,6 +461,7 @@ export function computeComposerViewportPlacement(
       isIOSLiquidGlass,
       isIPad,
       isMobileSafari,
+      weChatViewportExcludesAccessory,
     )
   ) {
     return {

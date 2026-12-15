@@ -21,6 +21,7 @@ import {
   useIOSAccessoryInsetRecovered,
   useIOSFilePickerOpened,
   useSafariViewportExcludesAccessory,
+  useWeChatViewportExcludesAccessory,
 } from '../hooks/useVisualViewportLock';
 import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
@@ -113,6 +114,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
+  const weChatViewportExcludesAccessory = useWeChatViewportExcludesAccessory();
   const composerPlacement = useMemo(
     () =>
       computeComposerViewportPlacement({
@@ -126,6 +128,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
         filePickerOpened,
         accessoryInsetRecovered,
         safariViewportExcludesAccessory,
+        weChatViewportExcludesAccessory,
         restingMinPx: 12,
         keyboardMinPx: 10,
       }),
@@ -135,6 +138,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       filePickerOpened,
       accessoryInsetRecovered,
       safariViewportExcludesAccessory,
+      weChatViewportExcludesAccessory,
     ],
   );
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);

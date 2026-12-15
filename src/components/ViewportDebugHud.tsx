@@ -6,10 +6,12 @@ import {
   IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX,
   isIOSAccessoryInsetRecovered,
   isSafariViewportExcludingAccessory,
+  isWeChatViewportExcludingAccessory,
   needsIOSAccessoryClearance,
   shouldUseHistorySentinel,
   subscribeIOSFilePickerOpened,
   subscribeSafariViewportExcludesAccessory,
+  subscribeWeChatViewportExcludesAccessory,
   type ViewportEnvironment,
 } from '../lib/visualViewport';
 
@@ -63,6 +65,7 @@ function readHudSnapshot(
       env.isIOSLiquidGlass,
       env.isIPad,
       env.isMobileSafari,
+      isWeChatViewportExcludingAccessory(),
     );
 
   return {
@@ -126,6 +129,7 @@ export const ViewportDebugHud: React.FC = () => {
     window.addEventListener('popstate', schedule);
     const unsubPicker = subscribeIOSFilePickerOpened(schedule);
     const unsubSafari = subscribeSafariViewportExcludesAccessory(schedule);
+    const unsubWeChat = subscribeWeChatViewportExcludesAccessory(schedule);
     const pollTimer = window.setInterval(schedule, 500);
 
     refresh();
@@ -141,6 +145,7 @@ export const ViewportDebugHud: React.FC = () => {
       window.removeEventListener('popstate', schedule);
       unsubPicker();
       unsubSafari();
+      unsubWeChat();
     };
   }, [env]);
 

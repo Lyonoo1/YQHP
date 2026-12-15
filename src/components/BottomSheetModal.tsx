@@ -5,6 +5,7 @@ import {
   useIOSFilePickerOpened,
   useSafariViewportExcludesAccessory,
   useVisualViewportLock,
+  useWeChatViewportExcludesAccessory,
 } from '../hooks/useVisualViewportLock';
 import {
   computeBackdropOpacity,
@@ -101,6 +102,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
+  const weChatViewportExcludesAccessory = useWeChatViewportExcludesAccessory();
 
   const [isEntered, setIsEntered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -199,6 +201,10 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     if (dismissDisabled || closeCalledRef.current) return;
     closeCalledRef.current = true;
     cancelPendingDragFrame();
+    const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    if (active && panelRef.current?.contains(active) && typeof active.blur === 'function') {
+      active.blur();
+    }
     setIsDragging(false);
     setIsClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
@@ -427,6 +433,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       viewportEnv.isIOSLiquidGlass,
       viewportEnv.isIPad,
       viewportEnv.isMobileSafari,
+      weChatViewportExcludesAccessory,
     );
   const reserveFloatingAccessorySpace = floatingCard && needsAccessoryClearance;
   const needsPanelAccessoryClearance =
@@ -495,7 +502,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
         <div
           aria-hidden="true"
           className="absolute inset-x-0 top-full flex justify-center bg-black/50 pointer-events-none"
-          style={{ height: '100vh' }}
+          style={{ height: '180px' }}
         >
           {skirtMetrics.showPanelSkirt && (
             <div

@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import {
   clearSafariKeyboardViewportState,
+  clearWeChatKeyboardViewportState,
   computeModalViewportLayout,
   detectViewportEnvironment,
   hasIOSFilePickerOpenedInSession,
   isIOSAccessoryInsetRecovered,
   isSafariViewportExcludingAccessory,
+  isWeChatViewportExcludingAccessory,
   recordIOSKeyboardHeightDrop,
   recordSafariKeyboardViewport,
+  recordWeChatKeyboardViewport,
   subscribeIOSFilePickerOpened,
   subscribeSafariViewportExcludesAccessory,
+  subscribeWeChatViewportExcludesAccessory,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
 import { isEditableActiveElement, isEditableElement } from './useWeChatKeyboardScrollReset';
@@ -47,6 +51,18 @@ export function useSafariViewportExcludesAccessory(): boolean {
   return useSyncExternalStore(
     subscribeSafariViewportExcludesAccessory,
     isSafariViewportExcludingAccessory,
+    () => false,
+  );
+}
+
+/**
+ * Reactively tracks whether iOS 26+ WeChat WKWebView's keyboard-open `visualViewport` already
+ * ends above the floating (^ v ✓) accessory capsule.
+ */
+export function useWeChatViewportExcludesAccessory(): boolean {
+  return useSyncExternalStore(
+    subscribeWeChatViewportExcludesAccessory,
+    isWeChatViewportExcludingAccessory,
     () => false,
   );
 }
@@ -103,7 +119,10 @@ export function useVisualViewportLock({
     const vv = window.visualViewport;
     let rafId = 0;
     let blurRecoveryTimer: number | null = null;
+    let focusUnlockFallbackTimer: number | null = null;
     let forceKeyboardClosed = false;
+    let stuckForceCloseMetrics: { height: number; offsetTop: number } | null = null;
+    let pendingFocusUnlock = false;
     const activeTimers = new Set<number>();
     const weChatResetTimers = new Set<number>();
     let lastAppliedLock = false;
@@ -113,10 +132,26 @@ export function useVisualViewportLock({
     const env = detectViewportEnvironment();
     const isSafariTab = env.container === 'ios26-safari';
     const isIOS26Pwa = env.container === 'ios26-pwa';
+    const isIOS26WeChat = env.container === 'ios26-wechat';
     const isIOSWeChat = env.isIOS && env.isWeChat;
     const SAFARI_SETTLE_MS = 250;
+    const FOCUS_UNLOCK_FALLBACK_MS = 240;
     let safariSampleHeight = -1;
     let safariSampleSince = 0;
+
+    const clearFocusUnlockFallbackTimer = () => {
+      if (focusUnlockFallbackTimer !== null) {
+        window.clearTimeout(focusUnlockFallbackTimer);
+        focusUnlockFallbackTimer = null;
+      }
+    };
+
+    const clearStuckForceClose = () => {
+      forceKeyboardClosed = false;
+      pendingFocusUnlock = false;
+      stuckForceCloseMetrics = null;
+      clearFocusUnlockFallbackTimer();
+    };
 
     const scheduleTimer = (fn: () => void, delayMs: number): number => {
       const id = window.setTimeout(() => {
@@ -198,15 +233,29 @@ export function useVisualViewportLock({
       }
 
       const visualHeight = vv?.height ?? curH;
+      const visualOffsetTop = vv?.offsetTop ?? 0;
       const rawNext = computeModalViewportLayout({
         layoutHeight: curH,
         visualHeight,
-        visualOffsetTop: vv?.offsetTop ?? 0,
+        visualOffsetTop,
         baselineHeight: baselineHeightRef.current,
       });
 
-      if (!rawNext.isKeyboardOpen || isEditableActiveElement()) {
-        forceKeyboardClosed = false;
+      if (!rawNext.isKeyboardOpen) {
+        clearStuckForceClose();
+      } else if (forceKeyboardClosed && pendingFocusUnlock && isEditableActiveElement()) {
+        // After post-PHPicker forced keyboard-close, wait until visualViewport genuinely changes
+        // (or the fallback timer fires) before unlocking, preventing frame-0 collapse onto a stale
+        // stuck visualViewport height that flashes a blank curtain sliding up across the screen.
+        const viewportMoved =
+          !stuckForceCloseMetrics ||
+          Math.abs(visualHeight - stuckForceCloseMetrics.height) > 4 ||
+          Math.abs(visualOffsetTop - stuckForceCloseMetrics.offsetTop) > 4;
+        if (viewportMoved) {
+          clearStuckForceClose();
+        }
+      } else if (isEditableActiveElement() && !stuckForceCloseMetrics) {
+        clearStuckForceClose();
       }
 
       const next: ModalViewportLayout = forceKeyboardClosed
@@ -220,6 +269,14 @@ export function useVisualViewportLock({
 
       if (isIOS26Pwa && next.isKeyboardOpen) {
         recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight, true);
+      }
+
+      if (isIOS26WeChat) {
+        if (next.isKeyboardOpen) {
+          recordWeChatKeyboardViewport(vv?.width ?? curW, baselineHeightRef.current, visualHeight);
+        } else {
+          clearWeChatKeyboardViewportState();
+        }
       }
 
       if (isSafariTab) {
@@ -284,13 +341,27 @@ export function useVisualViewportLock({
     const handleFocusIn = () => {
       clearBlurRecoveryTimer();
       clearWeChatResetTimers();
-      forceKeyboardClosed = false;
+      if (forceKeyboardClosed && stuckForceCloseMetrics) {
+        pendingFocusUnlock = true;
+        clearFocusUnlockFallbackTimer();
+        focusUnlockFallbackTimer = window.setTimeout(() => {
+          focusUnlockFallbackTimer = null;
+          if (isEditableActiveElement()) {
+            clearStuckForceClose();
+            schedule();
+          }
+        }, FOCUS_UNLOCK_FALLBACK_MS);
+      } else {
+        clearStuckForceClose();
+      }
       scheduleFocusSync();
     };
 
     const handleFocusOut = (event: FocusEvent) => {
       scheduleFocusSync();
       clearBlurRecoveryTimer();
+      clearFocusUnlockFallbackTimer();
+      pendingFocusUnlock = false;
       if (isIOSWeChat && (isEditableElement(event.target) || prevKeyboardOpenRef.current)) {
         // iOS WeChat WKWebView can leave its native scroll container offset after keyboard
         // dismissal (white bottom strip / shifted tap targets); reset once focus leaves inputs.
@@ -304,9 +375,16 @@ export function useVisualViewportLock({
         blurRecoveryTimer = null;
         if (!isEditableActiveElement() && prevKeyboardOpenRef.current) {
           forceKeyboardClosed = true;
+          stuckForceCloseMetrics = {
+            height: vv?.height ?? window.innerHeight,
+            offsetTop: vv?.offsetTop ?? 0,
+          };
+          pendingFocusUnlock = false;
+          if (env.isIOS) {
+            window.scrollTo(0, 0);
+          }
           schedule();
-        }
-        if (isIOSWeChat && !isEditableActiveElement()) {
+        } else if (isIOSWeChat && !isEditableActiveElement()) {
           window.scrollTo(0, 0);
         }
       }, 420);
@@ -331,6 +409,7 @@ export function useVisualViewportLock({
     return () => {
       scheduleFocusSyncRef.current = null;
       clearBlurRecoveryTimer();
+      clearFocusUnlockFallbackTimer();
       clearWeChatResetTimers();
       if (isIOSWeChat && prevKeyboardOpenRef.current && !isEditableActiveElement()) {
         window.scrollTo(0, 0);

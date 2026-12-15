@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
@@ -7,35 +7,18 @@ import {
   EyeOff,
   ImagePlus,
   Lightbulb,
-  RefreshCw,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
-import {
-  useIOSAccessoryInsetRecovered,
-  useSafariViewportExcludesAccessory,
-  useIOSFilePickerOpened,
-  useVisualViewportLock,
-} from '../hooks/useVisualViewportLock';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
-import {
-  composerInteractionReducer,
-  createInitialComposerInteractionState,
-  isComposerExpandedState,
-  shouldBlockOverlayDismiss,
-  type ComposerDraftContext,
-} from '../lib/composerState';
+import { shouldBlockOverlayDismiss } from '../lib/composerState';
 import type { ShowToastFn } from '../lib/toast';
 import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
-import {
-  computeComposerViewportPlacement,
-  detectViewportEnvironment,
-} from '../lib/visualViewport';
+import { detectViewportEnvironment } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
   getCommentInputPlaceholder,
@@ -61,7 +44,11 @@ import type {
   PublicPlayer,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
-import { CommentComposerImageStrip, CommentImageGrid } from './CommentImageGrid';
+import { CommentImageGrid } from './CommentImageGrid';
+import {
+  DetailCommentComposerModal,
+  type DetailReplyTarget,
+} from './DetailCommentComposerModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
@@ -95,12 +82,6 @@ interface PlayerDetailSheetProps {
   onAskAiAboutPlayer?: (player: PlayerSummary) => void;
   backLabel?: string;
 }
-
-const ASSIST_STYLE_BADGE_CLASSES: Record<AiCommentAssistOption['style'], string> = {
-  夸夸: 'bg-[#FEF0F0] text-[#C60100]',
-  整活: 'bg-[#FFF4E5] text-[#C25E00]',
-  锐评: 'bg-[#EEF2FF] text-[#3730A3]',
-};
 
 function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
   const cleanAddition = addition.trim();
@@ -186,39 +167,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const allCommentsSectionRef = useRef<HTMLElement | null>(null);
   const lastHandledFocusSeqRef = useRef<number>(0);
 
-  // VisualViewport keyboard synchronization via direct DOM updates (zero React re-renders during scroll)
   const viewportEnv = useMemo(() => detectViewportEnvironment(), []);
-  const filePickerOpened = useIOSFilePickerOpened();
-  const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
-  const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
-  const backdropRef = useRef<HTMLDivElement | null>(null);
-  const { isKeyboardOpen, triggerViewportSync } = useVisualViewportLock({
-    backdropRef,
-  });
-  const composerPlacement = useMemo(
-    () =>
-      computeComposerViewportPlacement({
-        isKeyboardOpen,
-        isIOS: viewportEnv.isIOS,
-        isWeChat: viewportEnv.isWeChat,
-        isStandalone: viewportEnv.isStandalone,
-        isIOSLiquidGlass: viewportEnv.isIOSLiquidGlass,
-        isIPad: viewportEnv.isIPad,
-        isMobileSafari: viewportEnv.isMobileSafari,
-        filePickerOpened,
-        accessoryInsetRecovered,
-        safariViewportExcludesAccessory,
-        restingMinPx: 8,
-        keyboardMinPx: 8,
-      }),
-    [
-      isKeyboardOpen,
-      viewportEnv,
-      filePickerOpened,
-      accessoryInsetRecovered,
-      safariViewportExcludesAccessory,
-    ],
-  );
+  const composerViewportSyncRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let raf2 = 0;
@@ -233,23 +183,15 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     };
   }, []);
 
-  // Sticky bottom composer state (handles both top-level comments & nested replies)
+  // Comment & reply draft state (lifted here so closing the floating composer card preserves unsent drafts)
+  const [composerModalOpen, setComposerModalOpen] = useState(false);
+  const [composerAutoFocus, setComposerAutoFocus] = useState(true);
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<CommentImageRecord[]>([]);
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
   const [commentAnonymous, setCommentAnonymous] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [isComposing, setIsComposing] = useState(false);
-  const [composerInteraction, dispatchComposer] = useReducer(
-    composerInteractionReducer,
-    undefined,
-    createInitialComposerInteractionState,
-  );
-  const [replyTarget, setReplyTarget] = useState<{
-    commentId: string;
-    replyToUserId?: string;
-    replyToNickname: string;
-  } | null>(null);
+  const [replyTarget, setReplyTarget] = useState<DetailReplyTarget | null>(null);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [deleteTarget, setDeleteTarget] = useState<{
     kind: 'comment' | 'reply';
@@ -273,10 +215,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [aiAssistError, setAiAssistError] = useState<string | null>(null);
   const [aiAssistResult, setAiAssistResult] = useState<AiCommentAssistResponse | null>(null);
   const [aiAssistKey, setAiAssistKey] = useState<string | null>(null);
-  const footerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const footerReleaseTimerRef = useRef<number | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const aiAssistReqSeqRef = useRef(0);
   const inFlightLikesRef = useRef<Set<string>>(new Set());
@@ -287,31 +227,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const canModerateComments = canDeleteComment(currentUser);
   const isSelfCard = Boolean(currentUser && currentUser.id === player.id);
 
-  const draftContext: ComposerDraftContext = {
-    hasText: composerText.length > 0,
-    imageCount: composerImages.length,
-    uploadingImageCount,
-    hasReplyTarget: Boolean(replyTarget),
-    aiAssistOpen,
-  };
-  const draftContextRef = useRef<ComposerDraftContext>(draftContext);
-  draftContextRef.current = draftContext;
-
-  const isComposerExpanded = isComposerExpandedState(composerInteraction, draftContext);
-
-  const dismissBlockedRef = useRef(false);
-  dismissBlockedRef.current = shouldBlockOverlayDismiss(composerInteraction, {
-    submitting: submittingComment,
-    uploadingImageCount,
-  });
-  useOverlayBackGuard(true, onClose, () => !dismissBlockedRef.current);
-
-  const handleImagePickStart = useCallback(() => {
-    dispatchComposer({ type: 'IMAGE_PICK_START' });
-  }, []);
   // Dismiss any iOS auto-restored keyboard right after the photo picker closes so the user gets
-  // a clean view of their attached thumbnail before choosing to send or type; when they tap to
-  // type next, `markIOSFilePickerOpened` keeps the composer lifted above the (^ v ✓) bar.
+  // a clean view of their attached thumbnail inside the centered floating card before typing/sending.
   const dismissRestoredKeyboardAfterPick = useCallback(() => {
     if (!viewportEnv.isIOS) return;
     const input = inputRef.current;
@@ -319,76 +236,43 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       input.blur();
     }
   }, [viewportEnv.isIOS]);
-  const handleImagePickChange = useCallback(() => {
-    dispatchComposer({ type: 'IMAGE_PICK_CHANGE' });
-    dismissRestoredKeyboardAfterPick();
-  }, [dismissRestoredKeyboardAfterPick]);
-  const handleImagePickCancel = useCallback(() => {
-    dispatchComposer({ type: 'IMAGE_PICK_CANCEL' });
-    dismissRestoredKeyboardAfterPick();
-  }, [dismissRestoredKeyboardAfterPick]);
 
-  const { triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
-    fileInputRef,
-    onPickStart: handleImagePickStart,
-    onPickChange: handleImagePickChange,
-    onPickCancel: handleImagePickCancel,
-    onViewportResync: triggerViewportSync,
-  });
-
-  const clearFooterReleaseTimer = useCallback(() => {
-    if (footerReleaseTimerRef.current !== null) {
-      window.clearTimeout(footerReleaseTimerRef.current);
-      footerReleaseTimerRef.current = null;
-    }
+  const triggerComposerViewportSync = useCallback(() => {
+    composerViewportSyncRef.current?.();
   }, []);
 
-  const handleFooterPressStart = useCallback(() => {
-    clearFooterReleaseTimer();
-    dispatchComposer({ type: 'FOOTER_POINTER_DOWN', draft: draftContextRef.current });
-    // Safety auto-release if native OS picker/gesture swallows pointerup/touchend
-    footerReleaseTimerRef.current = window.setTimeout(() => {
-      footerReleaseTimerRef.current = null;
-      dispatchComposer({ type: 'FOOTER_POINTER_RELEASE' });
-    }, 600);
-  }, [clearFooterReleaseTimer]);
+  const { isPickingImage, triggerFilePick, markFileChangeHandled } = useImagePickerGuard({
+    fileInputRef,
+    onPickChange: dismissRestoredKeyboardAfterPick,
+    onPickCancel: dismissRestoredKeyboardAfterPick,
+    onViewportResync: triggerComposerViewportSync,
+  });
 
-  const handleFooterPressEnd = useCallback(() => {
-    clearFooterReleaseTimer();
-    // Hold shield briefly across iOS's blur -> click handoff
-    footerReleaseTimerRef.current = window.setTimeout(() => {
-      footerReleaseTimerRef.current = null;
-      dispatchComposer({ type: 'FOOTER_POINTER_RELEASE' });
-    }, 140);
-  }, [clearFooterReleaseTimer]);
-
-  useEffect(() => {
-    if (!isComposerExpanded) return;
-    const handleDocPointerDown = (e: PointerEvent) => {
-      const footer = footerRef.current;
-      if (footer && footer.contains(e.target as Node)) return;
-      dispatchComposer({ type: 'OUTSIDE_POINTER_DOWN', draft: draftContextRef.current });
-    };
-    document.addEventListener('pointerdown', handleDocPointerDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', handleDocPointerDown, true);
-    };
-  }, [isComposerExpanded]);
+  const composerDismissBlocked = shouldBlockOverlayDismiss(
+    { isPickingImage },
+    {
+      submitting: submittingComment,
+      uploadingImageCount,
+    },
+  );
+  const detailDismissBlockedRef = useRef(false);
+  detailDismissBlockedRef.current = composerModalOpen || composerDismissBlocked;
+  useOverlayBackGuard(true, onClose, () => !detailDismissBlockedRef.current);
 
   useEffect(() => {
     return () => {
-      clearFooterReleaseTimer();
       if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
     };
-  }, [clearFooterReleaseTimer]);
+  }, []);
 
   useEffect(() => {
+    setComposerModalOpen(false);
+    setComposerAutoFocus(true);
     setReplyTarget(null);
     setComposerText('');
     setComposerImages([]);
     setUploadingImageCount(0);
-    dispatchComposer({ type: 'RESET' });
     setExpandedThreads({});
     setDeleteTarget(null);
     setOptimisticMyStars(null);
@@ -410,12 +294,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     ? `回复 @${replyTarget.replyToNickname}...`
     : getCommentInputPlaceholder(player.id, currentDate);
 
-  useAutoResizeTextarea({
-    textareaRef: inputRef,
-    value: composerText,
-    minHeight: isComposerExpanded ? 44 : 36,
-    maxHeight: isComposerExpanded ? (isKeyboardOpen ? 76 : 104) : 36,
-  });
+  const openFloatingComposer = useCallback(
+    (autoFocus: boolean) => {
+      if (!currentUser) {
+        onRequireAuth();
+        return;
+      }
+      setComposerAutoFocus(autoFocus);
+      setComposerModalOpen(true);
+    },
+    [currentUser, onRequireAuth],
+  );
 
   const displayMyStars = optimisticMyStars !== null ? optimisticMyStars : player.myStars;
 
@@ -743,6 +632,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     effectiveShowAiCommentAssist,
     currentUser,
     aiAssistOpen,
+    composerModalOpen,
     playerId: player.id,
     displayMyStars,
     aiAssistResult,
@@ -755,6 +645,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     effectiveShowAiCommentAssist,
     currentUser,
     aiAssistOpen,
+    composerModalOpen,
     playerId: player.id,
     displayMyStars,
     aiAssistResult,
@@ -771,10 +662,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       ctx.onRequireAuth();
       return;
     }
-    if (ctx.aiAssistOpen) {
+    if (ctx.aiAssistOpen && ctx.composerModalOpen) {
       setAiAssistOpen(false);
       return;
     }
+    setComposerAutoFocus(false);
+    setComposerModalOpen(true);
     setAiAssistOpen(true);
     track('ai_comment_assist_open', {
       player_id: ctx.playerId,
@@ -813,6 +706,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     track('rating_quicktag_use', { surface: 'detail', tag });
     setComposerText((prev) => appendShortTagToComposer(prev, tag, 240));
     setAiAssistOpen(false);
+    setComposerAutoFocus(true);
+    setComposerModalOpen(true);
     window.requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
@@ -913,16 +808,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       replyToUserId: toUserId,
       replyToNickname: toNickname,
     });
-    const input = inputRef.current;
-    if (input) {
-      input.focus();
-      const end = input.value.length;
-      try {
-        input.setSelectionRange(end, end);
-      } catch {
-        // Ignore non-selectable input edge cases
-      }
-    }
+    setComposerAutoFocus(true);
+    setComposerModalOpen(true);
   };
 
   const toggleThreadExpanded = (commentId: string) => {
@@ -938,6 +825,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       onToast(`每条最多上传 ${COMMENT_IMAGE_MAX_COUNT} 张配图`);
       return;
     }
+    if (!composerModalOpen) {
+      setComposerAutoFocus(false);
+      setComposerModalOpen(true);
+    }
     // Never call inputRef.current?.blur() before opening the OS photo picker:
     // invoke fileInput.click() directly inside the native user click gesture.
     triggerFilePick();
@@ -948,7 +839,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const hasFiles = Boolean(files && files.length > 0);
     markFileChangeHandled(hasFiles);
     if (!files || files.length === 0) {
-      triggerViewportSync();
+      triggerComposerViewportSync();
       return;
     }
     const remaining = Math.max(
@@ -958,7 +849,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     const batchCount = Math.min(files.length, remaining);
     if (batchCount <= 0) {
       e.target.value = '';
-      triggerViewportSync();
+      triggerComposerViewportSync();
       return;
     }
     setUploadingImageCount((c) => c + batchCount);
@@ -973,12 +864,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     } finally {
       setUploadingImageCount((c) => Math.max(0, c - batchCount));
       e.target.value = '';
-      triggerViewportSync();
+      triggerComposerViewportSync();
     }
   };
 
-  const handleSubmitComposer = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmitComposer = async (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -1020,8 +911,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setReplyTarget(null);
         setComposerText('');
         setComposerImages([]);
-        dispatchComposer({ type: 'SUBMIT_SUCCESS' });
         inputRef.current?.blur();
+        setComposerModalOpen(false);
         onToast(
           isAnon
             ? `已匿名回复 ${targetReply.replyToNickname}`
@@ -1035,8 +926,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         setComposerText('');
         setComposerImages([]);
         setAiAssistOpen(false);
-        dispatchComposer({ type: 'SUBMIT_SUCCESS' });
         inputRef.current?.blur();
+        setComposerModalOpen(false);
         onToast(isAnon ? '匿名评论已发布' : '评论已发布');
       }
     } catch (err) {
@@ -1435,7 +1326,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
   const sheetNode = (
     <div
-      ref={backdropRef}
       className="fixed inset-0 z-[55] flex justify-center bg-black/45 overscroll-none"
       role="dialog"
       aria-modal="true"
@@ -1446,18 +1336,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         willChange: isEntered ? 'auto' : 'opacity',
       }}
     >
-      {isKeyboardOpen && (
-        // iOS 26 Safari: the locked backdrop ends at visualViewport bottom, but the floating URL
-        // pill + (^ v ✓) bar above the keyboard are translucent, so the page behind would show
-        // through between the composer and the keyboard. Extend a solid white panel below.
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-full flex justify-center bg-black/45 pointer-events-none"
-          style={{ height: '100vh' }}
-        >
-          <div className="w-full max-w-[480px] h-full bg-white" />
-        </div>
-      )}
       <div
         data-overlay-page="true"
         className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu"
@@ -1468,11 +1346,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         }}
       >
         {/* Fixed Detail Header anchored at top:0 */}
-        <header
-          className={`absolute top-0 inset-x-0 z-[58] border-b border-[#F0F2F5] pt-safe ${
-            isKeyboardOpen ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
-          }`}
-        >
+        <header className="absolute top-0 inset-x-0 z-[58] border-b border-[#F0F2F5] pt-safe bg-white/95 backdrop-blur-md">
           <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
@@ -1686,11 +1560,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 data-testid="detail-all-comments"
                 className="pb-4 bg-white [overflow-anchor:none]"
               >
-                <div
-                  className={`sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 ${
-                    isKeyboardOpen ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
-                  }`}
-                >
+                <div className="sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 bg-white/95 backdrop-blur-md">
                   <div className="flex items-center gap-1 min-w-0">
                     {renderSectionCountHeading('全部回复', effectiveComments.length)}
                   </div>
@@ -1730,28 +1600,23 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           )}
         </div>
 
-        {/* Sticky Bottom Comment & Reply Composer Bar (always docked in flex flow with solid bg-white so scrolled content never leaks underneath) */}
+        {/* Resting Compact Comment Trigger Footer (tapping opens centered floating composer card above keyboard) */}
         <footer
-          ref={footerRef}
-          data-composer-floating="false"
-          onPointerDownCapture={handleFooterPressStart}
-          onTouchStartCapture={handleFooterPressStart}
-          onPointerUpCapture={handleFooterPressEnd}
-          onPointerCancelCapture={handleFooterPressEnd}
-          onTouchEndCapture={handleFooterPressEnd}
-          onTouchCancelCapture={handleFooterPressEnd}
-          className={`shrink-0 max-h-[calc(100%-52px-env(safe-area-inset-top,0px))] overflow-y-auto no-scrollbar overscroll-y-contain bg-white border-t border-[#ECEEF2] px-3 ${
-            isKeyboardOpen ? 'pt-1.5' : 'pt-2'
-          }`}
+          data-composer-trigger="true"
+          className="shrink-0 bg-white border-t border-[#ECEEF2] px-3 pt-2"
           style={{
-            paddingBottom: composerPlacement.paddingBottom,
+            paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))',
           }}
         >
           {replyTarget && (
             <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-[#F5F5F7] flex items-center justify-between gap-2 text-xs">
-              <span className="text-[#4B5563] truncate">
-                正在回复 <strong className="text-[#141518]">@{replyTarget.replyToNickname}</strong>
-              </span>
+              <button
+                type="button"
+                onClick={() => openFloatingComposer(true)}
+                className="text-[#4B5563] truncate text-left flex-1 min-w-0"
+              >
+                草稿回复 <strong className="text-[#141518]">@{replyTarget.replyToNickname}</strong>
+              </button>
               <button
                 type="button"
                 onClick={() => setReplyTarget(null)}
@@ -1763,92 +1628,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             </div>
           )}
 
-          {/* Inline 3-Option AI Comment Assist Bar */}
-          {effectiveShowAiCommentAssist && aiAssistOpen && !replyTarget && (
-            <div
-              data-testid="detail-ai-assist-panel"
-              className="mb-2 rounded-xl border border-[#F3DADA] bg-[#FFFBFB] px-2.5 py-2 space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C60100]">
-                  <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>AI 帮写熟人短评</span>
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={aiAssistLoading}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void fetchAiCommentAssist(true)}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6B7280] hover:text-[#C60100] hover:bg-[#FEF0F0] transition-colors disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`w-3 h-3 ${aiAssistLoading ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>换一批</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="收起 AI 帮写"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setAiAssistOpen(false)}
-                    className="p-0.5 text-[#9CA3AF] hover:text-[#141518]"
-                  >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {aiAssistLoading ? (
-                <div className="space-y-1.5" aria-busy="true" aria-label="AI 正在生成短评建议">
-                  {[0, 1, 2].map((idx) => (
-                    <div
-                      key={idx}
-                      className="h-7 rounded-lg bg-[#F5EAEA]/80 animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : aiAssistError ? (
-                <div className="flex items-center justify-between gap-2 py-1 text-[11.5px] text-[#6B7280]">
-                  <span className="truncate">{aiAssistError}</span>
-                  <button
-                    type="button"
-                    onClick={() => void fetchAiCommentAssist(true)}
-                    className="text-[#C60100] font-semibold shrink-0 hover:underline"
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {(aiAssistResult?.options ?? []).slice(0, 3).map((opt, idx) => (
-                    <button
-                      key={`${opt.style}-${idx}-${opt.text}`}
-                      type="button"
-                      data-testid={`ai-assist-option-${idx}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => handlePickAiAssistOption(opt)}
-                      className="w-full px-2 py-1.5 rounded-lg bg-white hover:bg-[#FEF5F5] border border-[#F2E6E6] flex items-center gap-2 text-left active:scale-[0.99] transition-colors"
-                    >
-                      <span
-                        className={`px-1.5 py-[2px] rounded text-[10px] font-bold leading-none shrink-0 ${
-                          ASSIST_STYLE_BADGE_CLASSES[opt.style] ?? 'bg-[#F3F4F6] text-[#4B5563]'
-                        }`}
-                      >
-                        {opt.style}
-                      </span>
-                      <span className="text-[12.5px] font-medium text-[#1F2937] truncate min-w-0 flex-1">
-                        {opt.text}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Persistent Single-Line Short Quick Tags + Fixed AI Assist Chip (stably mounted while typing) */}
+          {/* Persistent Single-Line Short Quick Tags + AI Assist Chip */}
           {!replyTarget && (
             <SingleLineQuickTagsBar
               tags={quickTags}
@@ -1862,18 +1642,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             />
           )}
 
-          {/* Selected Comment/Reply Image Strip */}
-          <CommentComposerImageStrip
-            images={composerImages}
-            uploadingCount={uploadingImageCount}
-            disabled={submittingComment}
-            compact={isKeyboardOpen}
-            onRemove={(filename) =>
-              setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
-            }
-            onTriggerAdd={handleTriggerImagePick}
-          />
-
           <input
             ref={fileInputRef}
             type="file"
@@ -1883,201 +1651,123 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
             onChange={handleImageFileChange}
           />
 
-          <form
-            onSubmit={handleSubmitComposer}
-            className={isComposerExpanded ? (isKeyboardOpen ? 'space-y-1.5' : 'space-y-2') : 'flex items-center gap-1.5'}
-          >
-            <label htmlFor="hupu-comment-composer" className="sr-only">
-              {replyTarget
-                ? `回复 ${replyTarget.replyToNickname}`
-                : `评论 ${player.nickname}`}
-            </label>
-            <div className="relative flex-1 min-w-0 flex items-center">
-              <textarea
-                ref={inputRef}
-                id="hupu-comment-composer"
-                rows={1}
-                value={composerText}
-                aria-placeholder={composerPlaceholder}
-                placeholder=""
-                onFocus={() => {
-                  if (!currentUser) {
-                    onRequireAuth();
-                    return;
-                  }
-                  dispatchComposer({ type: 'FOCUS' });
-                }}
-                onBlur={() => {
-                  dispatchComposer({ type: 'BLUR', draft: draftContextRef.current });
-                  setIsComposing(false);
-                }}
-                onCompositionStart={() => setIsComposing(true)}
-                onCompositionEnd={() => setIsComposing(false)}
-                onChange={(e) => {
-                  setComposerText(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleSubmitComposer(e);
-                  }
-                }}
-                maxLength={240}
-                className={`w-full min-w-0 pl-3.5 ${
-                  composerText.length > 0 ? 'pr-8' : 'pr-3.5'
-                } border text-[#141518] resize-none overflow-y-auto focus:outline-none transition-colors ${
-                  isComposerExpanded
-                    ? `min-h-[44px] ${
-                        isKeyboardOpen ? 'max-h-[76px]' : 'max-h-[104px]'
-                      } py-2.5 rounded-[14px] bg-white border-[#C60100]/45 text-[14.5px] leading-[1.45]`
-                    : 'h-[36px] min-h-[36px] max-h-[36px] py-[8px] rounded-[18px] bg-[#F5F6F8] border-transparent text-[13px] leading-[1.45] overflow-hidden'
-                }`}
-              />
-              {composerText.length === 0 && !isComposing && (
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none select-none absolute left-3.5 right-3.5 text-[#9CA3AF] truncate whitespace-nowrap leading-[1.45] ${
-                    isComposerExpanded
-                      ? 'top-2.5 text-[14.5px]'
-                      : 'top-1/2 -translate-y-1/2 text-[13px]'
-                  }`}
-                >
-                  {composerPlaceholder}
-                </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="detail-composer-trigger"
+              onClick={() => openFloatingComposer(true)}
+              aria-label={
+                replyTarget ? `回复 ${replyTarget.replyToNickname}` : `评论 ${player.nickname}`
+              }
+              className="flex-1 min-w-0 h-[36px] px-3.5 rounded-[18px] bg-[#F5F6F8] hover:bg-[#ECEEF2] active:bg-[#E5E7EB] text-left text-[13px] leading-[1.45] truncate transition-colors"
+            >
+              {composerText.length > 0 ? (
+                <span className="text-[#141518]">{composerText}</span>
+              ) : (
+                <span className="text-[#9CA3AF]">{composerPlaceholder}</span>
               )}
-              {composerText.length > 0 && (
-                <button
-                  type="button"
-                  data-testid="detail-composer-clear-btn"
-                  aria-label="清空输入内容"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setComposerText('');
-                    inputRef.current?.focus();
-                  }}
-                  className={`absolute right-2 w-5 h-5 rounded-full bg-[#D1D5DB]/85 hover:bg-[#9CA3AF] active:scale-90 text-white flex items-center justify-center transition-colors ${
-                    isComposerExpanded ? 'top-2.5' : 'top-1/2 -translate-y-1/2'
-                  }`}
-                >
-                  <X className="w-3 h-3 stroke-[2.5]" aria-hidden="true" />
-                </button>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTriggerImagePick}
+              disabled={
+                submittingComment ||
+                composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
+              }
+              aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
+              className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors disabled:opacity-40 ${
+                composerImages.length > 0
+                  ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
+                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              <ImagePlus className="w-4 h-4 shrink-0" />
+              {composerImages.length > 0 && (
+                <span className="text-[11px] tabular-nums">{composerImages.length}</span>
               )}
-            </div>
+            </button>
 
-            {isComposerExpanded ? (
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={handleTriggerImagePick}
-                    disabled={
-                      submittingComment ||
-                      composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
-                    }
-                    aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
-                    className={`h-8 px-2.5 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors disabled:opacity-40 ${
-                      composerImages.length > 0
-                        ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
-                        : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-                    }`}
-                  >
-                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-                    <span className="tabular-nums">
-                      {composerImages.length > 0
-                        ? `配图 ${composerImages.length}/${COMMENT_IMAGE_MAX_COUNT}`
-                        : '配图'}
-                    </span>
-                  </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={commentAnonymous}
+              aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
+              onClick={() => setCommentAnonymous((v) => !v)}
+              className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+                commentAnonymous
+                  ? 'border-[#141518] bg-[#141518] text-white'
+                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+              }`}
+            >
+              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+              <span>匿名</span>
+            </button>
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={commentAnonymous}
-                    aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setCommentAnonymous((v) => !v)}
-                    className={`h-8 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
-                      commentAnonymous
-                        ? 'border-[#141518] bg-[#141518] text-white'
-                        : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-                    }`}
-                  >
-                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                    <span>匿名</span>
-                  </button>
-
-                  <span className="text-[11px] text-[#9CA3AF] tabular-nums pl-0.5">
-                    {composerText.length}/240
-                  </span>
-                </div>
-
-                <button
-                  type="submit"
-                  onMouseDown={(e) => e.preventDefault()}
-                  disabled={
-                    submittingComment ||
-                    uploadingImageCount > 0 ||
-                    (!composerText.trim() && composerImages.length === 0)
-                  }
-                  className="h-8 px-4 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-[13px] font-semibold shrink-0 transition-colors disabled:opacity-45"
-                >
-                  {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
-                </button>
-              </div>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={handleTriggerImagePick}
-                  disabled={
-                    submittingComment ||
-                    composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
-                  }
-                  aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
-                  className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-40 ${
-                    composerImages.length > 0
-                      ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
-                      : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-                  }`}
-                >
-                  <ImagePlus className="w-4 h-4 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={commentAnonymous}
-                  aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setCommentAnonymous((v) => !v)}
-                  className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
-                    commentAnonymous
-                      ? 'border-[#141518] bg-[#141518] text-white'
-                      : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-                  }`}
-                >
-                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                  <span>匿名</span>
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={
-                    submittingComment ||
-                    uploadingImageCount > 0 ||
-                    (!composerText.trim() && composerImages.length === 0)
-                  }
-                  className="h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-colors disabled:opacity-45"
-                >
-                  {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
-                </button>
-              </>
-            )}
-          </form>
+            <button
+              type="button"
+              disabled={submittingComment || uploadingImageCount > 0}
+              onClick={(e) => {
+                if (composerText.trim() || composerImages.length > 0) {
+                  void handleSubmitComposer(e);
+                } else {
+                  openFloatingComposer(true);
+                }
+              }}
+              className={`h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-colors ${
+                !composerText.trim() && composerImages.length === 0 ? 'opacity-45' : ''
+              } disabled:opacity-45`}
+            >
+              {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
+            </button>
+          </div>
         </footer>
       </div>
+
+      {/* Centered Floating Comment/Reply Composer Card (immune to iOS 26 bottom (^ v ✓) overlap & white wall) */}
+      {composerModalOpen && (
+        <DetailCommentComposerModal
+          playerNickname={player.nickname}
+          placeholder={composerPlaceholder}
+          autoFocus={composerAutoFocus}
+          text={composerText}
+          images={composerImages}
+          uploadingImageCount={uploadingImageCount}
+          anonymous={commentAnonymous}
+          submitting={submittingComment}
+          dismissDisabled={composerDismissBlocked}
+          replyTarget={replyTarget}
+          quickTags={quickTags}
+          shuffleSpin={shuffleSpin}
+          quickTagsAiAssist={quickTagsAiAssist}
+          showAiCommentAssist={effectiveShowAiCommentAssist}
+          aiAssistOpen={aiAssistOpen}
+          aiAssistLoading={aiAssistLoading}
+          aiAssistError={aiAssistError}
+          aiAssistResult={aiAssistResult}
+          inputRef={inputRef}
+          viewportSyncRef={composerViewportSyncRef}
+          onChangeText={setComposerText}
+          onClearText={() => setComposerText('')}
+          onToggleAnonymous={() => setCommentAnonymous((v) => !v)}
+          onCancelReply={() => setReplyTarget(null)}
+          onShuffleQuickTags={handleShuffleQuickTags}
+          onPickQuickTag={handlePickQuickTag}
+          onRefreshAiAssist={() => void fetchAiCommentAssist(true)}
+          onCloseAiAssist={() => setAiAssistOpen(false)}
+          onPickAiAssistOption={handlePickAiAssistOption}
+          onTriggerImagePick={handleTriggerImagePick}
+          onRemoveImage={(filename) =>
+            setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
+          }
+          onSubmit={handleSubmitComposer}
+          onClose={() => {
+            if (!composerDismissBlocked) {
+              setComposerModalOpen(false);
+            }
+          }}
+        />
+      )}
 
       {/* Player Rating Card Poster Export Modal */}
       <PlayerPosterModal
