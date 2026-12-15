@@ -33,7 +33,7 @@
 ## 2. 线上环境事实基准（勿改动）
 
 - **GitHub 仓库**：`Lyonoo1/YQHP`（默认分支：`main`）
-- **线上入口**：`http://124.221.147.57/yqhp/`（Nginx 反代到 `127.0.0.1:3108`，子路径 `BASE_PATH=/yqhp`）
+- **线上入口**：`https://petpalapp.cn/yqhp/`（Nginx 反代到 `127.0.0.1:3108`，子路径 `BASE_PATH=/yqhp`）
 - **Webhook 入口**：`http://124.221.147.57/yqhp-deploy-hook`（独立 PM2 进程 `yqhp-webhook`，监听 `127.0.0.1:3109`，配置与密钥在 `/home/ubuntu/yqhp-webhook/.env` 权限 `600`，日志在 `/home/ubuntu/yqhp-webhook/last-run.log`）
 - **服务器**：腾讯云 `ubuntu@124.221.147.57`，代码目录 `/home/ubuntu/yqhp`，PM2 单实例 `fork` 进程名 `yqhp`（`ecosystem.config.cjs` 已配置 `NODE_OPTIONS=--disable-warning=ExperimentalWarning`）
 - **真实数据目录**：`DATA_DIR=/home/ubuntu/yqhp-data`（**不在 `~/yqhp/data/`**；SQLite WAL 双库：`yqhp.db`、`analytics/analytics.db`；独立加密主密钥 `.ai-master.key` 权限 `0600`；本地头像 `avatars/`；首次切库前的遗留 JSON/JSONL 仅作只读冷备保留，不再写入）

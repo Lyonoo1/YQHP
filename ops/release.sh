@@ -20,7 +20,7 @@ REPO_SLUG="${YQHP_REPO:-Lyonoo1/YQHP}"
 SERVER_HOST="${YQHP_SERVER_HOST:-124.221.147.57}"
 SERVER_USER="${YQHP_SERVER_USER:-ubuntu}"
 SERVER_PORT="${YQHP_SERVER_PORT:-22}"
-PUBLIC_BASE_URL="${YQHP_PUBLIC_URL:-http://${SERVER_HOST}/yqhp}"
+PUBLIC_BASE_URL="${YQHP_PUBLIC_URL:-https://petpalapp.cn/yqhp}"
 
 ACTION="${1:-deploy}"
 shift || true
@@ -96,7 +96,7 @@ can_ssh() {
 }
 
 can_webhook_health() {
-  curl -fsS --max-time 4 "${WEBHOOK_BASE_URL}/health" 2>/dev/null | grep -q '"ok":true'
+  curl --noproxy "${SERVER_HOST}" -fsS --max-time 4 "${WEBHOOK_BASE_URL}/health" 2>/dev/null | grep -q '"ok":true'
 }
 
 resolve_channel() {
@@ -343,7 +343,7 @@ webhook_signed_post() {
     process.stdout.write(`sha256=${hex}`);
   ' "$ts" "$body_json")"
 
-  curl -sS --max-time 15 -X POST \
+  curl --noproxy "${SERVER_HOST}" -sS --max-time 15 -X POST \
     -H "Content-Type: application/json" \
     -H "X-Yqhp-Timestamp: ${ts}" \
     -H "X-Yqhp-Signature-256: ${sig}" \
