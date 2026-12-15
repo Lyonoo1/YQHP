@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeComposerViewportPlacement,
   computeModalViewportLayout,
+  detectViewportEnvironment,
   getComposerKeyboardPaddingBottom,
   hasIOSFilePickerOpenedInSession,
   IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX,
@@ -147,13 +148,51 @@ test('computeComposerViewportPlacement always stays docked and reserves solid cl
     },
   );
 
-  // iOS WeChat (even after file picker) -> WebView already ends above accessory bar, compact 8px
+  // iOS 26 WeChat (both before and after file picker) -> Liquid Glass (^ v ✓) overlaps, reserve 60+8px
   assert.deepEqual(
     computeComposerViewportPlacement({
       isKeyboardOpen: true,
       isIOS: true,
       isWeChat: true,
       isStandalone: false,
+      isIOSLiquidGlass: true,
+      isIPad: false,
+      filePickerOpened: false,
+      restingMinPx: 8,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+  );
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isWeChat: true,
+      isStandalone: false,
+      isIOSLiquidGlass: true,
+      isIPad: false,
+      filePickerOpened: true,
+      restingMinPx: 8,
+    }),
+    {
+      floating: false,
+      floatingBottomOffsetPx: 0,
+      paddingBottom: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+  );
+
+  // Legacy iOS 15-18 WeChat -> compact 8px (zero extra clearance)
+  assert.deepEqual(
+    computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: true,
+      isWeChat: true,
+      isStandalone: false,
+      isIOSLiquidGlass: false,
+      isIPad: false,
       filePickerOpened: true,
       restingMinPx: 8,
     }),
@@ -222,15 +261,198 @@ test('computeComposerViewportPlacement drops Safari clearance only when safariVi
   );
 });
 
-test('needsIOSAccessoryClearance covers iOS Safari (unless URL pill excludes accessory) and iOS Standalone PWA after file picker unless recovered', () => {
+test('needsIOSAccessoryClearance enforces the 4-way isolation matrix across iOS 26, legacy iOS 15-18, iPadOS, and non-iOS', () => {
+  // iOS 26 Safari (URL-pill two-state)
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, false, true, false, true), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, true, true, false, true), false);
+
+  // iOS 26 Standalone PWA (post-picker unless recovered, unaffected by Safari URL-pill flag)
+  assert.equal(needsIOSAccessoryClearance(true, false, true, false, false, false, true, false, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, false, true, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, true, true, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, true, false, true, false, false), false);
+
+  // iOS 26 WeChat / WeCom (always true regardless of file picker, recovery, Safari flag, or bogus standalone)
+  assert.equal(needsIOSAccessoryClearance(true, true, false, false, false, false, true, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, true, false, true, true, true, true, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, true, true, false, false, false, true, false, false), true);
+
+  // iOS 26 non-Safari third-party WKWebView (Chrome iOS / QQ / Lark) -> always true, unaffected by Safari flag
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, false, true, false, false), true);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, true, true, false, false), true);
+
+  // Legacy iOS 15-18 (WeChat, Safari, PWA, WebView) -> strictly false
+  assert.equal(needsIOSAccessoryClearance(true, true, false, false, false, false, false, false, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, false, false, false, true), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, false, false, false, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, true, false, false, false, false, false), false);
+
+  // iPadOS (even on iPadOS 26 WeChat / Safari / PWA) -> strictly false
+  assert.equal(needsIOSAccessoryClearance(true, true, false, true, false, false, true, true, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, false, true, true, true), false);
+  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, false, true, true, false), false);
+
+  // Android / HarmonyOS / Desktop -> strictly false
+  assert.equal(needsIOSAccessoryClearance(false, false, false, true, false, false, false, false, false), false);
+  assert.equal(needsIOSAccessoryClearance(false, true, false, true, false, false, true, false, false), false);
+
+  // Backward-compatible 5/6-argument calls in non-browser Node runtime default to iOS 26 iPhone Safari/PWA/WeChat
   assert.equal(needsIOSAccessoryClearance(true, false, false, false, false), true);
   assert.equal(needsIOSAccessoryClearance(true, false, false, false, false, true), false);
   assert.equal(needsIOSAccessoryClearance(true, false, true, false, false), false);
   assert.equal(needsIOSAccessoryClearance(true, false, true, true, false), true);
-  assert.equal(needsIOSAccessoryClearance(true, false, true, true, false, true), true);
   assert.equal(needsIOSAccessoryClearance(true, false, true, true, true), false);
-  assert.equal(needsIOSAccessoryClearance(true, true, false, true, false), false);
+  assert.equal(needsIOSAccessoryClearance(true, true, false, false, false), true);
   assert.equal(needsIOSAccessoryClearance(false, false, false, true, false), false);
+
+  // Backward-compatible calls in non-iOS browser/jsdom runtimes still honor explicit isIOS=true,
+  // while real iOS runtimes auto-detect legacy iOS 15-18 and iPadOS when optional args are omitted.
+  const g = globalThis as Record<string, unknown>;
+  const origWindow = g.window;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origCSS = g.CSS;
+  try {
+    g.window = {};
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0', maxTouchPoints: 0 },
+    });
+    assert.equal(needsIOSAccessoryClearance(true, true, false, false, false), true);
+
+    g.CSS = { supports: () => false };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.50',
+        maxTouchPoints: 5,
+      },
+    });
+    assert.equal(needsIOSAccessoryClearance(true, true, false, false, false), false);
+
+    g.CSS = { supports: () => true };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.56',
+        maxTouchPoints: 5,
+      },
+    });
+    assert.equal(needsIOSAccessoryClearance(true, true, false, false, false), false);
+  } finally {
+    if (origWindow === undefined) delete g.window;
+    else g.window = origWindow;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    if (origCSS === undefined) delete g.CSS;
+    else g.CSS = origCSS;
+  }
+});
+
+test('computeComposerViewportPlacement integrates end-to-end with detectViewportEnvironment across all container groups', () => {
+  const cases: Array<{
+    label: string;
+    opts: Parameters<typeof detectViewportEnvironment>[0];
+    extra?: Partial<Parameters<typeof computeComposerViewportPlacement>[0]>;
+    expectedPadding: string;
+  }> = [
+    {
+      label: 'iOS 26 WeChat (frozen OS 18_7 UA)',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.56',
+        supportsLiquidGlassCSS: true,
+      },
+      expectedPadding: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+    {
+      label: 'iOS 18 WeChat',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.50',
+        supportsLiquidGlassCSS: false,
+      },
+      expectedPadding: '8px',
+    },
+    {
+      label: 'iOS 26 Chrome iOS (unaffected by Safari URL-pill flag)',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 CriOS/131.0 Mobile/15E148 Safari/604.1',
+        supportsLiquidGlassCSS: true,
+      },
+      extra: { safariViewportExcludesAccessory: true },
+      expectedPadding: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+    {
+      label: 'iOS 26 Safari State A (URL pill shown)',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1',
+        supportsLiquidGlassCSS: true,
+      },
+      extra: { safariViewportExcludesAccessory: true },
+      expectedPadding: '8px',
+    },
+    {
+      label: 'iOS 26 Safari State B (no URL pill)',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1',
+        supportsLiquidGlassCSS: true,
+      },
+      extra: { safariViewportExcludesAccessory: false },
+      expectedPadding: `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+    },
+    {
+      label: 'iOS 18 Safari',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 Version/18.4 Mobile/15E148 Safari/604.1',
+        supportsLiquidGlassCSS: false,
+      },
+      expectedPadding: '8px',
+    },
+    {
+      label: 'iPadOS 26 WeChat',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.56',
+        maxTouchPoints: 5,
+        supportsLiquidGlassCSS: true,
+      },
+      expectedPadding: '8px',
+    },
+    {
+      label: 'Android WeChat',
+      opts: {
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36 MicroMessenger/8.0.50',
+        supportsLiquidGlassCSS: true,
+      },
+      expectedPadding: '8px',
+    },
+  ];
+
+  for (const item of cases) {
+    const env = detectViewportEnvironment(item.opts);
+    const placement = computeComposerViewportPlacement({
+      isKeyboardOpen: true,
+      isIOS: env.isIOS,
+      isWeChat: env.isWeChat,
+      isStandalone: env.isStandalone,
+      isIOSLiquidGlass: env.isIOSLiquidGlass,
+      isIPad: env.isIPad,
+      isMobileSafari: env.isMobileSafari,
+      filePickerOpened: false,
+      accessoryInsetRecovered: false,
+      safariViewportExcludesAccessory: false,
+      restingMinPx: 8,
+      keyboardMinPx: 8,
+      ...item.extra,
+    });
+    assert.equal(placement.paddingBottom, item.expectedPadding, item.label);
+  }
 });
 
 test('markIOSFilePickerOpened and recordIOSKeyboardHeightDrop detect missing vs recovered accessory inset in Standalone PWA', () => {
@@ -276,17 +498,29 @@ test('markIOSFilePickerOpened and recordIOSKeyboardHeightDrop detect missing vs 
   resetIOSFilePickerOpenedForTest();
 });
 
-test('getComposerKeyboardPaddingBottom returns compact padding when cleared and accessory-safe padding on iOS Safari / post-picker PWA', () => {
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, false, false), '8px');
+test('getComposerKeyboardPaddingBottom returns compact padding when cleared and accessory-safe padding on iOS 26 Safari / WeChat / post-picker PWA', () => {
+  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, false, true, false, false, true, false, false), '8px');
   assert.equal(
-    getComposerKeyboardPaddingBottom(true, true, 8, false, true, true, false),
+    getComposerKeyboardPaddingBottom(true, true, 8, false, true, true, false, true, false, false),
     `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
   );
   assert.equal(
-    getComposerKeyboardPaddingBottom(true, true, 8, false, false, false, false),
+    getComposerKeyboardPaddingBottom(true, true, 8, false, false, false, false, true, false, true),
     `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
   );
-  assert.equal(getComposerKeyboardPaddingBottom(true, true, 8, true, false, true, false), '8px');
+  // iOS 26 WeChat reserves clearance; legacy iOS 18 WeChat and iPad WeChat stay compact
+  assert.equal(
+    getComposerKeyboardPaddingBottom(true, true, 8, true, false, false, false, true, false, false),
+    `${IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + 8}px`,
+  );
+  assert.equal(
+    getComposerKeyboardPaddingBottom(true, true, 8, true, false, true, false, false, false, false),
+    '8px',
+  );
+  assert.equal(
+    getComposerKeyboardPaddingBottom(true, true, 8, true, false, true, false, true, true, false),
+    '8px',
+  );
   assert.equal(getComposerKeyboardPaddingBottom(true, false, 6, false, false, false, false), '6px');
   assert.equal(
     getComposerKeyboardPaddingBottom(false, true, 6, false, false, true, false),

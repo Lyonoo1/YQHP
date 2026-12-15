@@ -1,3 +1,14 @@
+import {
+  isIOSDevice,
+  isIOSLiquidGlassWebKit,
+  isIOSSafariBrowser,
+  isIPadDevice,
+  isStandalonePWA,
+  isWeChatBrowser,
+} from './viewportEnv';
+
+export * from './viewportEnv';
+
 export interface VisualViewportMetrics {
   layoutHeight: number;
   visualHeight: number;
@@ -16,14 +27,27 @@ export interface ComposerViewportPlacementOptions {
   isKeyboardOpen: boolean;
   isIOS?: boolean;
   /**
-   * True inside WeChat's WKWebView. WeChat shrinks the WebView above the native (^ v ✓)
-   * accessory bar, so no extra clearance is needed there.
+   * True inside WeChat / WeCom in-app browser. On iOS 26+ iPhone WKWebView, the floating
+   * Liquid Glass (^ v ✓) capsule overlaps the bottom action row unless clearance is reserved;
+   * on iOS 15-18, iPadOS, and Android WeChat, clearance stays 0px.
    */
   isWeChat?: boolean;
   /**
    * True in iOS / mobile Standalone PWA mode (added to Home Screen).
    */
   isStandalone?: boolean;
+  /**
+   * True when running on WebKit 26+ (iOS 26+ Liquid Glass). Omit to auto-detect at runtime.
+   */
+  isIOSLiquidGlass?: boolean;
+  /**
+   * True on iPadOS devices (which do not exhibit the iPhone Liquid Glass bottom capsule overlap).
+   */
+  isIPad?: boolean;
+  /**
+   * True only for genuine iOS Mobile Safari (excluding Chrome iOS, QQ, WeChat, and other WKWebViews).
+   */
+  isMobileSafari?: boolean;
   /**
    * True once `<input type="file">` (PHPickerViewController) has been opened in this session.
    * Field-verified on iOS 26 Standalone PWA: before opening the native photo picker,
@@ -62,10 +86,12 @@ export interface ComposerViewportPlacement {
   /**
    * Solid bottom padding for the docked composer container:
    * - Keyboard closed: `max(restingMinPx, env(safe-area-inset-bottom, 0px))`
-   * - Keyboard open without accessory overlap (WeChat, pre-picker PWA, Android, Desktop): `keyboardMinPx`
-   * - Keyboard open with iOS 26 (^ v ✓) capsule overlapping visualViewport (Safari, or PWA after
-   *   `<input type="file">`): `IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + keyboardMinPx` so action rows
-   *   sit cleanly above the glass capsule while pure white fills seamlessly behind it.
+   * - Keyboard open without accessory overlap (Android, Desktop, iPadOS, iOS 15-18, pre-picker PWA,
+   *   Safari URL-pill state A): `keyboardMinPx`
+   * - Keyboard open with iOS 26+ (^ v ✓) capsule overlapping visualViewport (iOS 26 WeChat/WeCom,
+   *   non-Safari iOS 26 WebViews, Safari state B, or PWA after `<input type="file">`):
+   *   `IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + keyboardMinPx` so action rows sit cleanly above the
+   *   glass capsule while pure white fills seamlessly behind it.
    */
   paddingBottom: string;
 }
@@ -75,9 +101,9 @@ const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
 const KEYBOARD_DROP_RECOVERY_TOLERANCE_PX = 24;
 
 /**
- * Height (px) occupied by the iOS 26 floating Liquid Glass (^ v ✓) accessory capsule above the
+ * Height (px) occupied by the iOS 26+ floating Liquid Glass (^ v ✓) accessory capsule above the
  * software keyboard (~59pt measured on iPhone). Added to docked composer `paddingBottom` when
- * visualViewport fails to subtract the capsule (iOS Safari, and Standalone PWA after `<input type="file">`).
+ * visualViewport fails to subtract the capsule.
  */
 export const IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX = 60;
 
@@ -343,48 +369,15 @@ export function resetSafariKeyboardViewportForTest(): void {
 }
 
 /**
- * Detects iOS / iPadOS mobile browsers & Standalone PWAs where WebKit renders
- * a floating keyboard accessory toolbar above the software keyboard.
- */
-export function isIOSDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) return true;
-  return /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
-}
-
-/**
- * Detects WeChat's in-app browser (WKWebView on iOS).
- * Field-verified on iOS 26: WeChat resizes its WebView so visualViewport ends ABOVE the native
- * (^ v ✓) keyboard accessory bar — adding extra clearance there leaves an empty gap.
- */
-export function isWeChatBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /MicroMessenger/i.test(navigator.userAgent || '');
-}
-
-/**
- * Detects iOS / mobile Standalone PWA mode (added to Home Screen).
- */
-export function isStandalonePWA(): boolean {
-  if (typeof window === 'undefined') return false;
-  const nav = window.navigator as Navigator & { standalone?: boolean };
-  if (nav.standalone === true) return true;
-  if (typeof window.matchMedia === 'function') {
-    return window.matchMedia('(display-mode: standalone)').matches;
-  }
-  return false;
-}
-
-/**
- * Whether bottom-anchored UI must reserve clearance above the iOS 26 (^ v ✓) Liquid Glass
- * keyboard accessory capsule.
- * Field-verified on iOS 26:
- * - WeChat WKWebView / Android / Desktop: `visualViewport.height` already excludes the bar -> false.
- * - iOS Safari (non-standalone): floating (^ v ✓) capsule ALWAYS overlaps visualViewport -> true.
- * - iOS Standalone PWA: `visualViewport.height` excludes the bar initially (false), but stops
- *   subtracting it after `<input type="file">` opens PHPickerViewController (true, unless a
- *   subsequent keyboard measurement confirms the pre-picker inset recovered).
+ * Whether bottom-anchored UI must reserve clearance above the iOS 26+ (^ v ✓) Liquid Glass
+ * keyboard accessory capsule, following the 4-way isolation matrix:
+ * - non-iOS (Android / HarmonyOS / Desktop): false (0px)
+ * - iPadOS: false (0px)
+ * - Legacy iOS 15-18 (non-WebKit-26+): false (0px)
+ * - iOS 26+ iPhone WeChat / WeCom: true (always reserve 60px / 64px)
+ * - iOS 26+ iPhone Standalone PWA: `filePickerOpened && !accessoryInsetRecovered`
+ * - iOS 26+ iPhone Mobile Safari: `!safariViewportExcludesAccessory`
+ * - Other iOS 26+ iPhone WKWebViews (Chrome iOS / QQ / Feishu / DingTalk...): true
  */
 export function needsIOSAccessoryClearance(
   isIOS: boolean = isIOSDevice(),
@@ -393,21 +386,35 @@ export function needsIOSAccessoryClearance(
   filePickerOpened: boolean = hasIOSFilePickerOpenedInSession(),
   accessoryInsetRecovered: boolean = isIOSAccessoryInsetRecovered(),
   safariViewportExcludesAccessory: boolean = false,
+  isIOSLiquidGlass?: boolean,
+  isIPad?: boolean,
+  isMobileSafari?: boolean,
 ): boolean {
-  if (!isIOS || isWeChat) return false;
-  if (!isStandalone) return !safariViewportExcludesAccessory;
-  return filePickerOpened && !accessoryInsetRecovered;
+  if (!isIOS) return false;
+  const hasIOSBrowserRuntime =
+    typeof window !== 'undefined' && typeof navigator !== 'undefined' && isIOSDevice();
+  const resolvedIPad = isIPad ?? (hasIOSBrowserRuntime ? isIPadDevice() : false);
+  if (resolvedIPad) return false;
+
+  const resolvedLiquidGlass =
+    isIOSLiquidGlass ?? (hasIOSBrowserRuntime ? isIOSLiquidGlassWebKit() : true);
+  if (!resolvedLiquidGlass) return false;
+
+  if (isWeChat) return true;
+  if (isStandalone) return filePickerOpened && !accessoryInsetRecovered;
+
+  const resolvedMobileSafari =
+    isMobileSafari ?? (hasIOSBrowserRuntime ? isIOSSafariBrowser() : true);
+  if (resolvedMobileSafari) return !safariViewportExcludesAccessory;
+
+  // Other iOS 26+ WKWebView browsers (Chrome iOS / QQ / Feishu / DingTalk...)
+  return true;
 }
 
 /**
  * Computes how a sticky/bottom composer should sit relative to the active visualViewport.
  * Always keeps inline composers docked in flex flow (solid opaque background, zero gap where
- * scrolled content can peek through or detach mid-screen):
- * - Keyboard closed: `max(restingMinPx, env(safe-area-inset-bottom, 0px))`
- * - Keyboard open without accessory overlap: compact `keyboardMinPx`
- * - Keyboard open with iOS 26 (^ v ✓) overlap (Safari, or Standalone PWA after `<input type="file">`):
- *   `IOS_KEYBOARD_ACCESSORY_CLEARANCE_PX + keyboardMinPx` so the action row sits cleanly above
- *   the floating glass capsule while solid white fills seamlessly underneath it.
+ * scrolled content can peek through or detach mid-screen).
  */
 export function computeComposerViewportPlacement(
   options: ComposerViewportPlacementOptions,
@@ -420,6 +427,9 @@ export function computeComposerViewportPlacement(
     filePickerOpened = hasIOSFilePickerOpenedInSession(),
     accessoryInsetRecovered = isIOSAccessoryInsetRecovered(),
     safariViewportExcludesAccessory = false,
+    isIOSLiquidGlass,
+    isIPad,
+    isMobileSafari,
     restingMinPx = 8,
     keyboardMinPx = restingMinPx,
   } = options;
@@ -440,6 +450,9 @@ export function computeComposerViewportPlacement(
       filePickerOpened,
       accessoryInsetRecovered,
       safariViewportExcludesAccessory,
+      isIOSLiquidGlass,
+      isIPad,
+      isMobileSafari,
     )
   ) {
     return {
@@ -467,6 +480,9 @@ export function getComposerKeyboardPaddingBottom(
   isStandalone: boolean = isStandalonePWA(),
   filePickerOpened: boolean = hasIOSFilePickerOpenedInSession(),
   accessoryInsetRecovered: boolean = isIOSAccessoryInsetRecovered(),
+  isIOSLiquidGlass?: boolean,
+  isIPad?: boolean,
+  isMobileSafari?: boolean,
 ): string {
   return computeComposerViewportPlacement({
     isKeyboardOpen,
@@ -475,6 +491,9 @@ export function getComposerKeyboardPaddingBottom(
     isStandalone,
     filePickerOpened,
     accessoryInsetRecovered,
+    isIOSLiquidGlass,
+    isIPad,
+    isMobileSafari,
     restingMinPx,
     keyboardMinPx: restingMinPx,
   }).paddingBottom;

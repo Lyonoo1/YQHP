@@ -1,4 +1,14 @@
 import { useEffect, useRef } from 'react';
+import {
+  shouldUseHistorySentinel,
+  type ViewportEnvDetectOptions,
+} from './viewportEnv';
+
+export type OverlayHistorySentinelEnv = Pick<
+  ViewportEnvDetectOptions,
+  'isIOS' | 'isWeChat' | 'userAgent' | 'maxTouchPoints'
+>;
+export { shouldUseHistorySentinel };
 
 interface OverlayStackEntry {
   id: string;
@@ -299,38 +309,6 @@ function ensureEdgeListeners(): void {
   window.addEventListener('touchend', onEdgeTouchEnd);
   window.addEventListener('touchcancel', onEdgeTouchEnd);
   edgeListenersBound = true;
-}
-
-export interface OverlayHistorySentinelEnv {
-  isIOS?: boolean;
-  isWeChat?: boolean;
-  userAgent?: string;
-  maxTouchPoints?: number;
-}
-
-/**
- * Determines whether overlay back-guard should push a sentinel `window.history` entry.
- *
- * iOS WeChat / WeCom WKWebView reveals a persistent native bottom `< >` navigation bar as soon as
- * `WKWebView.canGoBack || canGoForward` becomes true (and keeps it visible even after
- * `history.back()` because `canGoForward` turns true). Skipping the history sentinel ONLY on
- * iOS WeChat / WeCom prevents that bottom bar from ever appearing while keeping our custom JS
- * left-edge swipe, `<` back button, drag handle, and backdrop close fully functional.
- * Android (including Android WeChat), iOS Safari, Standalone PWA, and desktop keep the sentinel.
- */
-export function shouldUseHistorySentinel(env?: OverlayHistorySentinelEnv): boolean {
-  const ua =
-    env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
-  const maxTouchPoints =
-    env?.maxTouchPoints ??
-    (typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
-      ? navigator.maxTouchPoints
-      : 0);
-  const isIOS =
-    env?.isIOS ??
-    (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1));
-  const isWeChat = env?.isWeChat ?? /MicroMessenger|wxwork/i.test(ua);
-  return !(isIOS && isWeChat);
 }
 
 /**

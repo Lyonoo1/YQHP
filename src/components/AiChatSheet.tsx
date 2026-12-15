@@ -26,9 +26,7 @@ import { api, streamAiChat } from '../lib/api';
 import { track, usePageView } from '../lib/track';
 import {
   computeComposerViewportPlacement,
-  isIOSDevice,
-  isStandalonePWA,
-  isWeChatBrowser,
+  detectViewportEnvironment,
 } from '../lib/visualViewport';
 import {
   loadAiChatHistory,
@@ -111,9 +109,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
-  const isIOS = useMemo(() => isIOSDevice(), []);
-  const isWeChat = useMemo(() => isWeChatBrowser(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const viewportEnv = useMemo(() => detectViewportEnvironment(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
@@ -121,9 +117,12 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
     () =>
       computeComposerViewportPlacement({
         isKeyboardOpen,
-        isIOS,
-        isWeChat,
-        isStandalone,
+        isIOS: viewportEnv.isIOS,
+        isWeChat: viewportEnv.isWeChat,
+        isStandalone: viewportEnv.isStandalone,
+        isIOSLiquidGlass: viewportEnv.isIOSLiquidGlass,
+        isIPad: viewportEnv.isIPad,
+        isMobileSafari: viewportEnv.isMobileSafari,
         filePickerOpened,
         accessoryInsetRecovered,
         safariViewportExcludesAccessory,
@@ -132,9 +131,7 @@ export const AiChatSheet: React.FC<AiChatSheetProps> = ({
       }),
     [
       isKeyboardOpen,
-      isIOS,
-      isWeChat,
-      isStandalone,
+      viewportEnv,
       filePickerOpened,
       accessoryInsetRecovered,
       safariViewportExcludesAccessory,

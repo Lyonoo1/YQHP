@@ -13,10 +13,8 @@ import {
   shouldDismissSheet,
 } from '../lib/sheetDrag';
 import {
+  detectViewportEnvironment,
   IOS_FLOATING_ACCESSORY_OFFSET_PX,
-  isIOSDevice,
-  isStandalonePWA,
-  isWeChatBrowser,
   needsIOSAccessoryClearance,
 } from '../lib/visualViewport';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
@@ -99,9 +97,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const closeTimerRef = useRef<number | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const pendingOffsetRef = useRef<number>(0);
-  const isIOS = useMemo(() => isIOSDevice(), []);
-  const isWeChat = useMemo(() => isWeChatBrowser(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const viewportEnv = useMemo(() => detectViewportEnvironment(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
@@ -422,12 +418,15 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const needsAccessoryClearance =
     isKeyboardOpen &&
     needsIOSAccessoryClearance(
-      isIOS,
-      isWeChat,
-      isStandalone,
+      viewportEnv.isIOS,
+      viewportEnv.isWeChat,
+      viewportEnv.isStandalone,
       filePickerOpened,
       accessoryInsetRecovered,
       safariViewportExcludesAccessory,
+      viewportEnv.isIOSLiquidGlass,
+      viewportEnv.isIPad,
+      viewportEnv.isMobileSafari,
     );
   const reserveFloatingAccessorySpace = floatingCard && needsAccessoryClearance;
   const needsPanelAccessoryClearance =

@@ -62,6 +62,7 @@ import {
   type RatingQuickFilter,
 } from './lib/ratingFeedFilter';
 import { UserActivityModal } from './components/UserActivityModal';
+import { useWeChatKeyboardScrollReset } from './hooks/useWeChatKeyboardScrollReset';
 import { usePWAInstall } from './lib/usePWAInstall';
 import { setTrackingEnabled, track, usePageView } from './lib/track';
 import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
@@ -145,6 +146,7 @@ function formatCountdown(ms: number): string {
 }
 
 export default function App() {
+  useWeChatKeyboardScrollReset();
   const [pendingDiningInviteToken, setPendingDiningInviteToken] = useState<string | null>(() =>
     typeof window !== 'undefined' ? parseDiningInviteSearch(window.location.search) : null,
   );

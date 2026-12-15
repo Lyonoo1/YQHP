@@ -2,46 +2,17 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import {
   clearSafariKeyboardViewportState,
   computeModalViewportLayout,
+  detectViewportEnvironment,
   hasIOSFilePickerOpenedInSession,
   isIOSAccessoryInsetRecovered,
-  isIOSDevice,
   isSafariViewportExcludingAccessory,
-  isStandalonePWA,
-  isWeChatBrowser,
   recordIOSKeyboardHeightDrop,
   recordSafariKeyboardViewport,
   subscribeIOSFilePickerOpened,
   subscribeSafariViewportExcludesAccessory,
   type ModalViewportLayout,
 } from '../lib/visualViewport';
-
-const NON_KEYBOARD_INPUT_TYPES = new Set([
-  'button',
-  'checkbox',
-  'color',
-  'file',
-  'hidden',
-  'image',
-  'radio',
-  'range',
-  'reset',
-  'submit',
-]);
-
-function isEditableActiveElement(): boolean {
-  if (typeof document === 'undefined') return false;
-  const active = document.activeElement;
-  if (!active || active === document.body || active === document.documentElement) {
-    return false;
-  }
-  if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) {
-    return true;
-  }
-  if (active instanceof HTMLInputElement) {
-    return !NON_KEYBOARD_INPUT_TYPES.has(active.type);
-  }
-  return (active as HTMLElement).isContentEditable === true;
-}
+import { isEditableActiveElement, isEditableElement } from './useWeChatKeyboardScrollReset';
 
 /**
  * Reactively tracks whether an `<input type="file">` native picker has been opened in this
@@ -133,15 +104,45 @@ export function useVisualViewportLock({
     let rafId = 0;
     let blurRecoveryTimer: number | null = null;
     let forceKeyboardClosed = false;
-    const timers: number[] = [];
+    const activeTimers = new Set<number>();
+    const weChatResetTimers = new Set<number>();
     let lastAppliedLock = false;
     let lastAppliedTop = -1;
     let lastAppliedHeight = -1;
     let lastAppliedKbd = false;
-    const isSafariTab = isIOSDevice() && !isWeChatBrowser() && !isStandalonePWA();
+    const env = detectViewportEnvironment();
+    const isSafariTab = env.container === 'ios26-safari';
+    const isIOS26Pwa = env.container === 'ios26-pwa';
+    const isIOSWeChat = env.isIOS && env.isWeChat;
     const SAFARI_SETTLE_MS = 250;
     let safariSampleHeight = -1;
     let safariSampleSince = 0;
+
+    const scheduleTimer = (fn: () => void, delayMs: number): number => {
+      const id = window.setTimeout(() => {
+        activeTimers.delete(id);
+        fn();
+      }, delayMs);
+      activeTimers.add(id);
+      return id;
+    };
+
+    const clearWeChatResetTimers = () => {
+      for (const id of weChatResetTimers) {
+        window.clearTimeout(id);
+      }
+      weChatResetTimers.clear();
+    };
+
+    const scheduleWeChatScrollReset = (delayMs: number) => {
+      const id = window.setTimeout(() => {
+        weChatResetTimers.delete(id);
+        if (!isEditableActiveElement()) {
+          window.scrollTo(0, 0);
+        }
+      }, delayMs);
+      weChatResetTimers.add(id);
+    };
 
     const clearBlurRecoveryTimer = () => {
       if (blurRecoveryTimer !== null) {
@@ -217,8 +218,8 @@ export function useVisualViewportLock({
           }
         : rawNext;
 
-      if (next.isKeyboardOpen) {
-        recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight);
+      if (isIOS26Pwa && next.isKeyboardOpen) {
+        recordIOSKeyboardHeightDrop(curW, baselineHeightRef.current - visualHeight, true);
       }
 
       if (isSafariTab) {
@@ -228,7 +229,7 @@ export function useVisualViewportLock({
             safariSampleHeight = visualHeight;
             safariSampleSince = now;
             // Re-sample once the value has had time to settle (keyboard / URL pill animation).
-            timers.push(window.setTimeout(schedule, SAFARI_SETTLE_MS + 60));
+            scheduleTimer(schedule, SAFARI_SETTLE_MS + 60);
           }
           const sampleWidth = vv?.width ?? curW;
           const screenPortraitH =
@@ -261,7 +262,7 @@ export function useVisualViewportLock({
         prevKeyboardOpenRef.current = next.isKeyboardOpen;
         setIsKeyboardOpen(next.isKeyboardOpen);
         onKeyboardChangeRef.current?.(next.isKeyboardOpen);
-        if (!next.isKeyboardOpen && (window.scrollY > 0 || (vv?.offsetTop ?? 0) > 1)) {
+        if (!next.isKeyboardOpen && (isIOSWeChat || window.scrollY > 0 || (vv?.offsetTop ?? 0) > 1)) {
           window.scrollTo(0, 0);
         }
       }
@@ -273,22 +274,30 @@ export function useVisualViewportLock({
 
     const scheduleFocusSync = () => {
       schedule();
-      timers.push(window.setTimeout(schedule, 120));
-      timers.push(window.setTimeout(schedule, 320));
+      scheduleTimer(schedule, 120);
+      scheduleTimer(schedule, 320);
       // iOS keyboard / accessory bar can settle late (e.g. after returning from the photo picker)
-      timers.push(window.setTimeout(schedule, 650));
-      timers.push(window.setTimeout(schedule, 1100));
+      scheduleTimer(schedule, 650);
+      scheduleTimer(schedule, 1100);
     };
 
     const handleFocusIn = () => {
       clearBlurRecoveryTimer();
+      clearWeChatResetTimers();
       forceKeyboardClosed = false;
       scheduleFocusSync();
     };
 
-    const handleFocusOut = () => {
+    const handleFocusOut = (event: FocusEvent) => {
       scheduleFocusSync();
       clearBlurRecoveryTimer();
+      if (isIOSWeChat && (isEditableElement(event.target) || prevKeyboardOpenRef.current)) {
+        // iOS WeChat WKWebView can leave its native scroll container offset after keyboard
+        // dismissal (white bottom strip / shifted tap targets); reset once focus leaves inputs.
+        clearWeChatResetTimers();
+        scheduleWeChatScrollReset(140);
+        scheduleWeChatScrollReset(340);
+      }
       // Guard against iOS 26 leaving visualViewport.height stuck at keyboard height after the
       // keyboard dismisses (WebKit bug), which would otherwise strand the composer mid-screen.
       blurRecoveryTimer = window.setTimeout(() => {
@@ -296,6 +305,9 @@ export function useVisualViewportLock({
         if (!isEditableActiveElement() && prevKeyboardOpenRef.current) {
           forceKeyboardClosed = true;
           schedule();
+        }
+        if (isIOSWeChat && !isEditableActiveElement()) {
+          window.scrollTo(0, 0);
         }
       }, 420);
     };
@@ -319,8 +331,13 @@ export function useVisualViewportLock({
     return () => {
       scheduleFocusSyncRef.current = null;
       clearBlurRecoveryTimer();
+      clearWeChatResetTimers();
+      if (isIOSWeChat && prevKeyboardOpenRef.current && !isEditableActiveElement()) {
+        window.scrollTo(0, 0);
+      }
       if (rafId) window.cancelAnimationFrame(rafId);
-      for (const t of timers) window.clearTimeout(t);
+      for (const t of activeTimers) window.clearTimeout(t);
+      activeTimers.clear();
       vv?.removeEventListener('resize', schedule);
       vv?.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);

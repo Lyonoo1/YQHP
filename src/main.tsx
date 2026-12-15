@@ -30,3 +30,19 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+if (
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('debugViewport') === '1' &&
+  !document.getElementById('viewport-debug-hud-root')
+) {
+  void import('./components/ViewportDebugHud')
+    .then(({ ViewportDebugHud }) => {
+      if (document.getElementById('viewport-debug-hud-root')) return;
+      const hudRoot = document.createElement('div');
+      hudRoot.id = 'viewport-debug-hud-root';
+      document.body.appendChild(hudRoot);
+      createRoot(hudRoot).render(<ViewportDebugHud />);
+    })
+    .catch(() => {});
+}

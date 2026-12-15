@@ -34,9 +34,7 @@ import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
 import {
   computeComposerViewportPlacement,
-  isIOSDevice,
-  isStandalonePWA,
-  isWeChatBrowser,
+  detectViewportEnvironment,
 } from '../lib/visualViewport';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
 import {
@@ -189,9 +187,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const lastHandledFocusSeqRef = useRef<number>(0);
 
   // VisualViewport keyboard synchronization via direct DOM updates (zero React re-renders during scroll)
-  const isIOS = useMemo(() => isIOSDevice(), []);
-  const isWeChat = useMemo(() => isWeChatBrowser(), []);
-  const isStandalone = useMemo(() => isStandalonePWA(), []);
+  const viewportEnv = useMemo(() => detectViewportEnvironment(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
   const safariViewportExcludesAccessory = useSafariViewportExcludesAccessory();
@@ -203,9 +199,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     () =>
       computeComposerViewportPlacement({
         isKeyboardOpen,
-        isIOS,
-        isWeChat,
-        isStandalone,
+        isIOS: viewportEnv.isIOS,
+        isWeChat: viewportEnv.isWeChat,
+        isStandalone: viewportEnv.isStandalone,
+        isIOSLiquidGlass: viewportEnv.isIOSLiquidGlass,
+        isIPad: viewportEnv.isIPad,
+        isMobileSafari: viewportEnv.isMobileSafari,
         filePickerOpened,
         accessoryInsetRecovered,
         safariViewportExcludesAccessory,
@@ -214,9 +213,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       }),
     [
       isKeyboardOpen,
-      isIOS,
-      isWeChat,
-      isStandalone,
+      viewportEnv,
       filePickerOpened,
       accessoryInsetRecovered,
       safariViewportExcludesAccessory,
@@ -316,12 +313,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   // a clean view of their attached thumbnail before choosing to send or type; when they tap to
   // type next, `markIOSFilePickerOpened` keeps the composer lifted above the (^ v ✓) bar.
   const dismissRestoredKeyboardAfterPick = useCallback(() => {
-    if (!isIOS) return;
+    if (!viewportEnv.isIOS) return;
     const input = inputRef.current;
     if (input && document.activeElement === input) {
       input.blur();
     }
-  }, [isIOS]);
+  }, [viewportEnv.isIOS]);
   const handleImagePickChange = useCallback(() => {
     dispatchComposer({ type: 'IMAGE_PICK_CHANGE' });
     dismissRestoredKeyboardAfterPick();
