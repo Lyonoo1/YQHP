@@ -38,6 +38,155 @@ export type DiningCostMode = 'aa' | 'host_treat' | 'tbd';
 export type RoomStatus = 'recruiting' | 'playing' | 'ended';
 export type RoomDisplayState = 'waiting' | 'full' | 'playing' | 'ended';
 export type LeaderboardSort = 'heat' | 'highest' | 'vote' | 'lowest';
+export type LeaderboardTabKey = 'heat' | 'highlights' | 'vote';
+export type HighlightMediaKind = 'image' | 'gif' | 'video';
+export type HighlightSortMode = 'latest' | 'hot';
+
+export interface HighlightMediaRecord {
+  id: string;
+  kind: HighlightMediaKind;
+  filename: string;
+  mimeType: string;
+  bytes: number;
+  width?: number | null;
+  height?: number | null;
+  durationSec?: number | null;
+  posterFilename?: string | null;
+  posterBytes?: number | null;
+  sortOrder?: number;
+  createdAt?: string;
+}
+
+export interface HighlightLinkedPlayer {
+  id: string;
+  nickname: string;
+  jerseyNumber: string;
+  avatarBg?: string;
+  avatarPreset?: string;
+}
+
+export interface HighlightReplyRecord {
+  id: string;
+  commentId: string;
+  postId: string;
+  authorId: string;
+  authorNickname: string;
+  authorJerseyNumber?: string;
+  authorAvatarBg?: string;
+  authorAvatarPreset?: string;
+  authorRole?: UserRole;
+  authorHiddenFromRoster?: boolean;
+  anonymous?: boolean;
+  replyToUserId?: string;
+  replyToNickname?: string;
+  content: string;
+  images?: CommentImageRecord[];
+  likeCount: number;
+  likedByMe: boolean;
+  canDelete?: boolean;
+  createdAt: string;
+}
+
+export interface HighlightCommentRecord {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorNickname: string;
+  authorJerseyNumber?: string;
+  authorAvatarBg?: string;
+  authorAvatarPreset?: string;
+  authorRole?: UserRole;
+  authorHiddenFromRoster?: boolean;
+  anonymous?: boolean;
+  content: string;
+  images?: CommentImageRecord[];
+  likeCount: number;
+  likedByMe: boolean;
+  replies: HighlightReplyRecord[];
+  canDelete?: boolean;
+  createdAt: string;
+}
+
+export interface HighlightPostCommentPreview {
+  id: string;
+  authorNickname: string;
+  anonymous?: boolean;
+  content: string;
+  imageCount?: number;
+  likeCount: number;
+}
+
+export interface HighlightPostRecord {
+  id: string;
+  authorId: string;
+  authorNickname: string;
+  authorJerseyNumber?: string;
+  authorAvatarBg?: string;
+  authorAvatarPreset?: string;
+  authorRole?: UserRole;
+  authorHiddenFromRoster?: boolean;
+  anonymous?: boolean;
+  title?: string;
+  content: string;
+  linkedPlayers: HighlightLinkedPlayer[];
+  media: HighlightMediaRecord[];
+  pinned: boolean;
+  pinnedAt?: string | null;
+  likeCount: number;
+  likedByMe: boolean;
+  commentCount: number;
+  shareCount: number;
+  topComments: HighlightPostCommentPreview[];
+  canEdit?: boolean;
+  canDelete?: boolean;
+  canPin?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HighlightPostsFeedResponse {
+  posts: HighlightPostRecord[];
+  hasMore: boolean;
+  nextOffset: number;
+  total: number;
+}
+
+export interface HighlightPostDetailResponse {
+  post: HighlightPostRecord;
+  comments: HighlightCommentRecord[];
+}
+
+export interface HighlightUploadInitResponse {
+  uploadId: string;
+  chunkSize: number;
+  totalChunks: number;
+}
+
+export interface HighlightStorageStats {
+  usedBytes: number;
+  attachedBytes: number;
+  pendingBytes: number;
+  tmpBytes: number;
+  quotaBytes: number;
+  usagePercent: number;
+  postCount: number;
+  attachedMediaCount: number;
+  imageCount: number;
+  gifCount: number;
+  videoCount: number;
+  pendingMediaCount: number;
+  tmpFileCount: number;
+  untrackedMediaFileCount: number;
+  activeUploadSessions: number;
+}
+
+export interface HighlightStorageCleanupResult {
+  removedTmp: number;
+  removedPending: number;
+  removedUntracked: number;
+  freedBytes: number;
+  stats: HighlightStorageStats;
+}
 export type UserRole = 'super_admin' | 'admin' | 'player' | 'spectator';
 
 export type RoomGroupingMode = 'manual' | 'spin';
@@ -849,7 +998,11 @@ export type NotificationKind =
   | 'post_match_rate'
   | 'weekly_settlement'
   | 'daily_summary'
-  | 'weekly_summary';
+  | 'weekly_summary'
+  | 'highlight_like'
+  | 'highlight_comment'
+  | 'highlight_reply'
+  | 'highlight_mention';
 
 export interface UserNotification {
   id: string;
@@ -877,7 +1030,9 @@ export interface UserNotification {
   likeCount?: number;
   /** Server-only list of liker user IDs for merged like notifications. Stripped before sending to clients. */
   likedActorIds?: string[];
-  targetType?: 'comment' | 'reply';
+  targetType?: 'comment' | 'reply' | 'post';
+  postId?: string;
+  postTitle?: string;
   roomId?: string;
   roomTitle?: string;
   roomKind?: RoomKind;

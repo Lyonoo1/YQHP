@@ -75,6 +75,10 @@ export const PAGE_DICT: Record<string, TrackPageDef> = {
   sheet_invite_link: { key: 'sheet_invite_link', label: '约球邀请弹窗', pageType: 'sheet' },
   sheet_dining_invite: { key: 'sheet_dining_invite', label: '饭局邀请弹窗', pageType: 'sheet' },
   sheet_install_guide: { key: 'sheet_install_guide', label: '桌面安装指引弹窗', pageType: 'sheet' },
+  sheet_highlight_composer: { key: 'sheet_highlight_composer', label: '发布集锦锐评弹窗', pageType: 'sheet' },
+  sheet_highlight_detail: { key: 'sheet_highlight_detail', label: '集锦详情与评论弹窗', pageType: 'sheet' },
+  sheet_highlight_viewer: { key: 'sheet_highlight_viewer', label: '集锦全屏预览', pageType: 'sheet' },
+  sheet_highlight_poster: { key: 'sheet_highlight_poster', label: '集锦分享海报弹窗', pageType: 'sheet' },
 
   // Super Admin Pages
   admin_home: { key: 'admin_home', label: '超管工作台', pageType: 'admin' },
@@ -203,6 +207,7 @@ export const EVENT_DICT: Record<string, TrackEventDef> = {
   // 其他 (other)
   player_search: { name: 'player_search', label: '搜索球员', category: 'feature', module: 'other' },
   leaderboard_dimension_switch: { name: 'leaderboard_dimension_switch', label: '切换排行榜维度', category: 'feature', module: 'other' },
+  leaderboard_rank_toggle: { name: 'leaderboard_rank_toggle', label: '热度榜高分榜互切', category: 'feature', module: 'other' },
   leaderboard_award_click: {
     name: 'leaderboard_award_click',
     label: '点击荣誉看板卡片',
@@ -211,6 +216,14 @@ export const EVENT_DICT: Record<string, TrackEventDef> = {
   },
   archive_view: { name: 'archive_view', label: '查看往期周榜', category: 'feature', module: 'other' },
   notification_open: { name: 'notification_open', label: '打开消息提醒', category: 'feature', module: 'other' },
+  highlight_post_create: { name: 'highlight_post_create', label: '发布集锦锐评', category: 'feature', module: 'other' },
+  highlight_post_edit: { name: 'highlight_post_edit', label: '修改集锦锐评', category: 'feature', module: 'other' },
+  highlight_post_like: { name: 'highlight_post_like', label: '亮了集锦锐评', category: 'feature', module: 'other' },
+  highlight_comment_create: { name: 'highlight_comment_create', label: '评论集锦锐评', category: 'feature', module: 'other' },
+  highlight_reply_create: { name: 'highlight_reply_create', label: '回复集锦评论', category: 'feature', module: 'other' },
+  highlight_share: { name: 'highlight_share', label: '分享集锦锐评', category: 'feature', module: 'other' },
+  highlight_viewer_open: { name: 'highlight_viewer_open', label: '打开集锦全屏预览', category: 'feature', module: 'other' },
+  highlight_pin_toggle: { name: 'highlight_pin_toggle', label: '置顶/取消置顶集锦', category: 'feature', module: 'other' },
 };
 
 export const TRACK_MODULE_LABELS: Record<TrackEventModule, string> = {

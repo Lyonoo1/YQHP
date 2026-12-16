@@ -107,7 +107,15 @@ export function groupNotificationsByTime<T extends { createdAt: string }>(
 }
 
 export function isInteractionNotification(kind: UserNotification['kind']): boolean {
-  return kind === 'comment' || kind === 'reply' || kind === 'like';
+  return (
+    kind === 'comment' ||
+    kind === 'reply' ||
+    kind === 'like' ||
+    kind === 'highlight_like' ||
+    kind === 'highlight_comment' ||
+    kind === 'highlight_reply' ||
+    kind === 'highlight_mention'
+  );
 }
 
 export function isRoomNotification(kind: UserNotification['kind']): boolean {

@@ -2099,8 +2099,8 @@ export class ParkHupuStore {
       .prepare(
         `INSERT INTO notifications (
           id, recipient_id, kind, actor_id, player_id, room_id, comment_id, reply_id,
-          week_key, read, is_mock, created_at, payload_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          week_key, post_id, read, is_mock, created_at, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           recipient_id = excluded.recipient_id,
           kind = excluded.kind,
@@ -2110,6 +2110,7 @@ export class ParkHupuStore {
           comment_id = excluded.comment_id,
           reply_id = excluded.reply_id,
           week_key = excluded.week_key,
+          post_id = excluded.post_id,
           read = excluded.read,
           is_mock = excluded.is_mock,
           created_at = excluded.created_at,
@@ -2125,6 +2126,7 @@ export class ParkHupuStore {
         n.commentId ?? null,
         n.replyId ?? null,
         n.weekKey ?? null,
+        n.postId ?? null,
         n.read ? 1 : 0,
         n.isMock ? 1 : 0,
         n.createdAt,
@@ -2517,6 +2519,228 @@ export class ParkHupuStore {
     checkpointPassive(this.sqlite);
   }
 
+  public getSqliteDb(): SqliteDb {
+    return this.sqlite;
+  }
+
+  public getDataDir(): string {
+    return this.dataDir;
+  }
+
+  public getPublicUserSnapshot(userId: string): PublicPlayer | null {
+    const u = this.getUserById(userId);
+    return u ? toPublicPlayer(u) : null;
+  }
+
+  public getPublicUserSnapshotMap(userIds: Iterable<string>): Map<string, PublicPlayer> {
+    const map = new Map<string, PublicPlayer>();
+    for (const id of userIds) {
+      if (!id || id === 'anonymous' || map.has(id)) continue;
+      const u = this.getUserById(id);
+      if (u) map.set(id, toPublicPlayer(u));
+    }
+    return map;
+  }
+
+  public validateHighlightCommentImages(
+    rawImages?: CommentImageRecord[],
+  ): { ok: true; images: CommentImageRecord[] } | { ok: false; error: string } {
+    return this.sanitizeIncomingCommentImages(rawImages);
+  }
+
+  public removeCommentImageFile(filename?: string | null): void {
+    this.commentImages.remove(filename);
+  }
+
+  public pushHighlightNotificationInTx(input: Omit<UserNotification, 'id' | 'read'>): void {
+    this.pushNotification(input);
+  }
+
+  public syncHighlightLikeNotificationInTx(params: {
+    recipientId: string;
+    actor: PublicPlayer;
+    postId: string;
+    postTitle: string;
+    commentId?: string;
+    replyId?: string;
+    targetType: 'post' | 'comment' | 'reply';
+    quoteContent: string;
+    liked: boolean;
+    nowIso: string;
+  }): void {
+    const {
+      recipientId,
+      actor,
+      postId,
+      postTitle,
+      commentId,
+      replyId,
+      targetType,
+      quoteContent,
+      liked,
+      nowIso,
+    } = params;
+    if (!recipientId || recipientId === 'anonymous' || recipientId === actor.id) return;
+    if (!this.getUserById(recipientId)) return;
+
+    const existingRow =
+      targetType === 'reply'
+        ? toPlainRow<{ read: number; payload_json: string }>(
+            this.sqlite
+              .prepare(
+                `SELECT read, payload_json FROM notifications
+                 WHERE recipient_id = ? AND kind = 'highlight_like' AND post_id = ? AND comment_id = ? AND reply_id = ?
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+              )
+              .get(recipientId, postId, commentId ?? '', replyId ?? ''),
+          )
+        : targetType === 'comment'
+          ? toPlainRow<{ read: number; payload_json: string }>(
+              this.sqlite
+                .prepare(
+                  `SELECT read, payload_json FROM notifications
+                   WHERE recipient_id = ? AND kind = 'highlight_like' AND post_id = ? AND comment_id = ? AND reply_id IS NULL
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+                )
+                .get(recipientId, postId, commentId ?? ''),
+            )
+          : toPlainRow<{ read: number; payload_json: string }>(
+              this.sqlite
+                .prepare(
+                  `SELECT read, payload_json FROM notifications
+                   WHERE recipient_id = ? AND kind = 'highlight_like' AND post_id = ? AND comment_id IS NULL AND reply_id IS NULL
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+                )
+                .get(recipientId, postId),
+            );
+
+    if (liked) {
+      const storedActor = this.getUserById(actor.id);
+      const actorNickname = storedActor?.nickname ?? actor.nickname;
+      const actorJerseyNumber = storedActor
+        ? formatJerseyNumber(storedActor.jerseyNumber)
+        : formatJerseyNumber(actor.jerseyNumber);
+      const actorAvatarBg = storedActor?.avatarBg ?? actor.avatarBg;
+      const actorAvatarPreset = storedActor
+        ? resolveUserAvatarPreset(storedActor)
+        : actor.avatarPreset;
+      const actorRole = storedActor?.role ?? actor.role;
+      const actorHiddenFromRoster = storedActor
+        ? Boolean(storedActor.hiddenFromRoster)
+        : actor.hiddenFromRoster;
+
+      if (existingRow) {
+        const existing = this.parseNotificationRow(existingRow);
+        const prevIds = Array.isArray(existing.likedActorIds)
+          ? existing.likedActorIds
+          : existing.actorId
+            ? [existing.actorId]
+            : [];
+        const nextIds = [actor.id, ...prevIds.filter((id) => id !== actor.id)];
+        const updated: UserNotification = {
+          ...existing,
+          actorId: actor.id,
+          actorNickname,
+          actorJerseyNumber,
+          actorAvatarBg,
+          actorAvatarPreset,
+          actorRole,
+          actorHiddenFromRoster,
+          postId,
+          postTitle,
+          ...(commentId ? { commentId } : {}),
+          ...(replyId ? { replyId } : {}),
+          targetType,
+          likeCount: nextIds.length,
+          likedActorIds: nextIds,
+          quoteContent: quoteContent.slice(0, 60),
+          read: false,
+          createdAt: nowIso,
+        };
+        this.sqlite.prepare('DELETE FROM notifications WHERE id = ?').run(existing.id);
+        this.upsertNotificationRowInTx(updated);
+      } else {
+        const created: UserNotification = {
+          id: `ntf_${crypto.randomUUID().slice(0, 10)}`,
+          recipientId,
+          kind: 'highlight_like',
+          actorId: actor.id,
+          actorNickname,
+          actorJerseyNumber,
+          actorAvatarBg,
+          actorAvatarPreset,
+          actorRole,
+          actorHiddenFromRoster,
+          playerId: '',
+          playerNickname: '',
+          postId,
+          postTitle,
+          ...(commentId ? { commentId } : {}),
+          ...(replyId ? { replyId } : {}),
+          targetType,
+          likeCount: 1,
+          likedActorIds: [actor.id],
+          quoteContent: quoteContent.slice(0, 60),
+          read: false,
+          createdAt: nowIso,
+        };
+        this.upsertNotificationRowInTx(created);
+        this.pruneRecipientNotificationsInTx(recipientId);
+      }
+      return;
+    }
+
+    if (!existingRow) return;
+    const existing = this.parseNotificationRow(existingRow);
+    const prevIds = Array.isArray(existing.likedActorIds)
+      ? existing.likedActorIds
+      : existing.actorId
+        ? [existing.actorId]
+        : [];
+    const nextIds = prevIds.filter((id) => id !== actor.id);
+    const nextCount = Array.isArray(existing.likedActorIds)
+      ? nextIds.length
+      : Math.max(0, (existing.likeCount ?? prevIds.length) - 1);
+    if (nextCount <= 0) {
+      this.sqlite.prepare('DELETE FROM notifications WHERE id = ?').run(existing.id);
+      return;
+    }
+    existing.likedActorIds = nextIds;
+    existing.likeCount = nextCount;
+    if (existing.actorId === actor.id && nextIds.length > 0) {
+      const nextActor = this.getUserById(nextIds[0]);
+      existing.actorId = nextIds[0];
+      if (nextActor) {
+        existing.actorNickname = nextActor.nickname;
+        existing.actorJerseyNumber = formatJerseyNumber(nextActor.jerseyNumber);
+        existing.actorAvatarBg = nextActor.avatarBg;
+        existing.actorAvatarPreset = resolveUserAvatarPreset(nextActor);
+        existing.actorRole = nextActor.role;
+        existing.actorHiddenFromRoster = Boolean(nextActor.hiddenFromRoster);
+      }
+    }
+    this.upsertNotificationRowInTx(existing);
+  }
+
+  public deleteHighlightNotificationsInTx(
+    postId: string,
+    options?: { commentId?: string; replyId?: string },
+  ): void {
+    if (options?.replyId) {
+      this.sqlite
+        .prepare('DELETE FROM notifications WHERE post_id = ? AND reply_id = ?')
+        .run(postId, options.replyId);
+      return;
+    }
+    if (options?.commentId) {
+      this.sqlite
+        .prepare('DELETE FROM notifications WHERE post_id = ? AND comment_id = ?')
+        .run(postId, options.commentId);
+      return;
+    }
+    this.sqlite.prepare('DELETE FROM notifications WHERE post_id = ?').run(postId);
+  }
+
   public close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -2862,17 +3086,20 @@ export class ParkHupuStore {
 
         setAppMeta(this.sqlite, 'current_date', todayKey);
 
-        // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知；
+        // 周一 0 点重置时保留仍处于活跃 rooms 中的房间邀请/申请通知，以及永久集锦社区通知；
         // 周一结算通知已合并升级至周一 06:00「上周评分总结」（含 AI 导语与周最佳/周最黑），避免 0 点与 6 点重复打扰
         this.sqlite
           .prepare(
             `DELETE FROM notifications
              WHERE NOT (
-               kind IN ('room_invite', 'dining_application')
-               AND room_id IS NOT NULL
-               AND EXISTS (
-                 SELECT 1 FROM rooms r WHERE r.id = notifications.room_id AND r.status != 'ended'
+               (
+                 kind IN ('room_invite', 'dining_application')
+                 AND room_id IS NOT NULL
+                 AND EXISTS (
+                   SELECT 1 FROM rooms r WHERE r.id = notifications.room_id AND r.status != 'ended'
+                 )
                )
+               OR kind IN ('highlight_like', 'highlight_comment', 'highlight_reply', 'highlight_mention')
              )`,
           )
           .run();

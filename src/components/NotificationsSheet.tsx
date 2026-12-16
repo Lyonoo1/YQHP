@@ -73,11 +73,21 @@ function getActionLabel(item: UserNotification): string {
       return '昨日早报';
     case 'weekly_summary':
       return '上周周报';
+    case 'highlight_like':
+      if (item.targetType === 'reply') return '亮了你的集锦回复';
+      if (item.targetType === 'comment') return '亮了你的集锦评论';
+      return '亮了你的集锦';
+    case 'highlight_comment':
+      return '评论了你的集锦';
+    case 'highlight_reply':
+      return '回复了你的集锦评论';
+    case 'highlight_mention':
+      return '在集锦中提到了你';
   }
 }
 
 function getActorDisplayName(item: UserNotification): string {
-  if (item.kind === 'like' && (item.likeCount ?? 1) > 1) {
+  if ((item.kind === 'like' || item.kind === 'highlight_like') && (item.likeCount ?? 1) > 1) {
     return `${item.actorNickname} 等 ${item.likeCount} 人`;
   }
   return item.actorNickname;
@@ -735,28 +745,46 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                             )}
 
                             {/* Line 2B: Comment / Reply Text */}
-                            {(item.kind === 'comment' || item.kind === 'reply') && item.content && (
-                              <p className="mt-1 text-[14px] text-[#141518] leading-[1.45] line-clamp-2 break-words">
-                                {item.content}
-                              </p>
-                            )}
+                            {(item.kind === 'comment' ||
+                              item.kind === 'reply' ||
+                              item.kind === 'highlight_comment' ||
+                              item.kind === 'highlight_reply' ||
+                              item.kind === 'highlight_mention') &&
+                              item.content && (
+                                <p className="mt-1 text-[14px] text-[#141518] leading-[1.45] line-clamp-2 break-words">
+                                  {item.content}
+                                </p>
+                              )}
 
                             {/* Quiet Reply Context Quote (No thick left accent border) */}
-                            {item.kind === 'reply' && item.quoteContent && (
-                              <p className="mt-1 text-[12px] text-[#8E8E93] leading-snug line-clamp-1">
-                                回复「{item.quoteContent}」
-                              </p>
-                            )}
+                            {(item.kind === 'reply' || item.kind === 'highlight_reply') &&
+                              item.quoteContent && (
+                                <p className="mt-1 text-[12px] text-[#8E8E93] leading-snug line-clamp-1">
+                                  回复「{item.quoteContent}」
+                                </p>
+                              )}
+
+                            {(item.kind === 'highlight_comment' ||
+                              item.kind === 'highlight_mention') &&
+                              item.postTitle && (
+                                <p className="mt-1 text-[12px] text-[#8E8E93] leading-snug line-clamp-1">
+                                  集锦「{item.postTitle}」
+                                </p>
+                              )}
 
                             {/* Line 2C: Like Notification Quote */}
-                            {item.kind === 'like' && (
+                            {(item.kind === 'like' || item.kind === 'highlight_like') && (
                               <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[#6E6E73] min-w-0">
                                 <Lightbulb
                                   className="w-3.5 h-3.5 text-[#D97706] shrink-0"
                                   aria-hidden="true"
                                 />
                                 <p className="line-clamp-1 break-words min-w-0">
-                                  {item.quoteContent ? `「${item.quoteContent}」` : `评 ${item.playerNickname}`}
+                                  {item.quoteContent
+                                    ? `「${item.quoteContent}」`
+                                    : item.postTitle
+                                      ? `集锦「${item.postTitle}」`
+                                      : `评 ${item.playerNickname}`}
                                 </p>
                               </div>
                             )}

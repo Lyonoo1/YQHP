@@ -25,6 +25,7 @@ import {
   type SiteFeatureFlags,
 } from '../shared/types';
 import { AdminFeatureFlagsPanel } from './admin/AdminFeatureFlagsPanel';
+import { AdminHighlightStorageCard } from './admin/AdminHighlightStorageCard';
 import { AiDashboard } from './admin/ai/AiDashboard';
 import { AiAdminProvider, useAiAdminContext } from './admin/ai/useAiAdmin';
 import {
@@ -220,12 +221,15 @@ const SuperAdminWorkspaceBridge: React.FC<SuperAdminWorkspaceBridgeProps> = ({
             <AiDashboard />
           </div>
         ) : effectiveTab === 'flags' ? (
-          <AdminFeatureFlagsPanel
-            featureFlags={featureFlags}
-            bubbleEnabled={bubbleEnabled}
-            onDataUpdate={onDataUpdate}
-            onToast={onToast}
-          />
+          <div className="space-y-3">
+            <AdminHighlightStorageCard onToast={onToast} />
+            <AdminFeatureFlagsPanel
+              featureFlags={featureFlags}
+              bubbleEnabled={bubbleEnabled}
+              onDataUpdate={onDataUpdate}
+              onToast={onToast}
+            />
+          </div>
         ) : (
           <div className="-mx-3 -mt-1 -mb-4">
             <AnalyticsDashboard

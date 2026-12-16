@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Award,
   Calendar,
   ChevronDown,
@@ -23,6 +24,7 @@ import type {
   CommentRecord,
   CommentSnapshot,
   LeaderboardSort,
+  LeaderboardTabKey,
   MatchRoom,
   PlayerSummary,
   PublicPlayer,
@@ -35,6 +37,10 @@ import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { PlumpStarSvg, StarDisplay } from './StarRating';
 import { WeeklyVotePanel } from './WeeklyVotePanel';
+import {
+  HighlightsView,
+  type HighlightOpenPostRequest,
+} from './highlights/HighlightsView';
 
 export interface ArchiveFocusRequest {
   weekKey: string;
@@ -59,10 +65,13 @@ interface LeaderboardViewProps {
   msUntilReset?: number;
   weeklyArchives?: WeeklyArchiveIndexItem[];
   weeklyVotes?: WeeklyVoteSummary | null;
-  sortMode: LeaderboardSort;
-  onSwitchSortMode?: (mode: LeaderboardSort) => void;
+  activeSubTab: LeaderboardTabKey;
+  onSwitchSubTab?: (tab: LeaderboardTabKey) => void;
   focusArchiveRequest?: ArchiveFocusRequest | null;
   onFocusArchiveHandled?: () => void;
+  openHighlightPostRequest?: HighlightOpenPostRequest | null;
+  onOpenHighlightPostHandled?: () => void;
+  scrollContainerRef?: React.RefObject<HTMLElement | null>;
   onToast?: (msg: string) => void;
   onSelectPlayer: (playerId: string, options?: { commentId?: string }) => void;
   onViewActivity: (playerId: string) => void;
@@ -146,9 +155,12 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   msUntilReset,
   weeklyArchives,
   weeklyVotes = null,
-  sortMode,
+  activeSubTab,
   focusArchiveRequest,
   onFocusArchiveHandled,
+  openHighlightPostRequest,
+  onOpenHighlightPostHandled,
+  scrollContainerRef,
   onToast,
   onSelectPlayer,
   onViewActivity,
@@ -163,6 +175,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   );
   const archives = weeklyArchives ?? fetchedArchives;
   const [selectedWeekKey, setSelectedWeekKey] = useState<string>('current');
+  const [rankMode, setRankMode] = useState<'heat' | 'highest'>('heat');
   const [archiveCache, setArchiveCache] = useState<Record<string, WeeklyArchive>>({});
   const [loadingArchive, setLoadingArchive] = useState(false);
   const currentWeekKey = useMemo(
@@ -438,9 +451,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return players.filter(isRosterUser);
   }, [isArchiveMode, activeArchive, players]);
 
+  const effectiveSort: LeaderboardSort = activeSubTab === 'vote' ? 'vote' : rankMode;
+
   const ranked = useMemo(
-    () => sortLeaderboard(sourcePlayers, sortMode),
-    [sourcePlayers, sortMode],
+    () => sortLeaderboard(sourcePlayers, effectiveSort),
+    [sourcePlayers, effectiveSort],
   );
 
   const archiveRankByPlayerId = useMemo(() => {
@@ -569,8 +584,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   };
 
   // Only show AI Digest & Weekly Awards on 热度榜 so 高分榜 stays pure & uncluttered
-  const isHeatTab = sortMode === 'heat';
-  const isVoteTab = sortMode === 'vote';
+  const isHeatTab = activeSubTab === 'heat' && rankMode === 'heat';
+  const isVoteTab = activeSubTab === 'vote';
+  const isHighlightsTab = activeSubTab === 'highlights';
   const hasVisibleDigest = isHeatTab && !isArchiveMode && showAiDigest && Boolean(digest);
   const hasVisibleAwards = isHeatTab && !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
   const digestHighlights = useMemo(
@@ -581,23 +597,60 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     digest && (digestHighlights.length > 0 || (digest.summary?.trim().length ?? 0) > 46),
   );
 
+  if (isHighlightsTab) {
+    return (
+      <HighlightsView
+        active={isHighlightsTab}
+        players={players}
+        currentUser={currentUser}
+        scrollContainerRef={scrollContainerRef}
+        openPostRequest={openHighlightPostRequest}
+        onOpenPostHandled={onOpenHighlightPostHandled}
+        onRequireAuth={() => onRequireAuth?.()}
+        onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
+        onViewActivity={onViewActivity}
+        onToast={(msg) => onToast?.(msg)}
+      />
+    );
+  }
+
   return (
     <div className="px-3 pt-2.5 pb-6 space-y-3">
-      {/* Compact Unboxed Meta Caption + Past Week Selector */}
+      {/* Compact Unboxed Meta Caption + Rank Toggle + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
         <h1 className="sr-only">园区实时热度榜</h1>
         <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] min-w-0">
           <Flame className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
           <span className="truncate tabular-nums">
             {isArchiveMode && activeArchive
-              ? `往期榜单 · 共 ${activeArchive.ratingCount} 评 · ${activeArchive.raterCount} 人参与`
+              ? `${rankMode === 'highest' ? '往期高分榜' : '往期榜单'} · 共 ${activeArchive.ratingCount} 评 · ${activeArchive.raterCount} 人参与`
               : isArchiveMode
-                ? '往期榜单'
-                : SORT_DESC[sortMode]}
+                ? rankMode === 'highest'
+                  ? '往期高分榜'
+                  : '往期榜单'
+                : SORT_DESC[effectiveSort]}
           </span>
         </span>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isVoteTab && (
+            <button
+              type="button"
+              data-testid="leaderboard-rank-toggle-btn"
+              onClick={() => {
+                const nextMode = rankMode === 'heat' ? 'highest' : 'heat';
+                setRankMode(nextMode);
+                track('leaderboard_rank_toggle', {
+                  rank_mode: nextMode,
+                  archive: isArchiveMode,
+                });
+              }}
+              className="h-6 px-2 rounded-full bg-white ring-1 ring-black/[0.08] hover:ring-[#C60100]/40 text-[11px] font-semibold text-[#141518] hover:text-[#C60100] inline-flex items-center gap-1 shadow-[0_1px_2px_rgba(0,0,0,0.03)] active:scale-95 transition-all shrink-0"
+            >
+              <ArrowLeftRight className="w-2.5 h-2.5 text-[#C60100]" strokeWidth={2.3} aria-hidden="true" />
+              <span>{rankMode === 'heat' ? '切高分榜' : '切热度榜'}</span>
+            </button>
+          )}
           {isArchiveMode && activeArchive && (
             <button
               type="button"

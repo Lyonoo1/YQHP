@@ -26,6 +26,9 @@ import { analyticsStore as defaultAnalyticsStore, AnalyticsStore } from './serve
 import { DailyCommentPromptService } from './server/dailyCommentPrompts';
 import { store as defaultStore, ParkHupuStore } from './server/store';
 import { AvatarUploadRateLimiter } from './server/avatarStore';
+import { HighlightsMediaStore } from './server/highlightsMediaStore';
+import { HighlightsStore } from './server/highlightsStore';
+import { registerHighlightMediaRoutes, registerHighlightRoutes } from './server/routes/highlights';
 import { TempPosterStore } from './server/tempPosterStore';
 import { detectInstallEnvironment } from './src/lib/pwaInstall';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
@@ -285,6 +288,7 @@ export interface CreateAppServerOptions {
   store?: ParkHupuStore;
   analyticsStore?: AnalyticsStore;
   aiStore?: AiStore;
+  highlightsMediaStore?: HighlightsMediaStore;
   enableBackgroundServices?: boolean;
   includeFrontendMiddleware?: boolean;
   basePath?: string;
@@ -294,6 +298,10 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
   const store = options.store ?? defaultStore;
   const analyticsStore = options.analyticsStore ?? defaultAnalyticsStore;
   const aiStore = options.aiStore ?? defaultAiStore;
+  const highlightsMediaStore =
+    options.highlightsMediaStore ??
+    new HighlightsMediaStore(store.getSqliteDb(), store.getDataDir());
+  const highlightsStore = new HighlightsStore(store, highlightsMediaStore);
   const enableBackgroundServices = options.enableBackgroundServices === true;
   const includeFrontendMiddleware = options.includeFrontendMiddleware === true;
 
@@ -437,6 +445,9 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.send(image.buffer);
   });
+
+  // Highlights media streaming (registered before attachUser so Range/media requests do not inflate online presence)
+  registerHighlightMediaRoutes(router, highlightsMediaStore);
 
   // Lightweight gzip compression for JSON API responses >= 1KB (preserves Express ETag / 304)
   router.use('/api', (req: Request, res: Response, next: NextFunction) => {
@@ -591,15 +602,37 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     maxPerWindow: 30,
     windowMs: 10 * 60 * 1000,
   });
+  const highlightUploadRateLimiter = new AvatarUploadRateLimiter({
+    maxPerWindow: 40,
+    windowMs: 10 * 60 * 1000,
+  });
+  registerHighlightRoutes(router, {
+    highlightsStore,
+    mediaStore: highlightsMediaStore,
+    requireAuth,
+    requireAdmin,
+    requireSuperAdmin,
+    recordBusinessEvent,
+    uploadRateLimiter: highlightUploadRateLimiter,
+  });
+
   let rateLimiterPruneTimer: ReturnType<typeof setInterval> | null = null;
+  let highlightOrphanCleanupTimer: ReturnType<typeof setInterval> | null = null;
   if (enableBackgroundServices) {
     rateLimiterPruneTimer = setInterval(() => {
       loginRateLimiter.prune();
       registerRateLimiter.prune();
       avatarUploadRateLimiter.prune();
       commentImageUploadRateLimiter.prune();
+      highlightUploadRateLimiter.prune();
     }, 5 * 60_000);
     rateLimiterPruneTimer.unref?.();
+
+    highlightsMediaStore.cleanupOrphans();
+    highlightOrphanCleanupTimer = setInterval(() => {
+      highlightsMediaStore.cleanupOrphans();
+    }, 30 * 60_000);
+    highlightOrphanCleanupTimer.unref?.();
   }
 
   // Auth routes
@@ -3136,6 +3169,10 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       clearInterval(rateLimiterPruneTimer);
       rateLimiterPruneTimer = null;
     }
+    if (highlightOrphanCleanupTimer) {
+      clearInterval(highlightOrphanCleanupTimer);
+      highlightOrphanCleanupTimer = null;
+    }
     dailyCommentPromptService.stopScheduler();
     analyticsStore.stopScheduler();
   };
@@ -3168,6 +3205,8 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     store,
     analyticsStore,
     aiStore,
+    highlightsMediaStore,
+    highlightsStore,
     dailyCommentPromptService,
     stopBackgroundServices,
     closeAllStores,

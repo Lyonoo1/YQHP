@@ -271,6 +271,118 @@ CREATE TABLE IF NOT EXISTS summary_digests (
   UNIQUE(kind, period_key)
 );
 CREATE INDEX IF NOT EXISTS idx_summary_digests_generated ON summary_digests(generated_at DESC);
+
+-- 13. 集锦锐评社区（永久帖子、流式媒体、2级评论与点赞）
+CREATE TABLE IF NOT EXISTS highlight_posts (
+  id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  author_nickname TEXT NOT NULL,
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  title TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  topic TEXT,
+  linked_player_ids_json TEXT NOT NULL DEFAULT '[]',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  pinned_at TEXT,
+  like_count INTEGER NOT NULL DEFAULT 0,
+  comment_count INTEGER NOT NULL DEFAULT 0,
+  share_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_highlight_posts_pinned_created
+  ON highlight_posts(pinned DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_highlight_posts_topic_created
+  ON highlight_posts(topic, pinned DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_highlight_posts_author
+  ON highlight_posts(author_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS highlight_media (
+  id TEXT PRIMARY KEY,
+  uploader_id TEXT NOT NULL,
+  post_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  kind TEXT NOT NULL,
+  filename TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  duration_sec REAL,
+  poster_filename TEXT,
+  poster_bytes INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (post_id) REFERENCES highlight_posts(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_highlight_media_post_sort
+  ON highlight_media(post_id, sort_order ASC);
+CREATE INDEX IF NOT EXISTS idx_highlight_media_status_created
+  ON highlight_media(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_highlight_media_uploader_status
+  ON highlight_media(uploader_id, status);
+
+CREATE TABLE IF NOT EXISTS highlight_post_likes (
+  post_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (post_id, user_id),
+  FOREIGN KEY (post_id) REFERENCES highlight_posts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS highlight_comments (
+  id TEXT PRIMARY KEY,
+  post_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_nickname TEXT NOT NULL,
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  content TEXT NOT NULL DEFAULT '',
+  images_json TEXT,
+  like_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (post_id) REFERENCES highlight_posts(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_highlight_comments_post_created
+  ON highlight_comments(post_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_highlight_comments_post_likes
+  ON highlight_comments(post_id, like_count DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS highlight_comment_likes (
+  comment_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (comment_id, user_id),
+  FOREIGN KEY (comment_id) REFERENCES highlight_comments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS highlight_replies (
+  id TEXT PRIMARY KEY,
+  comment_id TEXT NOT NULL,
+  post_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_nickname TEXT NOT NULL,
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  reply_to_user_id TEXT,
+  reply_to_nickname TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  images_json TEXT,
+  like_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (comment_id) REFERENCES highlight_comments(id) ON DELETE CASCADE,
+  FOREIGN KEY (post_id) REFERENCES highlight_posts(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_highlight_replies_comment_created
+  ON highlight_replies(comment_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_highlight_replies_post
+  ON highlight_replies(post_id);
+
+CREATE TABLE IF NOT EXISTS highlight_reply_likes (
+  reply_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (reply_id, user_id),
+  FOREIGN KEY (reply_id) REFERENCES highlight_replies(id) ON DELETE CASCADE
+);
 `;
 
 function ensureColumnExists(db: SqliteDb, table: string, column: string, definition: string): void {
@@ -285,12 +397,19 @@ export function initMainSchema(db: SqliteDb): void {
     db.exec(MAIN_SCHEMA_DDL);
     ensureColumnExists(db, 'comments', 'images_json', 'TEXT');
     ensureColumnExists(db, 'replies', 'images_json', 'TEXT');
+    ensureColumnExists(db, 'notifications', 'post_id', 'TEXT');
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_notifications_post ON notifications(post_id) WHERE post_id IS NOT NULL;',
+    );
     db.prepare(
       'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
     ).run(MAIN_SCHEMA_VERSION, 'initial_main_schema', new Date().toISOString());
     db.prepare(
       'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
     ).run(2, 'comment_images_votes_digests', new Date().toISOString());
+    db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+    ).run(3, 'highlights_community', new Date().toISOString());
   });
 }
 

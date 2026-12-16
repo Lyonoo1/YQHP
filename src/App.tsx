@@ -28,7 +28,7 @@ import {
   type BootstrapResponse,
   type CommentRecord,
   type DailyCommentPromptPack,
-  type LeaderboardSort,
+  type LeaderboardTabKey,
   type PlayerPatchResponse,
   type PlayerSummary,
   type PublicPlayer,
@@ -36,6 +36,8 @@ import {
   type SummaryDigestRecord,
   type UserNotification,
 } from './shared/types';
+import { parseHighlightPostSearch } from './shared/highlightsRules';
+import type { HighlightOpenPostRequest } from './components/highlights/HighlightsView';
 import { AiChatSheet, type AiChatLaunchIntent } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
 import { BeianFooter } from './components/BeianFooter';
@@ -69,9 +71,9 @@ import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
 
-const LEADERBOARD_HEADER_TABS: { key: LeaderboardSort; label: string }[] = [
+const LEADERBOARD_HEADER_TABS: { key: LeaderboardTabKey; label: string }[] = [
   { key: 'heat', label: '热度榜' },
-  { key: 'highest', label: '高分榜' },
+  { key: 'highlights', label: '集锦锐评' },
   { key: 'vote', label: '周票选' },
 ];
 
@@ -155,13 +157,22 @@ export default function App() {
       ? parseRoomInviteSearch(window.location.search)
       : null,
   );
-  const [activeTab, setActiveTab] = useState<TabKey>(() =>
-    typeof window !== 'undefined' &&
-    (parseDiningInviteSearch(window.location.search) ||
-      parseRoomInviteSearch(window.location.search))
-      ? 'rooms'
-      : 'ratings',
+  const [pendingHighlightPostId] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parseHighlightPostSearch(window.location.search) : null,
   );
+  const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    if (typeof window === 'undefined') return 'ratings';
+    if (
+      parseDiningInviteSearch(window.location.search) ||
+      parseRoomInviteSearch(window.location.search)
+    ) {
+      return 'rooms';
+    }
+    if (parseHighlightPostSearch(window.location.search)) {
+      return 'leaderboard';
+    }
+    return 'ratings';
+  });
   const [data, setData] = useState<BootstrapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +195,10 @@ export default function App() {
     seq: number;
   } | null>(null);
   const [focusArchiveRequest, setFocusArchiveRequest] = useState<ArchiveFocusRequest | null>(null);
+  const [openHighlightPostRequest, setOpenHighlightPostRequest] =
+    useState<HighlightOpenPostRequest | null>(() =>
+      pendingHighlightPostId ? { postId: pendingHighlightPostId, seq: 1 } : null,
+    );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [toast, setToast] = useState<{
@@ -214,9 +229,11 @@ export default function App() {
   const [ratingQuickFilter, setRatingQuickFilter] = useState<RatingQuickFilter | null>(null);
   const [ratingSearchFocused, setRatingSearchFocused] = useState(false);
   const [pinnedFilterPlayerIds, setPinnedFilterPlayerIds] = useState<Set<string>>(() => new Set());
-  const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>(() =>
-    getDefaultLeaderboardSort(),
-  );
+  const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardTabKey>(() => {
+    if (pendingHighlightPostId) return 'highlights';
+    const def = getDefaultLeaderboardSort();
+    return def === 'vote' ? 'vote' : 'heat';
+  });
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -822,10 +839,33 @@ export default function App() {
         showToast('该期早报内容暂不可用');
         return;
       }
+      if (
+        item.kind === 'highlight_like' ||
+        item.kind === 'highlight_comment' ||
+        item.kind === 'highlight_reply' ||
+        item.kind === 'highlight_mention'
+      ) {
+        if (!item.postId) {
+          showToast('该集锦帖子信息已失效');
+          return;
+        }
+        setNotificationsOpen(false);
+        setSelectedPlayerId(null);
+        setActiveTab('leaderboard');
+        setLeaderboardTab('highlights');
+        setOpenHighlightPostRequest((prev) => ({
+          postId: item.postId!,
+          commentId: item.commentId,
+          replyId: item.replyId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        return;
+      }
       if (item.kind === 'weekly_settlement') {
         setNotificationsOpen(false);
         setSelectedPlayerId(null);
         setActiveTab('leaderboard');
+        setLeaderboardTab('heat');
         setFocusArchiveRequest((prev) => ({
           weekKey: item.weekKey ?? '',
           highlightPlayerId: item.playerId,
@@ -1072,7 +1112,7 @@ export default function App() {
 
   const activeLeaderboardIndex = Math.max(
     0,
-    LEADERBOARD_HEADER_TABS.findIndex((tab) => tab.key === leaderboardSort),
+    LEADERBOARD_HEADER_TABS.findIndex((tab) => tab.key === leaderboardTab),
   );
 
   return (
@@ -1165,7 +1205,7 @@ export default function App() {
                   className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
                 />
                 {LEADERBOARD_HEADER_TABS.map((tab) => {
-                  const active = leaderboardSort === tab.key;
+                  const active = leaderboardTab === tab.key;
                   return (
                     <button
                       key={tab.key}
@@ -1175,7 +1215,7 @@ export default function App() {
                       aria-selected={active}
                       onClick={() => {
                         track('leaderboard_dimension_switch', { sort: tab.key, surface: 'header' });
-                        setLeaderboardSort(tab.key);
+                        setLeaderboardTab(tab.key);
                       }}
                       className={`relative z-10 h-full rounded-full text-[11.5px] sm:text-[12px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
                         active
@@ -1480,13 +1520,24 @@ export default function App() {
                   msUntilReset={data.msUntilReset}
                   weeklyArchives={data.weeklyArchives}
                   weeklyVotes={data.weeklyVotes ?? null}
-                  sortMode={leaderboardSort}
-                  onSwitchSortMode={(mode) => {
-                    track('leaderboard_dimension_switch', { sort: mode, surface: 'vote_banner' });
-                    setLeaderboardSort(mode);
+                  activeSubTab={leaderboardTab}
+                  onSwitchSubTab={(tab) => {
+                    track('leaderboard_dimension_switch', { sort: tab, surface: 'vote_banner' });
+                    setLeaderboardTab(tab);
                   }}
                   focusArchiveRequest={focusArchiveRequest}
                   onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
+                  scrollContainerRef={mainRef}
+                  openHighlightPostRequest={openHighlightPostRequest}
+                  onOpenHighlightPostHandled={() => {
+                    setOpenHighlightPostRequest(null);
+                    if (
+                      typeof window !== 'undefined' &&
+                      parseHighlightPostSearch(window.location.search)
+                    ) {
+                      window.history.replaceState({}, '', window.location.pathname);
+                    }
+                  }}
                   onToast={showToast}
                   onSelectPlayer={(id, opts) => {
                     if (opts?.commentId) {
