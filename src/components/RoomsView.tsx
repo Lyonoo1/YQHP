@@ -1270,14 +1270,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       return;
     }
     const invitee = players.find((p) => p.id === inv.inviteeId);
+    const isBallSpinCollecting =
+      isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'collecting';
+    const linkTeam = isBallSpinCollecting ? 'pool' : inv.targetTeam;
     const url = buildRoomInviteLink(getAppShareBaseUrl(), {
       roomId: room.id,
-      team: inv.targetTeam,
+      team: linkTeam,
       inviteId: inv.id,
       inviteeAccount: invitee?.account,
     });
     const shareText = formatRoomInviteShareText(room, url, {
-      team: inv.targetTeam,
+      team: linkTeam,
       inviteeNickname: inv.inviteeNickname,
       inviterNickname: currentUser?.nickname ?? inv.inviterNickname,
     });
@@ -1306,8 +1309,17 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               <div className="space-y-2">
                 {myIncomingInvites.map(({ room, invite }) => {
                   const diningInvite = isDiningRoom(room);
+                  const isPoolInvite =
+                    !diningInvite &&
+                    isHalfCourtBallSpinEligible(room) &&
+                    room.ballSpin?.phase === 'collecting';
                   const inviteTeamCount = diningInvite ? 0 : getRoomTeamCount(room);
-                  const inviteTeamLabel = getRoomTeamLabel(invite.targetTeam, inviteTeamCount);
+                  const inviteTeamLabel = isPoolInvite
+                    ? '待分组大池'
+                    : getRoomTeamLabel(invite.targetTeam, inviteTeamCount);
+                  const inviteTeamColorClass = isPoolInvite
+                    ? 'text-[#C60100]'
+                    : getRoomTeamTextColor(invite.targetTeam);
                   return (
                     <div
                       key={invite.id}
@@ -1329,7 +1341,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           ) : (
                             <>
                               {invite.inviterNickname} 邀请你加入「{room.title}」
-                              <span className={`${getRoomTeamTextColor(invite.targetTeam)} ml-1`}>
+                              <span className={`${inviteTeamColorClass} ml-1`}>
                                 {inviteTeamLabel}
                               </span>
                             </>

@@ -1958,3 +1958,77 @@ test('repositionRoomMember supports moving, swapping, bench swaps, multi-team, c
     assert.equal(r6.room.extraTeams?.[0]?.[2]?.userId, 'u2');
   }
 });
+
+test('ballSpin pool invite links use team=pool, compute pool remaining slots, and omit team numbers in share text', async () => {
+  const {
+    buildRoomInviteLink,
+    parseRoomInviteSearch,
+    formatRoomInviteShareText,
+    getBallSpinPoolRemainingSlots,
+  } = await import('./scoring');
+
+  const url = buildRoomInviteLink('https://example.com/yqhp/', {
+    roomId: 'room_spin',
+    team: 'pool',
+    inviteId: 'inv_spin_1',
+    inviteeAccount: 'YY08',
+  });
+  const parsed = parseRoomInviteSearch(new URL(url).search);
+  assert.deepEqual(parsed, {
+    roomId: 'room_spin',
+    team: 'pool',
+    inviteId: 'inv_spin_1',
+    inviteeAccount: 'YY08',
+  });
+
+  const room: MatchRoom = {
+    id: 'room_spin',
+    title: '下班半场转球局',
+    courtNote: '西区半场',
+    courtType: 'half',
+    mode: 'half_3v3',
+    teamSize: 3,
+    teamCount: 3,
+    benchLimit: 0,
+    status: 'recruiting',
+    creatorId: 'u1',
+    creatorNickname: '科比',
+    redTeam: [null, null, null],
+    blueTeam: [null, null, null],
+    extraTeams: [[null, null, null]],
+    bench: [],
+    invites: [],
+    ballSpin: {
+      mode: 'spin',
+      phase: 'collecting',
+      spinCount: 0,
+      pool: [
+        { userId: 'u1', nickname: '科比', jerseyNumber: '08', joinedAt: '2026-11-27T05:00:00Z' },
+        { userId: 'u2', nickname: '老詹', jerseyNumber: '23', joinedAt: '2026-11-27T05:01:00Z' },
+      ],
+    },
+    scheduledAt: '2026-11-27T17:30:00+08:00',
+    createdAt: '2026-11-27T05:00:00Z',
+  };
+
+  assert.equal(getBallSpinPoolRemainingSlots(room), 7);
+
+  const shareText = formatRoomInviteShareText(room, url, {
+    team: 'pool',
+    inviterNickname: '科比',
+    now: new Date('2026-11-27T14:00:00+08:00'),
+  });
+  assert.match(shareText, /已报名 2\/9（待转球分组 · 房主：科比）/);
+  assert.match(shareText, /加入【待分组大池】/);
+  assert.match(shareText, /点击链接进入待分组大池/);
+  assert.doesNotMatch(shareText, /1队|红队/);
+
+  // Legacy links that still pass team='red' while room is in collecting phase should also render pool text
+  const legacyText = formatRoomInviteShareText(room, url, {
+    team: 'red',
+    inviterNickname: '科比',
+    now: new Date('2026-11-27T14:00:00+08:00'),
+  });
+  assert.match(legacyText, /加入【待分组大池】/);
+  assert.doesNotMatch(legacyText, /1队|红队/);
+});

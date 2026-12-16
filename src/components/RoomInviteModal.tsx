@@ -11,13 +11,12 @@ import {
   formatDiningOpenInviteShareText,
   formatRoomInviteShareText,
   getAvailableSlotsForTeam,
+  getBallSpinPoolRemainingSlots,
   getMemberRoomTeam,
-  getRoomAllStarterMembers,
   getRoomStarterTeamSlots,
   getRoomTeamCount,
   getRoomTeamLabel,
   getRoomTeamTextColor,
-  getRoomTotalStarterSlots,
   isDiningRoom,
   isHalfCourtBallSpinEligible,
   isRosterUser,
@@ -180,12 +179,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
   const teamLabelOf = (slot: RoomTeamSlot) => getRoomTeamLabel(slot, teamCount);
 
   const remainingSlots = isBallSpinCollecting
-    ? Math.max(
-        0,
-        getRoomTotalStarterSlots(room) -
-          getRoomAllStarterMembers(room).length -
-          (room.ballSpin?.pool?.length ?? 0),
-      )
+    ? getBallSpinPoolRemainingSlots(room)
     : getAvailableSlotsForTeam(room, effectiveTeam);
   const invites = room.invites ?? [];
 
@@ -211,12 +205,13 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   const handleCopyTeamLink = async () => {
     if (dining) return;
+    const linkTeam = isBallSpinCollecting ? 'pool' : effectiveTeam;
     const url = buildRoomInviteLink(getAppShareBaseUrl(), {
       roomId: room.id,
-      team: effectiveTeam,
+      team: linkTeam,
     });
     const shareText = formatRoomInviteShareText(room, url, {
-      team: effectiveTeam,
+      team: linkTeam,
       inviterNickname: currentUser?.nickname,
     });
     const ok = await copyTextToClipboard(shareText);
@@ -294,14 +289,15 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
         return;
       }
 
+      const linkTeam = isBallSpinCollecting ? 'pool' : effectiveTeam;
       const url = buildRoomInviteLink(getAppShareBaseUrl(), {
         roomId: room.id,
-        team: effectiveTeam,
+        team: linkTeam,
         inviteId,
         inviteeAccount: targetPlayer.account,
       });
       const shareText = formatRoomInviteShareText(room, url, {
-        team: effectiveTeam,
+        team: linkTeam,
         inviteeNickname: targetPlayer.nickname,
         inviterNickname: currentUser?.nickname,
       });

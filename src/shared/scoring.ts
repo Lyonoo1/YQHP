@@ -964,6 +964,18 @@ export function isUserInBallSpinPool(
   return (room.ballSpin?.pool ?? []).some((m) => m.userId === userId);
 }
 
+export function getBallSpinPoolRemainingSlots(
+  room: Pick<MatchRoom, 'mode' | 'teamSize' | 'redTeam' | 'blueTeam'> &
+    Partial<Pick<MatchRoom, 'roomKind' | 'teamCount' | 'extraTeams' | 'ballSpin'>>,
+): number {
+  return Math.max(
+    0,
+    getRoomTotalStarterSlots(room) -
+      getRoomAllStarterMembers(room).length -
+      (room.ballSpin?.pool?.length ?? 0),
+  );
+}
+
 export function normalizeStars(stars: number): number {
   if (!Number.isFinite(stars)) return 0;
   return Math.max(0, Math.min(5, Math.round(stars * 2) / 2));
@@ -2558,9 +2570,11 @@ export function getRecentEndedMatchBannerState(
   };
 }
 
+export type RoomInviteLinkTeam = RoomTeamSlot | 'pool';
+
 export interface ParsedRoomInviteLink {
   roomId: string;
-  team: RoomTeamSlot;
+  team: RoomInviteLinkTeam;
   inviteId?: string;
   inviteeAccount?: string;
 }
@@ -2569,7 +2583,7 @@ export function buildRoomInviteLink(
   baseUrl: string,
   params: {
     roomId: string;
-    team: RoomTeamSlot;
+    team: RoomInviteLinkTeam;
     inviteId?: string;
     inviteeAccount?: string;
   },
@@ -2601,7 +2615,8 @@ export function parseRoomInviteSearch(search: string): ParsedRoomInviteLink | nu
       teamRaw !== 'team_6' &&
       teamRaw !== 'bench' &&
       teamRaw !== 'bench_red' &&
-      teamRaw !== 'bench_blue')
+      teamRaw !== 'bench_blue' &&
+      teamRaw !== 'pool')
   ) {
     return null;
   }
@@ -2845,7 +2860,7 @@ export function formatRoomInviteShareText(
   room: MatchRoom,
   url: string,
   options: {
-    team: RoomTeamSlot;
+    team: RoomInviteLinkTeam;
     inviteeNickname?: string;
     inviterNickname?: string;
     now?: Date;
@@ -2853,26 +2868,39 @@ export function formatRoomInviteShareText(
 ): string {
   const cfg = ROOM_MODE_CONFIGS[room.mode];
   const teamCount = getRoomTeamCount(room);
-  const teamLabel = getRoomTeamLabel(options.team, teamCount);
+  const isBallSpinPoolInvite =
+    options.team === 'pool' ||
+    (isHalfCourtBallSpinEligible(room) && room.ballSpin?.phase === 'collecting');
+  const teamLabel = isBallSpinPoolInvite
+    ? '待分组大池'
+    : getRoomTeamLabel(options.team as RoomTeamSlot, teamCount);
   const scheduleText = formatRoomScheduleLabel(room.scheduledAt, options.now);
   const filledStarters = getRoomAllStarterMembers(room).length;
+  const poolCount = isRoomInBallSpinCollectingOrSelf(room) ? (room.ballSpin?.pool?.length ?? 0) : 0;
   const totalStarters = getRoomTotalStarterSlots(room);
   const benchText =
-    room.benchLimit > 0 ? ` · 轮换 ${room.bench.length}/${room.benchLimit}` : '';
-  const modeSummary = teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
+    !isBallSpinPoolInvite && room.benchLimit > 0
+      ? ` · 轮换 ${room.bench.length}/${room.benchLimit}`
+      : '';
+  const modeSummary =
+    teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
 
   const inviteLine = options.inviteeNickname
     ? `${options.inviterNickname ? `${options.inviterNickname} ` : ''}邀你（@${options.inviteeNickname}）加入【${teamLabel}】`
     : `${options.inviterNickname ? `${options.inviterNickname} ` : ''}邀你加入【${teamLabel}】`;
+
+  const headcountLine = isBallSpinPoolInvite
+    ? `人数：已报名 ${filledStarters + poolCount}/${totalStarters}（待转球分组 · 房主：${room.creatorNickname}）`
+    : `人数：主力 ${filledStarters}/${totalStarters}${benchText}（房主：${room.creatorNickname}）`;
 
   return [
     '🏀【园区虎扑约球邀请】',
     `球局：${room.title}（${modeSummary}）`,
     `时间：${scheduleText} 开打`,
     `场地：${room.courtNote || '园区篮球场'}`,
-    `人数：主力 ${filledStarters}/${totalStarters}${benchText}（房主：${room.creatorNickname}）`,
+    headcountLine,
     `位置：${inviteLine}`,
-    `👉 点击链接一键占座：`,
+    isBallSpinPoolInvite ? '👉 点击链接进入待分组大池：' : '👉 点击链接一键占座：',
     url,
   ].join('\n');
 }

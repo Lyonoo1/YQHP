@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, Eye, EyeOff, Link2, Lock, Swords, UserCheck, Users } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api';
 import { usePageView } from '../lib/track';
 import {
   getAvailableSlotsForTeam,
+  getBallSpinPoolRemainingSlots,
   getMemberRoomTeam,
   getRoomTeamCount,
   getRoomTeamLabel,
   getRoomTeamTextColor,
   isDiningRoom,
+  isHalfCourtBallSpinEligible,
   isRoomStarted,
+  isUserInBallSpinPool,
   ROOM_MODE_CONFIGS,
   ROOM_TEAM_COUNT_DEFAULT,
   type ParsedRoomInviteLink,
@@ -67,6 +70,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const autoRedirectedKeyRef = useRef<string | null>(null);
 
   const room = useMemo(() => {
     if (!inviteLink) return null;
@@ -96,11 +100,74 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     setShowPassword(false);
     setShowSwitchLogin(false);
     setErrorMsg(null);
+    autoRedirectedKeyRef.current = null;
   }, [inviteLink?.roomId, inviteLink?.inviteId, targetInvitee?.account]);
 
-  usePageView('sheet_invite_link', { pageType: 'sheet', active: Boolean(inviteLink) });
+  const isPoolLink = inviteLink?.team === 'pool';
+  const ballSpinPhase =
+    room && !isDiningRoom(room) && isHalfCourtBallSpinEligible(room)
+      ? room.ballSpin?.phase
+      : undefined;
+  const isBallSpinCollecting = ballSpinPhase === 'collecting';
+  const isBallSpinSelfSpinning = ballSpinPhase === 'spinning_self';
+  const isBallSpinAssignedPoolLink =
+    Boolean(room && !isDiningRoom(room)) &&
+    isPoolLink &&
+    !isBallSpinCollecting &&
+    !isBallSpinSelfSpinning;
+  const isPoolContext = isBallSpinCollecting || isBallSpinSelfSpinning || isPoolLink;
 
-  if (!inviteLink) return null;
+  const isTargetSelf = Boolean(currentUser && targetInvitee && currentUser.id === targetInvitee.id);
+  const currentUserInPool = Boolean(
+    room && currentUser && isUserInBallSpinPool(room, currentUser.id),
+  );
+  const currentUserTeam = room && currentUser ? getMemberRoomTeam(room, currentUser.id) : null;
+  const shouldAutoJumpToBallSpinRoom = Boolean(
+    inviteLink &&
+      room &&
+      !isDiningRoom(room) &&
+      currentUser &&
+      !showSwitchLogin &&
+      !(targetInvitee && !isTargetSelf) &&
+      isPoolContext &&
+      (currentUserInPool || currentUserTeam !== null),
+  );
+
+  useEffect(() => {
+    if (!shouldAutoJumpToBallSpinRoom || !inviteLink || !room || !currentUser) return;
+    const redirectKey = `${inviteLink.roomId}:${inviteLink.team}:${inviteLink.inviteId ?? ''}:${currentUser.id}`;
+    if (autoRedirectedKeyRef.current === redirectKey) return;
+    autoRedirectedKeyRef.current = redirectKey;
+
+    const teamCount = getRoomTeamCount(room);
+    if (isBallSpinSelfSpinning && currentUserInPool) {
+      onToast(`你已在「${room.title}」待抽池中，快去转球抽队吧`);
+    } else if (currentUserInPool) {
+      onToast(`你已在「${room.title}」待分组大池中`);
+    } else if (currentUserTeam) {
+      onToast(`你已在「${room.title}」${getRoomTeamLabel(currentUserTeam, teamCount)}中`);
+    }
+    onClose();
+    onJumpToRoom?.(room.id);
+  }, [
+    shouldAutoJumpToBallSpinRoom,
+    inviteLink,
+    room,
+    currentUser,
+    isBallSpinSelfSpinning,
+    currentUserInPool,
+    currentUserTeam,
+    onToast,
+    onClose,
+    onJumpToRoom,
+  ]);
+
+  usePageView('sheet_invite_link', {
+    pageType: 'sheet',
+    active: Boolean(inviteLink) && !shouldAutoJumpToBallSpinRoom,
+  });
+
+  if (!inviteLink || shouldAutoJumpToBallSpinRoom) return null;
 
   if (!room) {
     return (
@@ -167,20 +234,31 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     );
   }
 
-  const targetTeam: RoomTeamSlot = matchingInvite?.targetTeam ?? inviteLink.team;
+  const targetTeam: RoomTeamSlot =
+    matchingInvite?.targetTeam ?? (inviteLink.team === 'pool' ? 'red' : inviteLink.team);
   const teamCount = getRoomTeamCount(room);
-  const resolvedTeamLabel = getRoomTeamLabel(targetTeam, teamCount);
-  const remainingSlots = getAvailableSlotsForTeam(room, targetTeam);
+  const resolvedTeamLabel = isBallSpinCollecting
+    ? '待分组大池'
+    : getRoomTeamLabel(targetTeam, teamCount);
+  const remainingSlots = isBallSpinCollecting
+    ? getBallSpinPoolRemainingSlots(room)
+    : getAvailableSlotsForTeam(room, targetTeam);
   const cfg = ROOM_MODE_CONFIGS[room.mode];
   const modeSummary =
     teamCount > ROOM_TEAM_COUNT_DEFAULT ? `${cfg.label} · ${teamCount}队接波` : cfg.label;
   const roomStarted = isRoomStarted(room);
-  const isTargetSelf = Boolean(currentUser && targetInvitee && currentUser.id === targetInvitee.id);
   const alreadyInTargetTeam = Boolean(
-    currentUser && getMemberRoomTeam(room, currentUser.id) === targetTeam,
+    currentUser &&
+      (isBallSpinCollecting
+        ? isUserInBallSpinPool(room, currentUser.id) || getMemberRoomTeam(room, currentUser.id) !== null
+        : getMemberRoomTeam(room, currentUser.id) === targetTeam),
   );
   const inviteeAlreadyInTarget = Boolean(
-    targetInvitee && getMemberRoomTeam(room, targetInvitee.id) === targetTeam,
+    targetInvitee &&
+      (isBallSpinCollecting
+        ? isUserInBallSpinPool(room, targetInvitee.id) ||
+          getMemberRoomTeam(room, targetInvitee.id) !== null
+        : getMemberRoomTeam(room, targetInvitee.id) === targetTeam),
   );
 
   const joinWithActiveSession = async () => {
@@ -191,6 +269,8 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
       let next: BootstrapResponse;
       if (matchingInvite && matchingInvite.inviteeId === currentUser.id) {
         next = await api.respondToRoomInvite(room.id, matchingInvite.id, 'accept');
+      } else if (isBallSpinCollecting) {
+        next = await api.joinBallSpinPool(room.id);
       } else {
         next = await api.joinRoom(room.id, targetTeam);
       }
@@ -259,6 +339,8 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
       let next: BootstrapResponse;
       if (matchingInvite && matchingInvite.inviteeId === res.user.id) {
         next = await api.respondToRoomInvite(room.id, matchingInvite.id, 'accept');
+      } else if (isBallSpinCollecting) {
+        next = await api.joinBallSpinPool(room.id);
       } else {
         next = await api.joinRoom(room.id, targetTeam);
       }
@@ -272,7 +354,23 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
     }
   };
 
-  const teamColorClass = getRoomTeamTextColor(targetTeam);
+  const teamColorClass = isBallSpinCollecting || isBallSpinSelfSpinning
+    ? 'text-[#C60100]'
+    : isBallSpinAssignedPoolLink
+      ? 'text-[#0F766E]'
+      : getRoomTeamTextColor(targetTeam);
+
+  const headerBadgeText = isBallSpinSelfSpinning
+    ? '全员自抽转球中'
+    : isBallSpinAssignedPoolLink
+      ? '已完成转球分组'
+      : `加入${resolvedTeamLabel}`;
+
+  const slotSummaryText = isBallSpinSelfSpinning
+    ? '全员自抽转球进行中'
+    : isBallSpinAssignedPoolLink
+      ? '已完成转球分组，可进入房间查看空位'
+      : `${resolvedTeamLabel}余 ${remainingSlots} 位`;
 
   const needsPasswordForm = !currentUser || showSwitchLogin;
 
@@ -301,7 +399,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
               {room.title}
             </h3>
             <span className={`text-xs font-bold shrink-0 ${teamColorClass}`}>
-              加入{resolvedTeamLabel}
+              {headerBadgeText}
             </span>
           </div>
 
@@ -313,7 +411,7 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
             <p className="flex items-center gap-1.5 tabular-nums">
               <Users className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" aria-hidden="true" />
               <span>
-                {modeSummary} · {room.courtNote} · {resolvedTeamLabel}余 {remainingSlots} 位
+                {modeSummary} · {room.courtNote} · {slotSummaryText}
               </span>
             </p>
           </div>
@@ -372,17 +470,45 @@ export const InviteLinkDialog: React.FC<InviteLinkDialogProps> = ({
                 查看当前约球房
               </button>
             </div>
-          ) : remainingSlots <= 0 && !alreadyInTargetTeam && !inviteeAlreadyInTarget ? (
+          ) : isBallSpinSelfSpinning ? (
             <div className="space-y-3">
-              <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] rounded-xl px-3 py-2.5">
-                {resolvedTeamLabel}当前已满员，你可以关闭弹窗进入房间查看其他空位或轮换席。
+              <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2.5 leading-relaxed">
+                该房间正在进行全员自抽转球，暂不支持此时加入。你可以先进入房间围观转球进度。
               </p>
               <button
                 type="button"
                 onClick={handleCloseAndFocus}
                 className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
               >
-                去房间看看其他空位
+                去围观房间
+              </button>
+            </div>
+          ) : isBallSpinAssignedPoolLink ? (
+            <div className="space-y-3">
+              <p className="text-xs text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-xl px-3 py-2.5 leading-relaxed">
+                该房间已完成转球分组，请进入房间查看当前阵容并自选空位。
+              </p>
+              <button
+                type="button"
+                onClick={handleCloseAndFocus}
+                className="w-full h-11 rounded-xl bg-[#C60100] hover:bg-[#A00100] text-white text-sm font-semibold"
+              >
+                进入房间自选空位
+              </button>
+            </div>
+          ) : remainingSlots <= 0 && !alreadyInTargetTeam && !inviteeAlreadyInTarget ? (
+            <div className="space-y-3">
+              <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] rounded-xl px-3 py-2.5">
+                {isBallSpinCollecting
+                  ? '待分组大池当前已满员，你可以关闭弹窗进入房间查看阵容。'
+                  : `${resolvedTeamLabel}当前已满员，你可以关闭弹窗进入房间查看其他空位或轮换席。`}
+              </p>
+              <button
+                type="button"
+                onClick={handleCloseAndFocus}
+                className="w-full h-11 rounded-xl bg-[#141518] text-white text-sm font-semibold"
+              >
+                {isBallSpinCollecting ? '进入房间查看阵容' : '去房间看看其他空位'}
               </button>
             </div>
           ) : targetInvitee && inviteeAlreadyInTarget && !showSwitchLogin ? (
