@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { highlightsApi } from '../lib/highlightsApi';
 import { COMMENT_IMAGE_MAX_COUNT } from '../shared/commentImageRules';
@@ -41,23 +41,34 @@ export function useHighlightPostComments({
   const [submitting, setSubmitting] = useState(false);
 
   const postId = post?.id ?? null;
+  const onPostUpdatedRef = useRef(onPostUpdated);
+  onPostUpdatedRef.current = onPostUpdated;
+  const reqSeqRef = useRef(0);
+  const prevPostIdRef = useRef<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!postId) return;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await highlightsApi.getPostDetail(postId);
+      if (seq !== reqSeqRef.current) return;
       setComments(res.comments);
-      onPostUpdated(res.post);
+      onPostUpdatedRef.current(res.post);
     } catch {
       // ignore transient error
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [postId, onPostUpdated]);
+  }, [postId]);
 
   useEffect(() => {
-    setComments([]);
+    if (prevPostIdRef.current !== postId) {
+      prevPostIdRef.current = postId;
+      setComments([]);
+    }
     if (enabled && postId) {
       void reload();
     }

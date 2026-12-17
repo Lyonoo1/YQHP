@@ -102,7 +102,7 @@ export interface ComposerViewportPlacement {
   paddingBottom: string;
 }
 
-const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
+export const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
 const MIN_MODAL_VIEWPORT_HEIGHT_PX = 220;
 const KEYBOARD_DROP_RECOVERY_TOLERANCE_PX = 24;
 

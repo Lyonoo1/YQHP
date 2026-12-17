@@ -189,9 +189,9 @@ export const InboxImagePreviewStrip: React.FC<InboxImagePreviewStripProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onRemove(img.filename)}
               aria-label={`移除第 ${idx + 1} 张配图`}
-              className="absolute right-0.5 top-0.5 w-4 h-4 rounded-full bg-black/65 hover:bg-[#C60100] text-white flex items-center justify-center transition-colors disabled:opacity-40"
+              className="absolute right-0.5 top-0.5 w-4 h-4 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-[2px] text-white/90 flex items-center justify-center transition-colors disabled:opacity-35"
             >
-              <X className="w-2.5 h-2.5 stroke-[2.5]" aria-hidden="true" />
+              <X className="w-2.5 h-2.5 stroke-[2.4]" aria-hidden="true" />
             </button>
           </div>
         );

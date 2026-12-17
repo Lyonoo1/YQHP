@@ -100,6 +100,8 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
   );
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onPostUpdatedRef = useRef(onPostUpdated);
+  onPostUpdatedRef.current = onPostUpdated;
 
   useOverlayBackGuard(open && Boolean(postId), () => onCloseRef.current());
 
@@ -111,13 +113,13 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
       const res = await highlightsApi.getPostDetail(postId);
       setPost(res.post);
       setComments(res.comments);
-      onPostUpdated(res.post);
+      onPostUpdatedRef.current(res.post);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '帖子加载失败或已被删除');
     } finally {
       setLoading(false);
     }
-  }, [postId, onPostUpdated]);
+  }, [postId]);
 
   useEffect(() => {
     if (!open || !postId) return;

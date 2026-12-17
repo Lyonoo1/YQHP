@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
 import { useAutoResizeTextarea } from '../../hooks/useAutoResizeTextarea';
+import { useComposerKeyboardEmojiBridge } from '../../hooks/useComposerKeyboardEmojiBridge';
 import { COMMENT_IMAGE_MAX_COUNT } from '../../shared/commentImageRules';
 import { backspaceEmojiOrChar, insertTextAtCursor } from '../../shared/hupuEmojiCatalog';
 import {
@@ -103,7 +104,8 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
   const internalInputRef = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = externalInputRef ?? internalInputRef;
 
-  const [emojiOpen, setEmojiOpen] = useState(initialEmojiOpen);
+  const bridge = useComposerKeyboardEmojiBridge(initialEmojiOpen);
+  const emojiOpen = bridge.emojiActive;
   const [isComposing, setIsComposing] = useState(false);
   const [cursorPos, setCursorPos] = useState(text.length);
   const autoFocusAppliedRef = useRef(false);
@@ -160,14 +162,16 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
     if (el) setCursorPos(el.selectionStart ?? el.value.length);
   };
 
-  const handleToggleEmojiPanel = () => {
-    if (emojiOpen) {
-      setEmojiOpen(false);
-      window.requestAnimationFrame(() => focusInputAt(cursorPos));
+  const handleToggleEmojiPanel = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (bridge.emojiActive) {
+      // 必须在同步点击手势栈内 focus，否则 iOS Safari/PWA/微信会拦截并无法拉起输入法
+      focusInputAt(cursorPos);
+      bridge.switchToKeyboard();
     } else {
       syncCursorFromEl();
+      bridge.openEmoji();
       inputRef.current?.blur();
-      setEmojiOpen(true);
     }
   };
 
@@ -238,6 +242,8 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
       onClose={onClose}
       showHandle={false}
       dragDisabled
+      handlesOwnKeyboardAccessory
+      onKeyboardChange={bridge.onKeyboardChange}
       viewportSyncRef={viewportSyncRef}
       dismissDisabled={dismissDisabled}
       zIndexClass={zIndexClass}
@@ -254,7 +260,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
         <div
           className="px-3.5 pt-3 space-y-2"
           style={{
-            paddingBottom: emojiOpen ? '8px' : 'max(10px, env(safe-area-inset-bottom, 0px))',
+            paddingBottom: bridge.composerPaddingBottom,
           }}
         >
           {/* 顶部回复态摘要栏（无右上角 X 按钮，点击取消回复） */}
@@ -300,7 +306,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
               placeholder=""
               maxLength={maxLength}
               onFocus={() => {
-                if (emojiOpen) setEmojiOpen(false);
+                if (bridge.emojiActive) bridge.switchToKeyboard();
                 syncCursorFromEl();
               }}
               onClick={syncCursorFromEl}
@@ -446,9 +452,12 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
           </div>
         </div>
 
-        {/* 底部三栏纯图标表情柜 */}
+        {/* 底部三栏纯图标表情柜（等高接管系统键盘 + 丝滑高度过渡） */}
         <EmojiStickerDrawer
-          open={emojiOpen}
+          open={bridge.drawerMounted}
+          renderedHeightPx={bridge.renderedDrawerHeightPx}
+          targetHeightPx={bridge.targetDrawerHeightPx}
+          animateHeight={bridge.animateDrawerHeight}
           initialTab={initialEmojiTab}
           isAuthenticated={isAuthenticated}
           canAttachSticker={canAttachMore}

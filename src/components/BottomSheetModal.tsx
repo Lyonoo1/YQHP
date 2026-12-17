@@ -98,6 +98,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const closeTimerRef = useRef<number | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const pendingOffsetRef = useRef<number>(0);
+  const pointerDownInsidePanelRef = useRef<boolean>(false);
   const viewportEnv = useMemo(() => detectViewportEnvironment(), []);
   const filePickerOpened = useIOSFilePickerOpened();
   const accessoryInsetRecovered = useIOSAccessoryInsetRecovered();
@@ -485,8 +486,13 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       aria-modal="true"
       aria-label={ariaLabel}
       style={backdropStyle}
+      onPointerDown={(e) => {
+        pointerDownInsidePanelRef.current = e.target !== e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        const startedInsidePanel = pointerDownInsidePanelRef.current;
+        pointerDownInsidePanelRef.current = false;
+        if (e.target === e.currentTarget && !startedInsidePanel) {
           if (!dismissDisabled) {
             triggerAnimatedClose();
           } else {

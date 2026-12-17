@@ -257,7 +257,7 @@ export const XiaohongshuVideoPlayer: React.FC<XiaohongshuVideoPlayerProps> = ({
           <span
             data-testid="xhs-video-pause-icon"
             aria-label="点击继续播放"
-            className="pointer-events-none w-16 h-16 rounded-full bg-black/40 backdrop-blur-[2px] flex items-center justify-center text-white/90 shadow-lg"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-16 h-16 rounded-full bg-black/35 backdrop-blur-[2px] flex items-center justify-center text-white/90 shadow-lg"
           >
             <Play className="w-8 h-8 fill-white/90 ml-1" />
           </span>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Film, ImagePlus, RotateCcw } from 'lucide-react';
+import { Check, Film, ImagePlus, RotateCcw, X } from 'lucide-react';
 import type { HighlightUploadItem } from '../../hooks/useHighlightUploads';
 import {
   HIGHLIGHT_MAX_MEDIA_COUNT,
@@ -157,15 +157,16 @@ export const HighlightUploadGrid: React.FC<HighlightUploadGridProps> = ({
 
                 {isDone && (
                   <>
-                    <span className="absolute left-1.5 top-1.5 w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow">
+                    <span className="absolute left-1.5 top-1.5 w-4 h-4 rounded-full bg-emerald-500/85 text-white flex items-center justify-center shadow-sm">
                       <Check className="w-2.5 h-2.5" strokeWidth={3} />
                     </span>
                     <button
                       type="button"
                       onClick={() => onRemove(item.id)}
-                      className="absolute right-1.5 top-1.5 px-1.5 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-medium hover:bg-black/80"
+                      aria-label="移除媒体"
+                      className="absolute right-1.5 top-1.5 w-5 h-5 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-[2px] text-white/90 flex items-center justify-center transition-colors"
                     >
-                      移除
+                      <X className="w-3 h-3" strokeWidth={2.4} aria-hidden="true" />
                     </button>
                   </>
                 )}
