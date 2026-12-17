@@ -622,7 +622,7 @@ export interface RoomBallSpinState {
   pool: RoomSlotMember[];
   spinCount: number;
   lastSpinAt?: string;
-  lastSpinMode?: 'all' | 'self';
+  lastSpinMode?: 'all' | 'self' | 'auto';
   /** Server-only pre-shuffled blind slot queue for self-spin mode. Stripped before sending to clients. */
   selfSpinQueue?: RoomBallSpinSlotAssignment[];
   selfSpinReveals?: RoomBallSpinReveal[];

@@ -267,6 +267,48 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     [effectiveRooms],
   );
 
+  // 本地时钟刚跨过转球房开打时间、后端新分队结果尚未刷回时，主动拉一次 bootstrap 完成状态同步
+  const pendingAutoSpinKey = useMemo(
+    () =>
+      effectiveRooms
+        .filter(
+          (r) =>
+            isHalfCourtBallSpinEligible(r) &&
+            getRoomDisplayState(r, now) === 'playing' &&
+            (r.ballSpin?.pool?.length ?? 0) > 0,
+        )
+        .map((r) => `${r.id}:${r.ballSpin?.pool?.length ?? 0}`)
+        .join('|'),
+    [effectiveRooms, now],
+  );
+  const autoSpinSyncRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  useEffect(() => {
+    if (!pendingAutoSpinKey) {
+      autoSpinSyncRef.current = { key: '', at: 0 };
+      return;
+    }
+    const nowMs = Date.now();
+    if (
+      autoSpinSyncRef.current.key === pendingAutoSpinKey &&
+      nowMs - autoSpinSyncRef.current.at < 4000
+    ) {
+      return;
+    }
+    autoSpinSyncRef.current = { key: pendingAutoSpinKey, at: nowMs };
+    let cancelled = false;
+    api
+      .bootstrap()
+      .then((fresh) => {
+        if (!cancelled) onDataUpdate(fresh);
+      })
+      .catch(() => {
+        // Ignore transient network errors; next periodic sync will recover.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingAutoSpinKey, onDataUpdate]);
+
   const dismissedStorageKey = currentUser
     ? `yqhp_dismissed_ended_rooms_${currentUser.id}`
     : 'yqhp_dismissed_ended_rooms_guest';
@@ -1545,6 +1587,8 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 const isBusy = busyRoomId === room.id;
                 const displayState = getRoomDisplayState(room, now);
                 const isStarted = displayState === 'playing';
+                const awaitingAutoSpinSync =
+                  isHalfBallSpinEligible && isStarted && ballSpinPool.length > 0;
                 const isHighlighted = highlightedRoomId === room.id;
                 const canDragRoster =
                   canRepositionRoomMembers(currentUser, room, now) && !isBusy;
@@ -1632,11 +1676,21 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 红 {room.scoreRed} : {room.scoreBlue} 蓝
                               </span>
                             )}
-                          {isHalfBallSpinEligible && ballSpinCount > 0 && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold tabular-nums">
-                              已转球 {ballSpinCount} 次
-                            </span>
-                          )}
+                          {isHalfBallSpinEligible &&
+                            (room.ballSpin?.lastSpinMode === 'auto' ? (
+                              <span
+                                data-testid={`room-auto-spin-badge-${room.id}`}
+                                className="px-1.5 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold tabular-nums"
+                              >
+                                到点自动转球
+                              </span>
+                            ) : (
+                              ballSpinCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#FFF7ED] border border-[#FDBA74] text-[#C2410C] text-[10px] font-bold tabular-nums">
+                                  已转球 {ballSpinCount} 次
+                                </span>
+                              )
+                            ))}
                         </p>
                       </div>
 
@@ -1714,8 +1768,20 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                           </div>
                         )}
 
-                      {/* Half-Court Ball-Spin Collecting Pool (replaces empty team slots before spin) */}
-                      {isHalfBallSpinEligible && !isStarted && ballSpinPhase === 'collecting' ? (
+                      {awaitingAutoSpinSync && filledStarters > 0 && (
+                        <div className="mb-2.5 px-3 py-2 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] text-[11px] text-[#9A3412] flex items-start gap-1.5">
+                          <Dices className="w-3.5 h-3.5 text-[#C60100] shrink-0 mt-0.5" aria-hidden="true" />
+                          <span className="leading-relaxed">
+                            开打时间已到，正在为剩余 {ballSpinPool.length} 位球手自动补抽分队：
+                            {ballSpinPool.map((m) => m.nickname).join('、')}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Half-Court Ball-Spin Collecting Pool (replaces empty team slots before spin or during auto-spin sync) */}
+                      {isHalfBallSpinEligible &&
+                      ((!isStarted && ballSpinPhase === 'collecting') ||
+                        (awaitingAutoSpinSync && filledStarters === 0)) ? (
                         <div className="rounded-xl bg-white border border-[#E6E8EC] p-3 space-y-3">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
@@ -1724,10 +1790,12 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                 <span>待分组大池（{ballSpinPool.length}/{totalStarters} 人）</span>
                               </p>
                               <p className="text-[11px] text-[#6B7280] mt-0.5">
-                                先集合进池，支持房主一键全转或大家自抽分队
+                                {awaitingAutoSpinSync
+                                  ? '开打时间已到，正在自动转球分队…'
+                                  : '先集合进池，支持房主一键全转或大家自抽分队'}
                               </p>
                             </div>
-                            {!isSpectator && ballSpinPool.length < totalStarters && (
+                            {!awaitingAutoSpinSync && !isSpectator && ballSpinPool.length < totalStarters && (
                               <button
                                 type="button"
                                 data-track="click_room_invite_open"
@@ -1747,12 +1815,14 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               {ballSpinPool.map((member) => {
                                 const isMe = member.userId === currentUser?.id;
                                 const isRoomHost = member.userId === room.creatorId;
-                                const canKick = canKickRoomMember(
-                                  currentUser,
-                                  room,
-                                  member.userId,
-                                  now,
-                                );
+                                const canKick =
+                                  !awaitingAutoSpinSync &&
+                                  canKickRoomMember(
+                                    currentUser,
+                                    room,
+                                    member.userId,
+                                    now,
+                                  );
                                 return (
                                   <div
                                     key={`pool-${member.userId}`}
@@ -1792,7 +1862,13 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                                         )}
                                       </div>
                                       <p className="text-[10px] text-[#9CA3AF] leading-none mt-0.5">
-                                        {isMe ? '我 · 待转球' : '待转球'}
+                                        {awaitingAutoSpinSync
+                                          ? isMe
+                                            ? '我 · 待自动分队'
+                                            : '待自动分队'
+                                          : isMe
+                                            ? '我 · 待转球'
+                                            : '待转球'}
                                       </p>
                                     </div>
                                     {canKick && (
@@ -1819,6 +1895,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                             </p>
                           )}
 
+                          {!awaitingAutoSpinSync && (
                           <div className="flex items-center gap-2 pt-0.5">
                             {!isSpectator && !inRoom && ballSpinPool.length < totalStarters && (
                               <button
@@ -1859,6 +1936,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                               )
                             )}
                           </div>
+                          )}
                         </div>
                       ) : (
                         <>

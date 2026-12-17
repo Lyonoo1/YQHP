@@ -11,6 +11,10 @@ import {
 import { aiStore, type AiStore } from './aiStore';
 import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
+import {
+  finalizeBallSpinRoomOnAutoStart,
+  needsBallSpinAutoFinalize,
+} from './ballSpinAutoAssign';
 import { CommentImageFileStore } from './commentImageStore';
 import { getHighlightsActivity } from './highlightsActivity';
 import { notifyPlayerCommentMentionsInTx } from './mentionNotifyService';
@@ -3122,26 +3126,44 @@ export class ParkHupuStore {
       // 开打满 2 小时后自动结束并归档到约球记录（全量永久留存，不再截断）
       const activeRoomsNow = this.getActiveRooms();
       const { activeRooms, archivedRooms } = archiveExpiredRooms(activeRoomsNow, now);
+      const nowIso = now.toISOString();
       if (archivedRooms.length > 0) {
         for (const archivedRoom of archivedRooms) {
-          this.saveRoomInTx(archivedRoom);
-          this.removePendingRoomNotifications(archivedRoom.id);
+          const finalArchived = needsBallSpinAutoFinalize(archivedRoom)
+            ? finalizeBallSpinRoomOnAutoStart(
+                archivedRoom,
+                archivedRoom.startedAt ?? nowIso,
+              )
+            : archivedRoom;
+          this.saveRoomInTx(finalArchived);
+          this.removePendingRoomNotifications(finalArchived.id);
           this.pushPostMatchRateNotifications(
-            archivedRoom,
-            archivedRoom.endedAt ?? now.toISOString(),
+            finalArchived,
+            finalArchived.endedAt ?? nowIso,
           );
         }
         changed = true;
       }
 
-      // 到达预计开打时间后自动切换为进行中，锁定邀请并记录开打时间
+      // 到达预计开打时间后自动切换为进行中（半场转球房同步自动分队），并对已开打但仍残留大池的存量房自动自愈
       for (const room of activeRooms) {
-        if (shouldAutoStartRoom(room, now)) {
-          room.status = 'playing';
-          room.startedAt = room.startedAt ?? room.scheduledAt ?? now.toISOString();
-          room.invites = [];
-          this.saveRoomInTx(room);
-          this.removePendingRoomNotifications(room.id);
+        const autoStarting = shouldAutoStartRoom(room, now);
+        const needsSpinHeal =
+          (autoStarting || room.status === 'playing') && needsBallSpinAutoFinalize(room);
+        if (autoStarting || needsSpinHeal) {
+          let nextRoom = needsSpinHeal ? finalizeBallSpinRoomOnAutoStart(room, nowIso) : room;
+          if (autoStarting) {
+            nextRoom = {
+              ...nextRoom,
+              status: 'playing',
+              startedAt: nextRoom.startedAt ?? nextRoom.scheduledAt ?? nowIso,
+              invites: [],
+            };
+          }
+          this.saveRoomInTx(nextRoom);
+          if (autoStarting) {
+            this.removePendingRoomNotifications(nextRoom.id);
+          }
           changed = true;
         }
       }
@@ -5815,10 +5837,15 @@ export class ParkHupuStore {
       createdAt: nowIso,
     };
 
+    const finalRoom =
+      initialStatus === 'playing' && needsBallSpinAutoFinalize(room)
+        ? finalizeBallSpinRoomOnAutoStart(room, nowIso)
+        : room;
+
     withImmediateTransaction(this.sqlite, () => {
-      this.saveRoomInTx(room);
+      this.saveRoomInTx(finalRoom);
     });
-    return { ok: true, room };
+    return { ok: true, room: finalRoom };
   }
 
   public joinRoom(
