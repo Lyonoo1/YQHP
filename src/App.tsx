@@ -256,7 +256,9 @@ export default function App() {
     return 0;
   });
   const toastTimerRef = useRef<number | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const homeParallaxRefs = useMemo(() => [headerRef, shellRef], []);
   const mainRef = useRef<HTMLElement | null>(null);
   const leaderboardIndicatorRef = useRef<HTMLSpanElement | null>(null);
   const ratingSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -1161,18 +1163,31 @@ export default function App() {
     [currentUserId],
   );
 
-  // Sync status bar / top-edge color when toggling white detail sheet vs red main shell
-  useEffect(() => {
-    const color = selectedPlayer ? '#FFFFFF' : '#C60100';
+  const applyStatusBarColor = useCallback((color: '#FFFFFF' | '#C60100') => {
     document.documentElement.style.setProperty('--ios-top-edge-bg', color);
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) meta.content = color;
-  }, [selectedPlayer]);
+  }, []);
+
+  // 进场滑过屏幕中线后再切白底状态栏，返回起手立即切回红底，消除红→白顶部安全区抢拍白闪
+  useEffect(() => {
+    if (!selectedPlayer) {
+      applyStatusBarColor('#C60100');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      applyStatusBarColor('#FFFFFF');
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [selectedPlayer, applyStatusBarColor]);
 
   return (
     <div className="fixed inset-0 z-10 w-full bg-white sm:bg-[#E9ECEF] flex justify-center">
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
-      <header className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe">
+      <header
+        ref={headerRef}
+        className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe"
+      >
         <div className="h-[52px] px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-2.5">
           {/* Left Brand Emblem */}
           <button
@@ -1787,6 +1802,9 @@ export default function App() {
             currentUser={data.currentUser}
             currentDate={data.currentDate}
             onPop={handleCloseSelectedPlayer}
+            onDismissStart={() => applyStatusBarColor('#C60100')}
+            homeParallaxRefs={homeParallaxRefs}
+            enableHomeParallax={!highlightPostOpen && !notificationsOpen && !activeSummaryDigest}
             onClearTopFocusTarget={handleClearTopFocusTarget}
             onShareComment={handleShareComment}
             onRequireAuth={handleRequireLogin}

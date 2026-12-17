@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { prefetchHighlightsFeed } from '../hooks/useHighlightsFeed';
 import { track } from '../lib/track';
 import { computeWeeklyAwards, type WeeklyAwardCard, type WeeklyAwardKind } from '../shared/leaderboardAwards';
 import { getShanghaiWeekKeyFromDateKey, isRosterUser, sortLeaderboard } from '../shared/scoring';
@@ -220,6 +221,10 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const pendingHighlightRef = useRef<{ weekKey: string; playerId: string } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const highlightsScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    void prefetchHighlightsFeed(currentUser?.id ?? null, 'latest');
+  }, [currentUser?.id]);
 
   useEffect(() => {
     return () => {

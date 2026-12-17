@@ -89,6 +89,8 @@ interface PlayerDetailSheetProps {
   managedByStack?: boolean;
   /** 当前帧是否位于栈顶 */
   isTopFrame?: boolean;
+  /** 进场平移过渡期：暂停内部双层毛玻璃并优先渲染首屏评论，保证 60/120fps 满帧零掉帧 */
+  isTransitioning?: boolean;
 }
 
 function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
@@ -162,6 +164,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onSelectMentionedUser,
   managedByStack = false,
   isTopFrame = true,
+  isTransitioning = false,
 }) => {
   const effectiveShowAiScout = showAiScout ?? aiAvailable;
   const effectiveShowAiCommentAssist = showAiCommentAssist ?? aiAvailable;
@@ -427,6 +430,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     () => sortPlayerComments(effectiveComments, sortBy),
     [effectiveComments, sortBy],
   );
+  const renderedAllComments =
+    isTransitioning && !focusTarget && sortedAllComments.length > 8
+      ? sortedAllComments.slice(0, 8)
+      : sortedAllComments;
 
   const applyServerResult = (next: PlayerPatchResponse | BootstrapResponse) => {
     if ('patch' in next && next.patch && onPlayerPatch) {
@@ -1387,7 +1394,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       }
     >
         {/* Fixed Detail Header anchored at top:0 */}
-        <header className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe bg-white/95 backdrop-blur-md`}>
+        <header
+          className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe ${
+            isTransitioning ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
+          }`}
+        >
           <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
@@ -1601,7 +1612,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 data-testid="detail-all-comments"
                 className="pb-4 bg-white [overflow-anchor:none]"
               >
-                <div className="sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 bg-white/95 backdrop-blur-md">
+                <div
+                  className={`sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 ${
+                    isTransitioning ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
+                  }`}
+                >
                   <div className="flex items-center gap-1 min-w-0">
                     {renderSectionCountHeading('全部回复', effectiveComments.length)}
                   </div>
@@ -1634,7 +1649,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 </div>
 
                 <div className="px-3.5">
-                  {sortedAllComments.map((c) => renderCommentCard(c, 'all'))}
+                  {renderedAllComments.map((c) => renderCommentCard(c, 'all'))}
                 </div>
               </section>
             </>

@@ -50,6 +50,15 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
     setMountedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
 
+  // 进入热度榜后短暂空闲时静默预挂载集锦槽位，手指左滑即 1:1 露出现成页面、零骨架屏闪烁
+  useEffect(() => {
+    if (mountedTabs.highlights) return;
+    const timer = window.setTimeout(() => {
+      setMountedTabs((prev) => (prev.highlights ? prev : { ...prev, highlights: true }));
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [mountedTabs.highlights]);
+
   const handleRevealTab = useCallback((tab: LeaderboardTabKey) => {
     setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
   }, []);
