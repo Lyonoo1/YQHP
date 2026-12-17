@@ -1380,7 +1380,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       data-overlay-page={managedByStack ? undefined : 'true'}
       className={
         managedByStack
-          ? 'w-full h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu'
+          ? 'w-full h-full bg-white flex flex-col overflow-hidden relative'
           : 'w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu'
       }
       style={

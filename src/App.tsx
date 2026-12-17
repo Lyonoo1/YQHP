@@ -1167,6 +1167,15 @@ export default function App() {
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) meta.content = color;
   }, []);
+  const handlePlayerStackDismissStart = useCallback(
+    () => applyStatusBarColor('#C60100'),
+    [applyStatusBarColor],
+  );
+  const summaryDigestOpen = Boolean(activeSummaryDigest);
+  const playerBackLabelContext = useMemo(
+    () => ({ highlightPostOpen, notificationsOpen, summaryDigestOpen }),
+    [highlightPostOpen, notificationsOpen, summaryDigestOpen],
+  );
 
   // 进场滑过屏幕中线后再切白底状态栏，返回起手立即切回红底，消除红→白顶部安全区抢拍白闪
   useEffect(() => {
@@ -1679,7 +1688,7 @@ export default function App() {
         {/* Bottom Mobile Tab Bar (56px + safe-area, outside scroll container) */}
         <nav
           aria-label="主导航"
-          className="shrink-0 w-full z-30 bg-white/95 backdrop-blur-md border-t border-[#E6E8EC] pb-safe"
+          className="shrink-0 w-full z-30 bg-white border-t border-[#E6E8EC] pb-safe"
         >
           <div className="grid grid-cols-4 h-14">
             <button
@@ -1798,9 +1807,9 @@ export default function App() {
             currentUser={data.currentUser}
             currentDate={data.currentDate}
             onPop={handleCloseSelectedPlayer}
-            onDismissStart={() => applyStatusBarColor('#C60100')}
+            onDismissStart={handlePlayerStackDismissStart}
             homeParallaxRefs={homeParallaxRefs}
-            enableHomeParallax={!highlightPostOpen && !notificationsOpen && !activeSummaryDigest}
+            enableHomeParallax={!highlightPostOpen && !notificationsOpen && !summaryDigestOpen}
             onClearTopFocusTarget={handleClearTopFocusTarget}
             onShareComment={handleShareComment}
             onRequireAuth={handleRequireLogin}
@@ -1813,12 +1822,8 @@ export default function App() {
             showAiCommentAssist={aiSceneEntryVisible && featureFlags.aiCommentAssist}
             onAskAiAboutPlayer={handleAskAiAboutPlayer}
             onSelectMentionedUser={handleOpenMentionedUser}
-            zIndexTier={highlightPostOpen || Boolean(activeSummaryDigest) ? 'elevated' : 'default'}
-            backLabelContext={{
-              highlightPostOpen,
-              notificationsOpen,
-              summaryDigestOpen: Boolean(activeSummaryDigest),
-            }}
+            zIndexTier={highlightPostOpen || summaryDigestOpen ? 'elevated' : 'default'}
+            backLabelContext={playerBackLabelContext}
           />
         )}
 

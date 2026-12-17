@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { usePlayerStackTransition } from '../hooks/usePlayerStackTransition';
 import {
@@ -47,6 +47,8 @@ interface PlayerDetailStackProps {
   onAskAiAboutPlayer?: (player: PlayerSummary) => void;
   onSelectMentionedUser?: (userId: string) => void;
 }
+
+const EMPTY_COMMENTS: CommentRecord[] = [];
 
 const StackBackGuardFrame: React.FC<{
   onBack: () => void;
@@ -128,6 +130,10 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
     onPop,
   });
 
+  const handleCloseTop = useCallback(() => {
+    triggerAnimatedPop(0);
+  }, [triggerAnimatedPop]);
+
   if (resolvedFrames.length === 0) return null;
 
   const rootZClass = zIndexTier === 'elevated' ? 'z-[85]' : 'z-[55]';
@@ -144,22 +150,24 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
       {resolvedFrames.map((frame) => (
         <StackBackGuardFrame
           key={`guard-${frame.frameKey}`}
-          onBack={() => triggerAnimatedPop(0)}
+          onBack={handleCloseTop}
           canClose={canBackGuardClose}
         />
       ))}
 
-      {/* 柔和暗幕：进场从 0 -> 0.14 同步渐暗，彻底消除首帧黑闪 */}
+      {/* 柔和暗幕：进场从 0 -> 0.13 同步渐暗，彻底消除首帧黑闪 */}
       <div
         ref={rootScrimRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-black opacity-0"
       />
 
-      <div ref={viewportRef} className="relative w-full max-w-[480px] h-full overflow-hidden">
+      <div
+        ref={viewportRef}
+        className="relative w-full max-w-[480px] h-full overflow-hidden touch-pan-y"
+      >
         {resolvedFrames.map((frame, idx) => {
           const isTop = idx === resolvedFrames.length - 1;
-          const isUnderTop = idx === resolvedFrames.length - 2;
           const isBuried = idx < resolvedFrames.length - 2;
           const subStack = stack.slice(0, idx + 1);
           const backLabel = resolvePlayerBackLabel(subStack, backLabelContext);
@@ -170,31 +178,31 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
               ref={(el) => registerFrameEl(frame.frameKey, el)}
               style={{
                 zIndex: 10 + idx,
-                contain: 'layout paint style',
+                contain: 'layout style',
                 visibility: isBuried ? 'hidden' : 'visible',
               }}
               aria-hidden={!isTop}
-              className={`absolute inset-0 bg-white ${
+              className={`absolute inset-0 bg-white border-l border-black/[0.045] ${
                 isTop ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
-              {/* iOS 轻量化左侧边缘渐变投影（替代大半径 box-shadow，大幅降低 WebKit 平移开销） */}
+              {/* 微信 / iOS 原生左侧边缘立体投影（外层改用 contain: layout style 确保不被 paint 裁切） */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-5 w-5 bg-gradient-to-l from-black/[0.09] to-transparent"
+                className="pointer-events-none absolute inset-y-0 -left-6 w-6 bg-gradient-to-l from-black/[0.085] via-black/[0.025] to-transparent"
               />
 
               <PlayerDetailSheet
                 player={frame.player}
                 players={players}
-                comments={commentsByPlayer[frame.player.id] ?? []}
+                comments={commentsByPlayer[frame.player.id] ?? EMPTY_COMMENTS}
                 styleTitle={styleTitleByPlayer[frame.player.id] ?? null}
                 currentUser={currentUser}
                 currentDate={currentDate}
                 focusTarget={isTop ? frame.entry.focusTarget ?? null : null}
                 onFocusTargetHandled={isTop ? onClearTopFocusTarget : undefined}
                 onShareComment={onShareComment}
-                onClose={() => triggerAnimatedPop(0)}
+                onClose={handleCloseTop}
                 onRequireAuth={onRequireAuth}
                 onDataUpdate={onDataUpdate}
                 onPlayerPatch={onPlayerPatch}
@@ -212,13 +220,11 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
                 isTransitioning={transitioningKeys.has(frame.frameKey)}
               />
 
-              {isUnderTop && (
-                <div
-                  ref={(el) => registerFrameScrimEl(frame.frameKey, el)}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-[99] bg-black opacity-0"
-                />
-              )}
+              <div
+                ref={(el) => registerFrameScrimEl(frame.frameKey, el)}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-[99] bg-black opacity-0"
+              />
             </div>
           );
         })}
