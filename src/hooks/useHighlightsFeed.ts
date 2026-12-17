@@ -4,7 +4,29 @@ import { highlightsApi } from '../lib/highlightsApi';
 
 const PAGE_SIZE = 16;
 
-export function useHighlightsFeed(active: boolean, currentUserId?: string | null) {
+export interface UseHighlightsFeedOptions {
+  externalRefreshSeq?: number;
+  onFeedSynced?: (latestCreatedAt: string | null) => void;
+}
+
+function getLatestPostCreatedAt(posts: HighlightPostRecord[]): string | null {
+  let best: string | null = null;
+  let bestMs = Number.NEGATIVE_INFINITY;
+  for (const post of posts) {
+    const ms = Date.parse(post.createdAt);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = post.createdAt;
+    }
+  }
+  return best;
+}
+
+export function useHighlightsFeed(
+  active: boolean,
+  currentUserId?: string | null,
+  options?: UseHighlightsFeedOptions,
+) {
   const [sort, setSort] = useState<HighlightSortMode>('latest');
   const [posts, setPosts] = useState<HighlightPostRecord[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -17,6 +39,9 @@ export function useHighlightsFeed(active: boolean, currentUserId?: string | null
   const requestSeqRef = useRef(0);
   const nextOffsetRef = useRef(0);
   const initializedRef = useRef(false);
+  const lastExternalRefreshSeqRef = useRef(options?.externalRefreshSeq ?? 0);
+  const onFeedSyncedRef = useRef(options?.onFeedSynced);
+  onFeedSyncedRef.current = options?.onFeedSynced;
 
   const fetchFirstPage = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -39,6 +64,7 @@ export function useHighlightsFeed(active: boolean, currentUserId?: string | null
         setTotal(res.total);
         nextOffsetRef.current = res.nextOffset;
         initializedRef.current = true;
+        onFeedSyncedRef.current?.(getLatestPostCreatedAt(res.posts));
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         setError(err instanceof Error ? err.message : '加载集锦失败，请稍后重试');
@@ -57,6 +83,14 @@ export function useHighlightsFeed(active: boolean, currentUserId?: string | null
     void fetchFirstPage({ silent: initializedRef.current && posts.length > 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, sort, currentUserId]);
+
+  useEffect(() => {
+    const seq = options?.externalRefreshSeq ?? 0;
+    if (!active || seq <= 0 || seq === lastExternalRefreshSeqRef.current) return;
+    lastExternalRefreshSeqRef.current = seq;
+    void fetchFirstPage({ silent: initializedRef.current && posts.length > 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, options?.externalRefreshSeq]);
 
   const refresh = useCallback(async () => {
     await fetchFirstPage({ silent: posts.length > 0 });
@@ -99,6 +133,7 @@ export function useHighlightsFeed(active: boolean, currentUserId?: string | null
     });
     setTotal((t) => t + 1);
     nextOffsetRef.current += 1;
+    onFeedSyncedRef.current?.(post.createdAt);
   }, []);
 
   const patchPost = useCallback(

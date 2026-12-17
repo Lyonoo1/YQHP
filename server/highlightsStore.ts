@@ -19,6 +19,7 @@ import type {
   PublicPlayer,
 } from '../src/shared/types';
 import { toPlainRow, toPlainRows, withImmediateTransaction, type SqliteDb } from './db/sqlite';
+import { markHighlightsSeen } from './highlightsActivity';
 import {
   HighlightsCommentsStore,
   buildHighlightDisplayTitle,
@@ -805,5 +806,8 @@ export class HighlightsStore {
   }
   public toggleReplyLike(actor: PublicPlayer, replyId: string) {
     return this.commentsStore.toggleReplyLike(actor, replyId);
+  }
+  public markSeen(userId: string, seenAt?: string | null): string {
+    return markHighlightsSeen(this.db, userId, seenAt);
   }
 }

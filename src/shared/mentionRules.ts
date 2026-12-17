@@ -22,19 +22,35 @@ export type RichTextToken =
   | { type: 'emoji'; token: string; id: string; label: string }
   | { type: 'mention'; text: string; nickname: string; userId?: string };
 
+export type MentionHighlightToken =
+  | { type: 'text'; value: string }
+  | { type: 'mention'; text: string; nickname: string; userId: string };
+
+export interface DetectMentionQueryOptions {
+  /** 是否正处于中文/日文等 IME 组合输入态（允许临时拼音分词空格不中断联想） */
+  isComposing?: boolean;
+}
+
 const EMAIL_PREFIX_CHAR_RE = /[a-zA-Z0-9._-]/;
 const FALLBACK_MENTION_RE = /^@([^\s@\[\]，。！？、,.!?:;：；（）()]{1,20})/;
+// iOS/Android 拼音输入法在预编辑期间会在音节间插入 U+2006 (SIX-PER-EM SPACE)、零宽字符或撇号
+const IME_COMPOSITION_SEPARATOR_RE = /[\u2006\u200b\u200c\u200d\ufeff']/g;
+const IME_SOFT_SEPARATOR_CHAR_RE = /[\u2006\u200b\u200c\u200d\ufeff']/;
 
 /**
  * 检测光标前是否处于正在输入 `@球友` 的激活态：
- * - 从光标向左回溯至最近的 `@`，中途不得出现空白、换行或另一个 `@`；
+ * - 从光标向左回溯至最近的 `@`，中途不得出现换行、另一个 `@` 或普通空白；
+ * - 自动容忍 iOS/Android 拼音键盘预编辑分隔符（如 `U+2006`），且在 `isComposing: true` 时
+ *   容忍临时拼音音节空格，彻底消除拼音输入每打一字人员框反复卸载闪烁的问题；
  * - 若 `@` 紧跟在英文/数字/点号之后（如邮箱前缀 `abc@`），不触发联想。
  */
 export function detectActiveMentionQuery(
   text: string,
   cursor: number,
+  options?: DetectMentionQueryOptions,
 ): ActiveMentionQuery | null {
   if (!text || cursor <= 0) return null;
+  const isComposing = Boolean(options?.isComposing);
   const safeCursor = Math.min(text.length, Math.max(0, Math.floor(cursor)));
   let idx = safeCursor - 1;
   while (idx >= 0) {
@@ -43,11 +59,25 @@ export function detectActiveMentionQuery(
       if (idx > 0 && EMAIL_PREFIX_CHAR_RE.test(text[idx - 1])) {
         return null;
       }
-      const query = text.slice(idx + 1, safeCursor);
-      if (query.length > 24) return null;
-      return { startIndex: idx, endIndex: safeCursor, query };
+      const rawQuery = text.slice(idx + 1, safeCursor);
+      const cleanedQuery = rawQuery
+        .replace(IME_COMPOSITION_SEPARATOR_RE, '')
+        .replace(isComposing ? /[ \t]+/g : /(?!)/, '');
+      if (cleanedQuery.length > 24 || rawQuery.length > 36) return null;
+      return { startIndex: idx, endIndex: safeCursor, query: cleanedQuery };
+    }
+    if (ch === '\n' || ch === '\r') {
+      return null;
+    }
+    if (IME_SOFT_SEPARATOR_CHAR_RE.test(ch)) {
+      idx -= 1;
+      continue;
     }
     if (/\s/.test(ch)) {
+      if (isComposing && ch === ' ') {
+        idx -= 1;
+        continue;
+      }
       return null;
     }
     idx -= 1;
@@ -207,6 +237,62 @@ export function parseRichTextTokens(
     }
 
     textBuf += ch;
+    i += 1;
+  }
+
+  flushText();
+  return tokens;
+}
+
+/**
+ * 仅切分普通文本与已匹配真实球友的 `@昵称`（保留 `[表情]` 原始字面长度），
+ * 专供输入框镜像高亮层使用，确保每个字符渲染宽度与原生 `<textarea>` 像素级一致。
+ */
+export function parseMentionHighlightTokens(
+  text: string,
+  candidates: ReadonlyArray<Pick<MentionCandidate, 'id' | 'nickname'>>,
+): MentionHighlightToken[] {
+  if (!text) return [];
+  if (!text.includes('@') || candidates.length === 0) {
+    return [{ type: 'text', value: text }];
+  }
+  const sorted = sortCandidatesForGreedyMatch(candidates);
+  if (sorted.length === 0) {
+    return [{ type: 'text', value: text }];
+  }
+
+  const tokens: MentionHighlightToken[] = [];
+  let textBuf = '';
+  const flushText = () => {
+    if (textBuf) {
+      tokens.push({ type: 'text', value: textBuf });
+      textBuf = '';
+    }
+  };
+
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '@' && (i === 0 || !EMAIL_PREFIX_CHAR_RE.test(text[i - 1]))) {
+      let hit: Pick<MentionCandidate, 'id' | 'nickname'> | null = null;
+      for (const cand of sorted) {
+        if (text.startsWith(cand.nickname, i + 1)) {
+          hit = cand;
+          break;
+        }
+      }
+      if (hit) {
+        flushText();
+        tokens.push({
+          type: 'mention',
+          text: `@${hit.nickname}`,
+          nickname: hit.nickname,
+          userId: hit.id,
+        });
+        i += 1 + hit.nickname.length;
+        continue;
+      }
+    }
+    textBuf += text[i];
     i += 1;
   }
 

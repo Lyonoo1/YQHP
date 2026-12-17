@@ -499,6 +499,13 @@ export const highlightsApi = {
     );
   },
 
+  markSeen(seenAt?: string | null): Promise<{ ok: true; lastSeenAt: string }> {
+    return hlRequest<{ ok: true; lastSeenAt: string }>('/api/highlights/seen', {
+      method: 'POST',
+      body: JSON.stringify(seenAt ? { seenAt } : {}),
+    });
+  },
+
   getAdminStorageStats(): Promise<HighlightStorageStats> {
     return hlRequest<HighlightStorageStats>('/api/admin/highlights/storage');
   },

@@ -41,6 +41,8 @@ interface HighlightsViewProps {
   onViewActivity: (userId: string) => void;
   onOpenMentionedUser?: (userId: string) => void;
   onOverlayActiveChange?: (active: boolean) => void;
+  externalRefreshSeq?: number;
+  onFeedSynced?: (latestCreatedAt: string | null) => void;
   onToast: (msg: string) => void;
 }
 
@@ -56,9 +58,11 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
   onViewActivity,
   onOpenMentionedUser,
   onOverlayActiveChange,
+  externalRefreshSeq,
+  onFeedSynced,
   onToast,
 }) => {
-  const feed = useHighlightsFeed(active, currentUser?.id ?? null);
+  const feed = useHighlightsFeed(active, currentUser?.id ?? null, { externalRefreshSeq, onFeedSynced });
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<HighlightPostRecord | null>(null);
   const [likingPostIds, setLikingPostIds] = useState<Set<string>>(() => new Set());

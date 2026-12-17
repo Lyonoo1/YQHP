@@ -1046,6 +1046,19 @@ export interface UserNotification {
   createdAt: string;
 }
 
+export interface HighlightActivityPostMeta {
+  id: string;
+  createdAt: string;
+  isMine?: boolean;
+}
+
+export interface HighlightsActivityMeta {
+  recentPosts: HighlightActivityPostMeta[];
+  latestPostAt: string | null;
+  lastSeenAt: string | null;
+  serverNow: string;
+}
+
 export interface BootstrapResponse {
   currentDate: string;
   resetAt: string;
@@ -1062,6 +1075,7 @@ export interface BootstrapResponse {
   weeklyArchives?: WeeklyArchiveIndexItem[];
   weeklyVotes?: WeeklyVoteSummary;
   latestSummaryDigest?: SummaryDigestRecord | null;
+  highlightsActivity?: HighlightsActivityMeta;
   aiStatus: AiPublicStatus;
   trackingEnabled?: boolean;
   installBannerEnabled?: boolean;

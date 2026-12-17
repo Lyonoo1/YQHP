@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { track } from '../lib/track';
+import { useLeaderboardTabSwipe } from '../hooks/useLeaderboardTabSwipe';
 import { computeWeeklyAwards, type WeeklyAwardCard, type WeeklyAwardKind } from '../shared/leaderboardAwards';
 import { getShanghaiWeekKeyFromDateKey, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
@@ -66,7 +67,10 @@ interface LeaderboardViewProps {
   weeklyArchives?: WeeklyArchiveIndexItem[];
   weeklyVotes?: WeeklyVoteSummary | null;
   activeSubTab: LeaderboardTabKey;
-  onSwitchSubTab?: (tab: LeaderboardTabKey) => void;
+  onSwitchSubTab?: (tab: LeaderboardTabKey, source?: 'swipe' | 'vote_banner') => void;
+  swipeDisabled?: boolean;
+  highlightsRefreshSeq?: number;
+  onHighlightsSeen?: (latestCreatedAt?: string | null) => void;
   focusArchiveRequest?: ArchiveFocusRequest | null;
   onFocusArchiveHandled?: () => void;
   openHighlightPostRequest?: HighlightOpenPostRequest | null;
@@ -158,6 +162,10 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   weeklyArchives,
   weeklyVotes = null,
   activeSubTab,
+  onSwitchSubTab,
+  swipeDisabled = false,
+  highlightsRefreshSeq,
+  onHighlightsSeen,
   focusArchiveRequest,
   onFocusArchiveHandled,
   openHighlightPostRequest,
@@ -208,6 +216,24 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const lastHandledFocusSeqRef = useRef<number>(0);
   const pendingHighlightRef = useRef<{ weekKey: string; playerId: string } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const swipeContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevSubTabRef = useRef<LeaderboardTabKey>(activeSubTab);
+
+  const { dragOffsetX, isDragging: isSwipingTabs, enterFrom } = useLeaderboardTabSwipe({
+    containerRef: swipeContainerRef,
+    activeTab: activeSubTab,
+    onSwitchTab: (nextTab) => onSwitchSubTab?.(nextTab, 'swipe'),
+    disabled: swipeDisabled || Boolean(snapshotTarget || posterTarget),
+  });
+
+  useEffect(() => {
+    if (prevSubTabRef.current !== activeSubTab) {
+      prevSubTabRef.current = activeSubTab;
+      if (scrollContainerRef?.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+    }
+  }, [activeSubTab, scrollContainerRef]);
 
   useEffect(() => {
     return () => {
@@ -601,27 +627,48 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     digest && (digestHighlights.length > 0 || (digest.summary?.trim().length ?? 0) > 46),
   );
 
-  if (isHighlightsTab) {
-    return (
-      <HighlightsView
-        active={isHighlightsTab}
-        players={players}
-        currentUser={currentUser}
-        scrollContainerRef={scrollContainerRef}
-        openPostRequest={openHighlightPostRequest}
-        onOpenPostHandled={onOpenHighlightPostHandled}
-        onRequireAuth={() => onRequireAuth?.()}
-        onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
-        onViewActivity={onViewActivity}
-        onOpenMentionedUser={onOpenMentionedUser}
-        onOverlayActiveChange={onHighlightOverlayActiveChange}
-        onToast={(msg) => onToast?.(msg)}
-      />
-    );
-  }
+  const swipeEnterClass =
+    enterFrom === 'right'
+      ? 'leaderboard-swipe-enter-right'
+      : enterFrom === 'left'
+        ? 'leaderboard-swipe-enter-left'
+        : '';
 
   return (
-    <div className="px-3 pt-2.5 pb-6 space-y-3">
+    <div
+      ref={swipeContainerRef}
+      data-testid="leaderboard-swipe-container"
+      className={`min-h-full touch-pan-y ${swipeEnterClass} ${isSwipingTabs ? 'select-none' : ''}`}
+      style={
+        dragOffsetX !== 0
+          ? {
+              transform: `translate3d(${dragOffsetX}px, 0, 0)`,
+              transition: isSwipingTabs
+                ? 'none'
+                : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }
+          : undefined
+      }
+    >
+      {isHighlightsTab ? (
+        <HighlightsView
+          active={isHighlightsTab}
+          players={players}
+          currentUser={currentUser}
+          scrollContainerRef={scrollContainerRef}
+          openPostRequest={openHighlightPostRequest}
+          onOpenPostHandled={onOpenHighlightPostHandled}
+          onRequireAuth={() => onRequireAuth?.()}
+          onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
+          onViewActivity={onViewActivity}
+          onOpenMentionedUser={onOpenMentionedUser}
+          onOverlayActiveChange={onHighlightOverlayActiveChange}
+          externalRefreshSeq={highlightsRefreshSeq}
+          onFeedSynced={onHighlightsSeen}
+          onToast={(msg) => onToast?.(msg)}
+        />
+      ) : (
+        <div className="px-3 pt-2.5 pb-6 space-y-3">
       {/* Compact Unboxed Meta Caption + Rank Toggle + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
         <h1 className="sr-only">园区实时热度榜</h1>
@@ -1504,6 +1551,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           onClose={() => setPosterTarget(null)}
           onToast={(msg) => onToast?.(msg)}
         />
+      )}
+        </div>
       )}
     </div>
   );

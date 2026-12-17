@@ -5,6 +5,14 @@ import { api, sendPresenceLeave, setAuthToken } from './lib/api';
 import type { ToastOptions } from './lib/toast';
 import { getDefaultLeaderboardSort } from './lib/leaderboardDefaultTab';
 import {
+  clearTopPlayerNavFocus,
+  popPlayerNav,
+  prunePlayerNav,
+  pushPlayerNav,
+  resolvePlayerBackLabel,
+  type PlayerNavEntry,
+} from './lib/playerNavStack';
+import {
   DEFAULT_AI_PREFERENCES,
   loadAiPreferences,
   saveAiPreferences,
@@ -46,13 +54,14 @@ import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InstallGuideModal } from './components/InstallGuideModal';
 import { InstallLightBanner } from './components/InstallLightBanner';
 import { InviteLinkDialog } from './components/InviteLinkDialog';
+import { LeaderboardHeaderTabs } from './components/LeaderboardHeaderTabs';
 import {
   LeaderboardView,
   type ArchiveFocusRequest,
   type DigestAiLaunchPayload,
 } from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
-import { PlayerDetailSheet, type CommentFocusTarget } from './components/PlayerDetailSheet';
+import { PlayerDetailSheet } from './components/PlayerDetailSheet';
 import { ProfileView } from './components/ProfileView';
 import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
@@ -64,18 +73,13 @@ import {
   type RatingQuickFilter,
 } from './lib/ratingFeedFilter';
 import { UserActivityModal } from './components/UserActivityModal';
+import { useHighlightsUnread } from './hooks/useHighlightsUnread';
 import { useWeChatKeyboardScrollReset } from './hooks/useWeChatKeyboardScrollReset';
 import { usePWAInstall } from './lib/usePWAInstall';
 import { setTrackingEnabled, track, usePageView } from './lib/track';
 import ybaLeagueEmblem from './assets/images/yba_league_emblem_clean.png';
 
 type TabKey = 'ratings' | 'leaderboard' | 'rooms' | 'profile';
-
-const LEADERBOARD_HEADER_TABS: { key: LeaderboardTabKey; label: string }[] = [
-  { key: 'heat', label: '热度榜' },
-  { key: 'highlights', label: '集锦锐评' },
-  { key: 'vote', label: '周票选' },
-];
 
 const DEFAULT_AI_STATUS: AiPublicStatus = {
   configured: false,
@@ -176,8 +180,12 @@ export default function App() {
   const [data, setData] = useState<BootstrapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
-  const [focusCommentTarget, setFocusCommentTarget] = useState<CommentFocusTarget | null>(null);
+  const [playerNavStack, setPlayerNavStack] = useState<PlayerNavEntry[]>([]);
+  const focusCommentSeqRef = useRef(0);
+  const currentPlayerNav =
+    playerNavStack.length > 0 ? playerNavStack[playerNavStack.length - 1] : null;
+  const selectedPlayerId = currentPlayerNav?.playerId ?? null;
+  const focusCommentTarget = currentPlayerNav?.focusTarget ?? null;
   const [rateComposerTarget, setRateComposerTarget] = useState<{
     playerId: string;
     autoFocusComment: boolean;
@@ -235,6 +243,7 @@ export default function App() {
     const def = getDefaultLeaderboardSort();
     return def === 'vote' ? 'vote' : 'heat';
   });
+  const [highlightsRefreshSeq, setHighlightsRefreshSeq] = useState(0);
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -336,7 +345,7 @@ export default function App() {
   const handleJumpToRoom = useCallback(
     (roomId: string, options?: { openPostMatchRate?: boolean }) => {
       setActivityPlayerId(null);
-      setSelectedPlayerId(null);
+      setPlayerNavStack([]);
       setNotificationsOpen(false);
       skipNextScrollTopRef.current = true;
       setActiveTab('rooms');
@@ -631,9 +640,43 @@ export default function App() {
     });
   }, []);
 
+  const pushPlayerDetail = useCallback(
+    (
+      playerId: string,
+      opts?: { commentId?: string; replyId?: string; returnToActivityUserId?: string | null },
+    ) => {
+      if (!playerId) return;
+      const focusTarget =
+        opts?.commentId || opts?.replyId
+          ? {
+              commentId: opts.commentId,
+              replyId: opts.replyId,
+              seq: ++focusCommentSeqRef.current,
+            }
+          : null;
+      setPlayerNavStack((prev) =>
+        pushPlayerNav(prev, {
+          playerId,
+          focusTarget,
+          returnToActivityUserId: opts?.returnToActivityUserId,
+        }),
+      );
+    },
+    [],
+  );
+
   const handleCloseSelectedPlayer = useCallback(() => {
-    setSelectedPlayerId(null);
-    setFocusCommentTarget(null);
+    setPlayerNavStack((prev) => {
+      const { nextStack, popped } = popPlayerNav(prev);
+      if (popped?.returnToActivityUserId) {
+        setActivityPlayerId(popped.returnToActivityUserId);
+      }
+      return nextStack;
+    });
+  }, []);
+
+  const handleClearTopFocusTarget = useCallback(() => {
+    setPlayerNavStack((prev) => clearTopPlayerNavFocus(prev));
   }, []);
   const handleRequireLogin = useCallback(() => openAuth('login'), [openAuth]);
   const handleViewActivity = useCallback((id: string) => setActivityPlayerId(id), []);
@@ -778,13 +821,12 @@ export default function App() {
     (userId: string) => {
       if (!userId || userId === 'anonymous' || userId === 'deleted') return;
       if (data?.players.some((p) => p.id === userId)) {
-        setFocusCommentTarget(null);
-        setSelectedPlayerId(userId);
+        pushPlayerDetail(userId);
       } else {
         setActivityPlayerId(userId);
       }
     },
-    [data?.players],
+    [data?.players, pushPlayerDetail],
   );
 
   const handleSelectQuickFilter = useCallback(
@@ -826,7 +868,7 @@ export default function App() {
             .catch(() => {
               if (item.kind === 'weekly_summary' && item.weekKey) {
                 setNotificationsOpen(false);
-                setSelectedPlayerId(null);
+                setPlayerNavStack([]);
                 setActiveTab('leaderboard');
                 setFocusArchiveRequest((prev) => ({
                   weekKey: item.weekKey ?? '',
@@ -841,7 +883,7 @@ export default function App() {
         }
         if (item.kind === 'weekly_summary' && item.weekKey) {
           setNotificationsOpen(false);
-          setSelectedPlayerId(null);
+          setPlayerNavStack([]);
           setActiveTab('leaderboard');
           setFocusArchiveRequest((prev) => ({
             weekKey: item.weekKey ?? '',
@@ -864,7 +906,7 @@ export default function App() {
           return;
         }
         setNotificationsOpen(false);
-        setSelectedPlayerId(null);
+        setPlayerNavStack([]);
         setActiveTab('leaderboard');
         setLeaderboardTab('highlights');
         setOpenHighlightPostRequest((prev) => ({
@@ -877,7 +919,7 @@ export default function App() {
       }
       if (item.kind === 'weekly_settlement') {
         setNotificationsOpen(false);
-        setSelectedPlayerId(null);
+        setPlayerNavStack([]);
         setActiveTab('leaderboard');
         setLeaderboardTab('heat');
         setFocusArchiveRequest((prev) => ({
@@ -907,18 +949,12 @@ export default function App() {
         showToast('该球员信息已不存在');
         return;
       }
-      setSelectedPlayerId(item.playerId);
-      if (item.commentId || item.replyId) {
-        setFocusCommentTarget((prev) => ({
-          commentId: item.commentId,
-          replyId: item.replyId,
-          seq: (prev?.seq ?? 0) + 1,
-        }));
-      } else {
-        setFocusCommentTarget(null);
-      }
+      pushPlayerDetail(item.playerId, {
+        commentId: item.commentId,
+        replyId: item.replyId,
+      });
     },
-    [data, handleJumpToRoom, showToast],
+    [data, handleJumpToRoom, pushPlayerDetail, showToast],
   );
 
   const handleInstallAction = useCallback(async () => {
@@ -990,10 +1026,13 @@ export default function App() {
   }, [activityPlayerId, data]);
 
   useEffect(() => {
-    if (selectedPlayerId && data && !data.players.some((p) => p.id === selectedPlayerId)) {
-      setSelectedPlayerId(null);
-    }
-  }, [selectedPlayerId, data]);
+    if (!data || playerNavStack.length === 0) return;
+    const validIds = new Set(data.players.map((p) => p.id));
+    setPlayerNavStack((prev) => {
+      const next = prunePlayerNav(prev, validIds);
+      return next.length === prev.length ? prev : next;
+    });
+  }, [data, playerNavStack.length]);
 
   const incomingInviteCount = useMemo(() => {
     if (!data?.currentUser) return 0;
@@ -1024,6 +1063,12 @@ export default function App() {
 
   const aiStatus = data?.aiStatus ?? DEFAULT_AI_STATUS;
   const currentUserId = data?.currentUser?.id ?? null;
+  const { unreadCount: unreadHighlightsCount, markSeenNow: markHighlightsSeen } =
+    useHighlightsUnread({
+      activity: data?.highlightsActivity,
+      currentUserId,
+      isViewingHighlights: activeTab === 'leaderboard' && leaderboardTab === 'highlights',
+    });
   const aiAvailableForCurrentUser = Boolean(
     data?.currentUser && aiStatus.bubbleEnabled && (isSuperAdminUser || !aiStatus.userDisabled),
   );
@@ -1124,11 +1169,6 @@ export default function App() {
     if (meta) meta.content = color;
   }, [selectedPlayer]);
 
-  const activeLeaderboardIndex = Math.max(
-    0,
-    LEADERBOARD_HEADER_TABS.findIndex((tab) => tab.key === leaderboardTab),
-  );
-
   return (
     <div className="fixed inset-0 z-10 w-full bg-white sm:bg-[#E9ECEF] flex justify-center">
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
@@ -1208,40 +1248,21 @@ export default function App() {
 
           {activeTab === 'leaderboard' && (
             <div className="flex-1 min-w-0 flex items-center gap-2">
-              <div
-                role="tablist"
-                aria-label="排行榜排序方式"
-                className="relative flex-1 min-w-0 h-8 p-[2.5px] rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] grid grid-cols-3 items-center"
-              >
-                <span
-                  aria-hidden="true"
-                  style={{ transform: `translateX(${activeLeaderboardIndex * 100}%)` }}
-                  className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
-                />
-                {LEADERBOARD_HEADER_TABS.map((tab) => {
-                  const active = leaderboardTab === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      data-testid={`leaderboard-tab-${tab.key}`}
-                      aria-selected={active}
-                      onClick={() => {
-                        track('leaderboard_dimension_switch', { sort: tab.key, surface: 'header' });
-                        setLeaderboardTab(tab.key);
-                      }}
-                      className={`relative z-10 h-full rounded-full text-[11.5px] sm:text-[12px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
-                        active
-                          ? 'text-[#C60100] font-semibold'
-                          : 'text-white/90 hover:text-white font-medium'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
+              <LeaderboardHeaderTabs
+                activeTab={leaderboardTab}
+                unreadHighlightsCount={unreadHighlightsCount}
+                onSelectTab={(tab) => {
+                  track('leaderboard_dimension_switch', { sort: tab, surface: 'header' });
+                  setLeaderboardTab(tab);
+                }}
+                onReselectHighlights={() => {
+                  if (mainRef.current) {
+                    mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                  setHighlightsRefreshSeq((s) => s + 1);
+                  markHighlightsSeen();
+                }}
+              />
 
               {aiAvailableForCurrentUser && featureFlags.aiHeaderLeaderboard && (
                 <button
@@ -1480,10 +1501,7 @@ export default function App() {
               pinnedPlayerIds={pinnedFilterPlayerIds}
               onClearQuery={() => setRatingSearchQuery('')}
               onClearQuickFilter={handleClearQuickFilter}
-              onSelectPlayer={(id) => {
-                setFocusCommentTarget(null);
-                setSelectedPlayerId(id);
-              }}
+              onSelectPlayer={(id) => pushPlayerDetail(id)}
               onQuickRate={handleDirectCardRate}
               onOpenCommentComposer={handleOpenCommentComposer}
               onRequireAuth={handleRequireLogin}
@@ -1535,10 +1553,27 @@ export default function App() {
                   weeklyArchives={data.weeklyArchives}
                   weeklyVotes={data.weeklyVotes ?? null}
                   activeSubTab={leaderboardTab}
-                  onSwitchSubTab={(tab) => {
-                    track('leaderboard_dimension_switch', { sort: tab, surface: 'vote_banner' });
+                  onSwitchSubTab={(tab, source) => {
+                    track('leaderboard_dimension_switch', {
+                      sort: tab,
+                      surface: source ?? 'vote_banner',
+                    });
                     setLeaderboardTab(tab);
                   }}
+                  swipeDisabled={Boolean(
+                    selectedPlayerId ||
+                      rateComposerTarget ||
+                      shareCommentTarget ||
+                      activityPlayerId ||
+                      authModalOpen ||
+                      notificationsOpen ||
+                      activeSummaryDigest ||
+                      aiChatOpen ||
+                      installGuideOpen ||
+                      highlightPostOpen,
+                  )}
+                  highlightsRefreshSeq={highlightsRefreshSeq}
+                  onHighlightsSeen={markHighlightsSeen}
                   focusArchiveRequest={focusArchiveRequest}
                   onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
                   scrollContainerRef={mainRef}
@@ -1553,17 +1588,9 @@ export default function App() {
                     }
                   }}
                   onToast={showToast}
-                  onSelectPlayer={(id, opts) => {
-                    if (opts?.commentId) {
-                      setFocusCommentTarget((prev) => ({
-                        commentId: opts.commentId,
-                        seq: (prev?.seq ?? 0) + 1,
-                      }));
-                    } else {
-                      setFocusCommentTarget(null);
-                    }
-                    setSelectedPlayerId(id);
-                  }}
+                  onSelectPlayer={(id, opts) =>
+                    pushPlayerDetail(id, { commentId: opts?.commentId })
+                  }
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   onOpenMentionedUser={handleOpenMentionedUser}
                   onHighlightOverlayActiveChange={setHighlightPostOpen}
@@ -1593,7 +1620,7 @@ export default function App() {
                   onRequireAuth={() => openAuth('login')}
                   onDataUpdate={handleDataUpdate}
                   onToast={showToast}
-                  onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onSelectPlayer={(id) => pushPlayerDetail(id)}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   hasDetailOverlay={Boolean(selectedPlayer || activityPlayerId)}
                 />
@@ -1610,7 +1637,7 @@ export default function App() {
                   countdownText={countdownText}
                   onOpenAuth={(m) => openAuth(m)}
                   onLogout={handleLogout}
-                  onSelectPlayer={(id) => setSelectedPlayerId(id)}
+                  onSelectPlayer={(id) => pushPlayerDetail(id)}
                   onSelectRoom={handleJumpToRoom}
                   onViewActivity={(id) => setActivityPlayerId(id)}
                   onDataUpdate={handleDataUpdate}
@@ -1660,14 +1687,23 @@ export default function App() {
               data-track="click_tab_leaderboard"
               onClick={() => setActiveTab('leaderboard')}
               aria-current={activeTab === 'leaderboard' ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 activeTab === 'leaderboard' ? 'text-[#C60100]' : 'text-[#6B7280]'
               }`}
             >
-              <Flame
-                className={`w-5 h-5 ${activeTab === 'leaderboard' ? 'fill-[#C60100]' : ''}`}
-                aria-hidden="true"
-              />
+              <span className="relative inline-flex">
+                <Flame
+                  className={`w-5 h-5 ${activeTab === 'leaderboard' ? 'fill-[#C60100]' : ''}`}
+                  aria-hidden="true"
+                />
+                {unreadHighlightsCount > 0 && (
+                  <span
+                    data-testid="tab-leaderboard-unread-dot"
+                    aria-label={`${unreadHighlightsCount}条新集锦`}
+                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#C60100] ring-[1.5px] ring-white"
+                  />
+                )}
+              </span>
               <span className="text-[11px] font-semibold leading-none">热度榜</span>
             </button>
 
@@ -1746,7 +1782,7 @@ export default function App() {
             currentUser={data.currentUser}
             currentDate={data.currentDate}
             focusTarget={focusCommentTarget}
-            onFocusTargetHandled={() => setFocusCommentTarget(null)}
+            onFocusTargetHandled={handleClearTopFocusTarget}
             onShareComment={handleShareComment}
             onClose={handleCloseSelectedPlayer}
             onRequireAuth={handleRequireLogin}
@@ -1759,14 +1795,12 @@ export default function App() {
             showAiCommentAssist={aiSceneEntryVisible && featureFlags.aiCommentAssist}
             onAskAiAboutPlayer={handleAskAiAboutPlayer}
             onSelectMentionedUser={handleOpenMentionedUser}
-            zIndexTier={highlightPostOpen ? 'elevated' : 'default'}
-            backLabel={
-              highlightPostOpen
-                ? '返回当前帖子'
-                : notificationsOpen
-                  ? '返回消息提醒'
-                  : '返回球员列表'
-            }
+            zIndexTier={highlightPostOpen || Boolean(activeSummaryDigest) ? 'elevated' : 'default'}
+            backLabel={resolvePlayerBackLabel(playerNavStack, {
+              highlightPostOpen,
+              notificationsOpen,
+              summaryDigestOpen: Boolean(activeSummaryDigest),
+            })}
           />
         )}
 
@@ -1805,9 +1839,19 @@ export default function App() {
           userId={activityPlayerId}
           mode="public"
           fallbackUser={activityFallbackUser}
-          zIndexClass={highlightPostOpen ? 'z-[85]' : 'z-[60]'}
+          zIndexClass={
+            (highlightPostOpen || Boolean(activeSummaryDigest)) && selectedPlayer
+              ? 'z-[95]'
+              : highlightPostOpen || Boolean(activeSummaryDigest)
+                ? 'z-[85]'
+                : 'z-[60]'
+          }
           onClose={() => setActivityPlayerId(null)}
-          onSelectPlayer={(id) => setSelectedPlayerId(id)}
+          onSelectPlayer={(id) => {
+            const originActivityId = activityPlayerId;
+            setActivityPlayerId(null);
+            pushPlayerDetail(id, { returnToActivityUserId: originActivityId });
+          }}
           onSelectRoom={handleJumpToRoom}
         />
 
@@ -1840,15 +1884,12 @@ export default function App() {
           digest={activeSummaryDigest}
           onClose={() => setActiveSummaryDigest(null)}
           onSelectPlayer={(playerId) => {
-            setActiveSummaryDigest(null);
-            setNotificationsOpen(false);
-            setFocusCommentTarget(null);
-            setSelectedPlayerId(playerId);
+            pushPlayerDetail(playerId);
           }}
           onOpenArchive={(weekKey) => {
             setActiveSummaryDigest(null);
             setNotificationsOpen(false);
-            setSelectedPlayerId(null);
+            setPlayerNavStack([]);
             setActiveTab('leaderboard');
             setFocusArchiveRequest((prev) => ({
               weekKey,

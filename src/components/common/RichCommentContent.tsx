@@ -16,7 +16,7 @@ interface RichCommentContentProps {
 
 /**
  * 统一富文本渲染器：
- * - `@球友` -> 蓝色可点击高亮（浅底 `#1D4ED8` / 深底视频贴 `#60A5FA`），点击阻止冒泡直达个人页；
+ * - `@球友` -> 微信蓝可点击高亮（浅底 `#576B95` / 深底视频贴 `#8BA8D6`），点击阻止冒泡直达个人页；
  * - `[狗头]` 等默认表情标记 -> 行内高清矢量虎扑小黄脸。
  */
 export const RichCommentContent: React.FC<RichCommentContentProps> = ({
@@ -35,8 +35,8 @@ export const RichCommentContent: React.FC<RichCommentContentProps> = ({
   if (!text) return null;
 
   const mentionColorClass = dark
-    ? 'text-[#60A5FA] hover:text-[#93C5FD]'
-    : 'text-[#1D4ED8] hover:text-[#1E40AF]';
+    ? 'text-[#8BA8D6] hover:text-[#A6BEE4]'
+    : 'text-[#576B95] hover:text-[#485B80]';
 
   return (
     <span className={className}>

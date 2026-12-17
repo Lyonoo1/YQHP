@@ -504,7 +504,7 @@ interface PlayerAvatarProps {
   shape?: 'rounded' | 'circle' | 'card';
 }
 
-export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
+const PlayerAvatarInner: React.FC<PlayerAvatarProps> = ({
   nickname,
   jerseyNumber,
   avatarBg,
@@ -612,4 +612,6 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
     </div>
   );
 };
+
+export const PlayerAvatar = React.memo(PlayerAvatarInner);
 

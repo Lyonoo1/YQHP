@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, Loader2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { useHighlightUploads } from '../../hooks/useHighlightUploads';
 import { highlightsApi } from '../../lib/highlightsApi';
 import { usePageView } from '../../lib/track';
@@ -12,12 +12,12 @@ import {
 import {
   applyMentionSelection,
   detectActiveMentionQuery,
-  extractMentionedUsers,
   type MentionCandidate,
 } from '../../shared/mentionRules';
 import type { HighlightPostRecord, PlayerSummary } from '../../shared/types';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { MentionAutocompleteList } from '../common/MentionAutocompleteList';
+import { MentionHighlightTextarea } from '../common/MentionHighlightTextarea';
 import { HighlightUploadGrid } from './HighlightUploadGrid';
 
 interface HighlightComposerSheetProps {
@@ -48,6 +48,7 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
+  const [isComposing, setIsComposing] = useState(false);
   const [anonymous, setAnonymous] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [publishProgress, setPublishProgress] = useState(0);
@@ -109,13 +110,39 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
   });
 
   const activeMention = useMemo(
-    () => detectActiveMentionQuery(content, cursorPos),
-    [content, cursorPos],
+    () => detectActiveMentionQuery(content, cursorPos, { isComposing }),
+    [content, cursorPos, isComposing],
   );
-  const mentionedPreview = useMemo(
-    () => extractMentionedUsers(content, players),
-    [content, players],
-  );
+  const activeMentionRef = useRef(activeMention);
+  activeMentionRef.current = activeMention;
+  const contentValueRef = useRef(content);
+  contentValueRef.current = content;
+
+  const updateCursorIfChanged = useCallback((nextPos: number) => {
+    setCursorPos((prev) => (prev === nextPos ? prev : nextPos));
+  }, []);
+
+  const handleSelectMention = useCallback((candidate: MentionCandidate) => {
+    const currentMention = activeMentionRef.current;
+    if (!currentMention) return;
+    const { nextValue, nextCursor } = applyMentionSelection(
+      contentValueRef.current,
+      currentMention,
+      candidate.nickname,
+      HIGHLIGHT_CONTENT_MAX_LEN,
+    );
+    setContent(nextValue);
+    setCursorPos(nextCursor);
+    window.requestAnimationFrame(() => {
+      const el = contentRef.current;
+      el?.focus();
+      try {
+        el?.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // ignore
+      }
+    });
+  }, []);
 
   if (!open) return null;
 
@@ -141,47 +168,6 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
       return;
     }
     resetAndClose();
-  };
-
-  const handleInsertAtTrigger = () => {
-    const el = contentRef.current;
-    const pos = el ? (el.selectionStart ?? content.length) : content.length;
-    const next = `${content.slice(0, pos)}@${content.slice(pos)}`.slice(
-      0,
-      HIGHLIGHT_CONTENT_MAX_LEN,
-    );
-    const nextPos = Math.min(pos + 1, next.length);
-    setContent(next);
-    setCursorPos(nextPos);
-    window.requestAnimationFrame(() => {
-      el?.focus();
-      try {
-        el?.setSelectionRange(nextPos, nextPos);
-      } catch {
-        // ignore
-      }
-    });
-  };
-
-  const handleSelectMention = (candidate: MentionCandidate) => {
-    if (!activeMention) return;
-    const { nextValue, nextCursor } = applyMentionSelection(
-      content,
-      activeMention,
-      candidate.nickname,
-      HIGHLIGHT_CONTENT_MAX_LEN,
-    );
-    setContent(nextValue);
-    setCursorPos(nextCursor);
-    window.requestAnimationFrame(() => {
-      const el = contentRef.current;
-      el?.focus();
-      try {
-        el?.setSelectionRange(nextCursor, nextCursor);
-      } catch {
-        // ignore
-      }
-    });
   };
 
   const canSubmit =
@@ -332,20 +318,28 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
             className="w-full text-[15px] font-semibold text-[#141518] placeholder:text-[#9CA3AF] placeholder:font-normal bg-transparent outline-none"
           />
           <div className="h-px bg-black/[0.05]" />
-          <textarea
+          <MentionHighlightTextarea
             ref={contentRef}
             value={content}
+            candidates={players}
             maxLength={HIGHLIGHT_CONTENT_MAX_LEN}
-            onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? content.length)}
-            onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? content.length)}
-            onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? content.length)}
+            isComposing={isComposing}
+            onClick={(e) => updateCursorIfChanged(e.currentTarget.selectionStart ?? content.length)}
+            onSelect={(e) => updateCursorIfChanged(e.currentTarget.selectionStart ?? content.length)}
+            onBlur={() => setIsComposing(false)}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={(e) => {
+              setIsComposing(false);
+              updateCursorIfChanged(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+            }}
             onChange={(e) => {
               setContent(e.target.value);
-              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              updateCursorIfChanged(e.currentTarget.selectionStart ?? e.target.value.length);
             }}
             rows={4}
-            placeholder="记录刚才那个神仙球、绝杀瞬间，输入 @ 可直接提醒球友…"
-            className="w-full text-[14px] text-[#141518] placeholder:text-[#9CA3AF] leading-relaxed bg-transparent outline-none resize-none"
+            overlayPlaceholder="记录刚才那个神仙球、绝杀瞬间，输入 @ 可直接提醒球友…"
+            sharedTextClassName="text-[14px] leading-relaxed"
+            textareaClassName="outline-none resize-none"
           />
 
           {activeMention && (
@@ -356,30 +350,7 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
             />
           )}
 
-          {mentionedPreview.length > 0 && (
-            <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
-              {mentionedPreview.map((u) => (
-                <span
-                  key={u.id}
-                  className="px-2 py-0.5 rounded-full bg-[#EFF6FF] text-[#1D4ED8] text-[11.5px] font-medium"
-                >
-                  @{u.nickname}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between text-[11.5px] text-[#9CA3AF] tabular-nums">
-            <button
-              type="button"
-              data-testid="highlight-insert-mention-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleInsertAtTrigger}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#F5F6F8] hover:bg-[#ECEEF2] text-[#1D4ED8] text-[11.5px] font-medium transition-colors"
-            >
-              <AtSign className="w-3 h-3" aria-hidden="true" />
-              <span>提醒球友</span>
-            </button>
+          <div className="flex items-center justify-end text-[11.5px] text-[#9CA3AF] tabular-nums">
             <span>
               {content.length}/{HIGHLIGHT_CONTENT_MAX_LEN}
             </span>

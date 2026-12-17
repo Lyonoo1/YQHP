@@ -5,8 +5,8 @@ export interface HupuEmojiDef {
 }
 
 /**
- * 虎扑/园区圆脸默认 Emoji 词典（28 个经典高频表情，7 列 × 4 行）。
- * 以 `[名称]` 文本形式存储在正文与评论中，前端统一解析为行内矢量黄脸。
+ * 虎扑/园区圆脸默认 Emoji 词典（63 个经典高频与篮球竞技表情，7 列 × 9 行，支持滚动选择）。
+ * 以 `[名称]` 文本形式存储在正文与评论中，前端统一解析为行内 3D 表情。
  */
 export const HUPU_DEFAULT_EMOJIS: ReadonlyArray<HupuEmojiDef> = [
   { id: 'smile', token: '[微笑]', label: '微笑' },
@@ -37,6 +37,46 @@ export const HUPU_DEFAULT_EMOJIS: ReadonlyArray<HupuEmojiDef> = [
   { id: 'thumbsup', token: '[点赞]', label: '点赞' },
   { id: 'strong', token: '[强]', label: '强' },
   { id: 'fist', token: '[抱拳]', label: '抱拳' },
+  // 第 5 行：互动手势
+  { id: 'heart', token: '[爱心]', label: '爱心' },
+  { id: 'brokenheart', token: '[心碎]', label: '心碎' },
+  { id: 'clap', token: '[鼓掌]', label: '鼓掌' },
+  { id: 'ok', token: '[OK]', label: 'OK' },
+  { id: 'victory', token: '[耶]', label: '耶' },
+  { id: 'handshake', token: '[握手]', label: '握手' },
+  { id: 'pray', token: '[合十]', label: '合十' },
+  // 第 6 行：篮球竞技
+  { id: 'basketball', token: '[篮球]', label: '篮球' },
+  { id: 'trophy', token: '[奖杯]', label: '奖杯' },
+  { id: 'medal', token: '[金牌]', label: '金牌' },
+  { id: 'fire', token: '[火]', label: '火' },
+  { id: 'zap', token: '[闪电]', label: '闪电' },
+  { id: 'hundred', token: '[满分]', label: '满分' },
+  { id: 'brick', token: '[打铁]', label: '打铁' },
+  // 第 7 行：日常神态
+  { id: 'blank', token: '[发呆]', label: '发呆' },
+  { id: 'sleepy', token: '[困]', label: '困' },
+  { id: 'zipper', token: '[闭嘴]', label: '闭嘴' },
+  { id: 'eyeroll', token: '[白眼]', label: '白眼' },
+  { id: 'awkward', token: '[尴尬]', label: '尴尬' },
+  { id: 'sigh', token: '[叹气]', label: '叹气' },
+  { id: 'pleading', token: '[委屈]', label: '委屈' },
+  // 第 8 行：强烈情绪
+  { id: 'hearteyes', token: '[色]', label: '色' },
+  { id: 'starstruck', token: '[星星眼]', label: '星星眼' },
+  { id: 'party', token: '[庆祝]', label: '庆祝' },
+  { id: 'vomit', token: '[吐]', label: '吐' },
+  { id: 'dizzy', token: '[晕]', label: '晕' },
+  { id: 'shaking', token: '[发抖]', label: '发抖' },
+  { id: 'coldsweat', token: '[冷汗]', label: '冷汗' },
+  // 第 9 行：整活氛围
+  { id: 'clown', token: '[小丑]', label: '小丑' },
+  { id: 'alien', token: '[外星人]', label: '外星人' },
+  { id: 'ghost', token: '[幽灵]', label: '幽灵' },
+  { id: 'skull', token: '[骷髅]', label: '骷髅' },
+  { id: 'rose', token: '[玫瑰]', label: '玫瑰' },
+  { id: 'beer', token: '[啤酒]', label: '啤酒' },
+  { id: 'coffee', token: '[咖啡]', label: '咖啡' },
 ];
 
 export const HUPU_EMOJI_BY_TOKEN: ReadonlyMap<string, HupuEmojiDef> = new Map(

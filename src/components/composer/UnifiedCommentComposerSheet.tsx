@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
 import { useAutoResizeTextarea } from '../../hooks/useAutoResizeTextarea';
 import { useComposerKeyboardEmojiBridge } from '../../hooks/useComposerKeyboardEmojiBridge';
@@ -13,6 +13,7 @@ import type { CommentImageRecord } from '../../shared/types';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { InboxImagePreviewStrip } from '../CommentImageGrid';
 import { MentionAutocompleteList } from '../common/MentionAutocompleteList';
+import { MentionHighlightTextarea } from '../common/MentionHighlightTextarea';
 import { EmojiStickerDrawer, type EmojiDrawerTab } from '../emoji/EmojiStickerDrawer';
 import {
   EmojiFaceIcon,
@@ -150,17 +151,26 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
 
   const activeMention = useMemo(() => {
     if (mentionCandidates.length === 0) return null;
-    return detectActiveMentionQuery(text, cursorPos);
-  }, [text, cursorPos, mentionCandidates.length]);
+    return detectActiveMentionQuery(text, cursorPos, { isComposing });
+  }, [text, cursorPos, isComposing, mentionCandidates.length]);
+
+  const activeMentionRef = useRef(activeMention);
+  activeMentionRef.current = activeMention;
+  const textRef = useRef(text);
+  textRef.current = text;
+  const onChangeTextRef = useRef(onChangeText);
+  onChangeTextRef.current = onChangeText;
 
   const canAttachMore = images.length + uploadingImageCount < COMMENT_IMAGE_MAX_COUNT;
   const canSubmit =
     !submitting && uploadingImageCount === 0 && (text.trim().length > 0 || images.length > 0);
 
-  const syncCursorFromEl = () => {
+  const syncCursorFromEl = useCallback(() => {
     const el = inputRef.current;
-    if (el) setCursorPos(el.selectionStart ?? el.value.length);
-  };
+    if (!el) return;
+    const nextPos = el.selectionStart ?? el.value.length;
+    setCursorPos((prev) => (prev === nextPos ? prev : nextPos));
+  }, [inputRef]);
 
   const handleToggleEmojiPanel = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -211,18 +221,30 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
     });
   };
 
-  const handleSelectMentionCandidate = (candidate: MentionCandidate) => {
-    if (!activeMention) return;
-    const { nextValue, nextCursor } = applyMentionSelection(
-      text,
-      activeMention,
-      candidate.nickname,
-      maxLength,
-    );
-    onChangeText(nextValue);
-    setCursorPos(nextCursor);
-    window.requestAnimationFrame(() => focusInputAt(nextCursor));
-  };
+  const handleSelectMentionCandidate = useCallback(
+    (candidate: MentionCandidate) => {
+      const currentMention = activeMentionRef.current;
+      if (!currentMention) return;
+      const { nextValue, nextCursor } = applyMentionSelection(
+        textRef.current,
+        currentMention,
+        candidate.nickname,
+        maxLength,
+      );
+      onChangeTextRef.current(nextValue);
+      setCursorPos(nextCursor);
+      window.requestAnimationFrame(() => focusInputAt(nextCursor));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [maxLength],
+  );
+
+  const handleFormMouseDown = useCallback((e: React.MouseEvent<HTMLFormElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('textarea, input, select, a, button')) return;
+    // 点击输入区域空白处什么都不做：不关闭弹窗、不让输入框失焦收起键盘
+    e.preventDefault();
+  }, []);
 
   const handlePickSticker = (img: CommentImageRecord) => {
     if (!canAttachMore) {
@@ -254,6 +276,8 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
           e.preventDefault();
           if (canSubmit) void onSubmit(e);
         }}
+        onMouseDown={handleFormMouseDown}
+        onClick={(e) => e.stopPropagation()}
         data-testid="unified-comment-composer"
         className="flex flex-col"
       >
@@ -286,41 +310,45 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
           {/* 业务拓展插槽（例如球员详情快捷热词栏 / AI 帮写面板） */}
           {topSlot}
 
-          {/* `@球友` 联想候选浮层 */}
+          {/* `@球友` 联想候选浮层（固定列表高度 + memo 避免每打一字闪烁跳动） */}
           {activeMention && (
             <MentionAutocompleteList
               query={activeMention.query}
               candidates={mentionCandidates}
               onSelect={handleSelectMentionCandidate}
+              stableHeight
             />
           )}
 
           {/* 图 1 一体化灰底输入容器（输入框 + 内部底部附图预览） */}
           <div className="relative rounded-[14px] bg-[#F5F6F8] border border-transparent focus-within:border-black/[0.08] px-3 py-2 transition-colors">
-            <textarea
+            <MentionHighlightTextarea
               ref={inputRef}
               rows={2}
               value={text}
+              candidates={mentionCandidates}
               aria-label={ariaLabel}
-              aria-placeholder={placeholder}
-              placeholder=""
+              overlayPlaceholder={placeholder}
+              overlayPlaceholderClassName="text-[#9CA3AF] truncate whitespace-nowrap"
+              isComposing={isComposing}
               maxLength={maxLength}
               onFocus={() => {
                 if (bridge.emojiActive) bridge.switchToKeyboard();
                 syncCursorFromEl();
               }}
               onClick={syncCursorFromEl}
-              onKeyUp={syncCursorFromEl}
               onSelect={syncCursorFromEl}
               onBlur={() => setIsComposing(false)}
               onCompositionStart={() => setIsComposing(true)}
               onCompositionEnd={(e) => {
                 setIsComposing(false);
-                setCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                const nextPos = e.currentTarget.selectionStart ?? e.currentTarget.value.length;
+                setCursorPos((prev) => (prev === nextPos ? prev : nextPos));
               }}
               onChange={(e) => {
                 onChangeText(e.target.value);
-                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+                const nextPos = e.currentTarget.selectionStart ?? e.target.value.length;
+                setCursorPos((prev) => (prev === nextPos ? prev : nextPos));
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -328,19 +356,9 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
                   if (canSubmit) void onSubmit(e);
                 }
               }}
-              className={`w-full bg-transparent text-[14.5px] leading-[1.48] text-[#141518] resize-none focus:outline-none ${
-                text.length > 0 ? 'pr-6' : ''
-              }`}
+              sharedTextClassName={`text-[14.5px] leading-[1.48] ${text.length > 0 ? 'pr-6' : ''}`}
+              textareaClassName="resize-none focus:outline-none"
             />
-
-            {text.length === 0 && !isComposing && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none select-none absolute left-3 right-3 top-2 text-[14.5px] leading-[1.48] text-[#9CA3AF] truncate whitespace-nowrap"
-              >
-                {placeholder}
-              </span>
-            )}
 
             {text.length > 0 && onClearText && (
               <button

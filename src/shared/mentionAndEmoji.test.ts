@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   backspaceEmojiOrChar,
   HUPU_DEFAULT_EMOJIS,
@@ -10,13 +12,22 @@ import {
   detectActiveMentionQuery,
   extractMentionedUsers,
   filterMentionCandidates,
+  parseMentionHighlightTokens,
   parseRichTextTokens,
 } from './mentionRules';
 import { isGifCommentImage, isValidCommentImageFilename } from './commentImageRules';
 import { isVideoHighlightPost } from './highlightsRules';
 
 test('hupuEmojiCatalog: insertTextAtCursor & whole-token backspaceEmojiOrChar', () => {
-  assert.equal(HUPU_DEFAULT_EMOJIS.length, 28);
+  assert.equal(HUPU_DEFAULT_EMOJIS.length, 63);
+  const emojiDir = path.resolve(import.meta.dirname, '../assets/emojis');
+  for (const item of HUPU_DEFAULT_EMOJIS) {
+    assert.equal(
+      fs.existsSync(path.join(emojiDir, `${item.id}.png`)),
+      true,
+      `missing emoji png for ${item.id}`,
+    );
+  }
 
   const step1 = insertTextAtCursor('太强了', '[狗头]', 3, 3, 240);
   assert.equal(step1.nextValue, '太强了[狗头]');
@@ -55,8 +66,20 @@ test('mentionRules: detectActiveMentionQuery, applyMentionSelection & greedy ext
   });
   // Email prefix must not trigger mention autocomplete
   assert.equal(detectActiveMentionQuery('test@gmail', 10), null);
-  // Space terminates mention query
+  // Space terminates mention query when not composing
   assert.equal(detectActiveMentionQuery('@小明 你好', 6), null);
+  // iOS pinyin SIX-PER-EM SPACE (U+2006) & IME composing spaces must not interrupt mention query
+  assert.deepEqual(detectActiveMentionQuery('@z\u2006h\u2006a', 6), {
+    startIndex: 0,
+    endIndex: 6,
+    query: 'zha',
+  });
+  assert.deepEqual(detectActiveMentionQuery('@sp id', 6, { isComposing: true }), {
+    startIndex: 0,
+    endIndex: 6,
+    query: 'spid',
+  });
+  assert.equal(detectActiveMentionQuery('@sp\nid', 6, { isComposing: true }), null);
 
   const range = detectActiveMentionQuery('看这球@小', 6)!;
   const applied = applyMentionSelection('看这球@小', range, '小明同学', 240);
@@ -96,6 +119,14 @@ test('parseRichTextTokens mixes text, inline Hupu emoji, and clickable blue @men
     { type: 'text', value: ' 牛' },
     { type: 'emoji', token: '[狗头]', id: 'doge', label: '狗头' },
     { type: 'text', value: '!' },
+  ]);
+
+  // Input highlight tokenizer preserves raw [emoji] text length while highlighting matched @mentions
+  const inputTokens = parseMentionHighlightTokens('真强[笑哭]@老詹头 @不存在 牛', candidates);
+  assert.deepEqual(inputTokens, [
+    { type: 'text', value: '真强[笑哭]' },
+    { type: 'mention', text: '@老詹头', nickname: '老詹头', userId: 'u2' },
+    { type: 'text', value: ' @不存在 牛' },
   ]);
 });
 

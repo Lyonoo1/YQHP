@@ -12,6 +12,7 @@ import { aiStore, type AiStore } from './aiStore';
 import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
 import { CommentImageFileStore } from './commentImageStore';
+import { getHighlightsActivity } from './highlightsActivity';
 import { notifyPlayerCommentMentionsInTx } from './mentionNotifyService';
 import { isCommentImageReferenced, recordCommentImagesUsageInTx } from './stickerStore';
 import {
@@ -3974,6 +3975,7 @@ export class ParkHupuStore {
       weeklyArchives: this.listWeeklyArchives(),
       weeklyVotes: this.getWeeklyVoteSummary(latestCurrentUser, now, players, usersById, featureFlags),
       latestSummaryDigest: this.getLatestSummaryDigest(latestCurrentUser, now),
+      highlightsActivity: getHighlightsActivity(this.sqlite, latestCurrentUser?.id ?? null, now),
       aiStatus: aiStore.getPublicStatus(latestCurrentUser?.id ?? null),
       trackingEnabled: this.analyticsStoreRef.isTrackingEnabled(),
       installBannerEnabled: featureFlags.installBannerEnabled,

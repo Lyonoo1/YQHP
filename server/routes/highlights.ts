@@ -199,6 +199,7 @@ export function registerHighlightRoutes(
         res.status(result.status).json({ error: result.error });
         return;
       }
+      highlightsStore.markSeen(user.id, result.post.createdAt);
       recordBusinessEvent(req, 'highlight_post_create', {
         post_id: result.post.id,
         media_count: result.post.media.length,
@@ -404,6 +405,18 @@ export function registerHighlightRoutes(
         return;
       }
       res.json(result);
+    },
+  );
+
+  // 18b. Mark highlights seen cursor for current authenticated user
+  router.post(
+    '/api/highlights/seen',
+    requireAuth,
+    (req: HighlightAuthedRequest, res: Response) => {
+      const body = (req.body ?? {}) as { seenAt?: unknown };
+      const requested = typeof body.seenAt === 'string' ? body.seenAt : null;
+      const lastSeenAt = highlightsStore.markSeen(req.user!.id, requested);
+      res.json({ ok: true, lastSeenAt });
     },
   );
 

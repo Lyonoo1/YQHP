@@ -91,6 +91,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   // 所有底部弹窗统一接管系统返回手势/返回键(边缘右滑跟手关闭)。
   // 始终注册(避免 dismissDisabled 切换时重复 pushState/back 的竞态),不可关闭时由 canClose 拦截。
   useOverlayBackGuard(true, onClose, () => !dismissDisabledRef.current);
+  const dialogRootRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const sheetHeightRef = useRef<number>(480);
@@ -226,7 +227,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (dismissDisabled && !onDismissAttemptRef.current) return;
-      const selfEl = backdropRef.current;
+      const selfEl = dialogRootRef.current;
       if (selfEl) {
         const selfZ = Number.parseInt(window.getComputedStyle(selfEl).zIndex, 10) || 0;
         const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
@@ -253,12 +254,12 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       dragRafRef.current = null;
       const offset = pendingOffsetRef.current;
       const panel = panelRef.current;
-      const backdrop = backdropRef.current;
+      const scrim = dialogRootRef.current;
       if (panel) {
         panel.style.transform = `translate3d(0, ${offset}px, 0)`;
       }
-      if (backdrop) {
-        backdrop.style.opacity = String(computeBackdropOpacity(offset, sheetHeightRef.current));
+      if (scrim) {
+        scrim.style.opacity = String(computeBackdropOpacity(offset, sheetHeightRef.current));
       }
     };
 
@@ -338,8 +339,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
             if (panelRef.current) {
               panelRef.current.style.transform = 'translate3d(0, 0, 0)';
             }
-            if (backdropRef.current) {
-              backdropRef.current.style.opacity = '1';
+            if (dialogRootRef.current) {
+              dialogRootRef.current.style.opacity = '1';
             }
           });
           onDismissAttemptRef.current?.();
@@ -353,8 +354,8 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
           if (panelRef.current) {
             panelRef.current.style.transform = 'translate3d(0, 0, 0)';
           }
-          if (backdropRef.current) {
-            backdropRef.current.style.opacity = '1';
+          if (dialogRootRef.current) {
+            dialogRootRef.current.style.opacity = '1';
           }
         });
       }
@@ -440,11 +441,17 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   const needsPanelAccessoryClearance =
     !floatingCard && needsAccessoryClearance && !handlesOwnKeyboardAccessory;
 
-  const backdropStyle: React.CSSProperties = {
+  // 全屏超视口灰遮罩样式：不随 visualViewport 改动 top/height，彻底消除切换键盘/表情时的白闪与顶部白缝隙
+  const scrimStyle: React.CSSProperties = {
     margin: 0,
     opacity: isClosing ? 0 : isEntered ? 1 : 0,
     transition: isDragging ? 'none' : 'opacity 180ms ease-out',
     willChange: isAnimatingOrDragging ? 'opacity' : 'auto',
+  };
+
+  // 内层透明视口对齐容器样式
+  const viewportLayerStyle: React.CSSProperties = {
+    margin: 0,
     ...(reserveFloatingAccessorySpace
       ? { paddingBottom: `${IOS_FLOATING_ACCESSORY_OFFSET_PX}px` }
       : {}),
@@ -477,70 +484,82 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
 
   const modalNode = (
     <div
-      ref={backdropRef}
+      ref={dialogRootRef}
       data-keyboard-open={String(isKeyboardOpen)}
-      className={`fixed inset-0 !m-0 ${zIndexClass} flex ${
-        floatingCard ? 'items-center px-3' : 'items-end sm:items-center'
-      } justify-center bg-black/50 overscroll-none touch-pan-y`}
+      className={`fixed inset-x-0 -top-[200px] -bottom-[240px] !m-0 ${zIndexClass} bg-black/50 overscroll-none pointer-events-none`}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      style={backdropStyle}
-      onPointerDown={(e) => {
-        pointerDownInsidePanelRef.current = e.target !== e.currentTarget;
-      }}
-      onClick={(e) => {
-        const startedInsidePanel = pointerDownInsidePanelRef.current;
-        pointerDownInsidePanelRef.current = false;
-        if (e.target === e.currentTarget && !startedInsidePanel) {
-          if (!dismissDisabled) {
-            triggerAnimatedClose();
-          } else {
-            onDismissAttempt?.();
-          }
-        }
-      }}
+      style={scrimStyle}
     >
-      {isKeyboardOpen && (
-        // iOS 26 Safari: locked backdrop ends at visualViewport bottom, while floating URL pill +
-        // (^ v ✓) glass capsules are translucent. Extend the dimmed scrim (and same-color sheet
-        // skirt for bottom-docked panels) down to the keyboard so the underlying page never bleeds through.
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-full flex justify-center bg-black/50 pointer-events-none"
-          style={{ height: '180px' }}
-        >
-          {skirtMetrics.showPanelSkirt && (
+      <div
+        ref={backdropRef}
+        data-keyboard-open={String(isKeyboardOpen)}
+        className={`fixed inset-0 !m-0 flex ${
+          floatingCard ? 'items-center px-3' : 'items-end sm:items-center'
+        } justify-center bg-transparent overscroll-none touch-pan-y pointer-events-auto`}
+        style={viewportLayerStyle}
+        onPointerDown={(e) => {
+          pointerDownInsidePanelRef.current = e.target !== e.currentTarget;
+        }}
+        onClick={(e) => {
+          const startedInsidePanel = pointerDownInsidePanelRef.current;
+          pointerDownInsidePanelRef.current = false;
+          if (e.target === e.currentTarget && !startedInsidePanel) {
+            if (!dismissDisabled) {
+              triggerAnimatedClose();
+            } else {
+              onDismissAttempt?.();
+            }
+          }
+        }}
+      >
+        {isKeyboardOpen && skirtMetrics.showPanelSkirt && (
+          // iOS 26 Safari / PWA / WeChat: visualViewport 底部与键盘之间的透明悬浮胶囊区，
+          // 用同色纯白裙边无缝托底，并拦截点击/失焦，确保点击空白带不关闭弹窗也不收起键盘。
+          <div
+            aria-hidden="true"
+            data-testid="sheet-keyboard-skirt"
+            className="absolute inset-x-0 top-full flex justify-center pointer-events-none"
+            style={{ height: '180px' }}
+          >
             <div
-              className="w-full h-full -mt-px"
+              className="w-full h-full -mt-px pointer-events-auto"
               style={{
                 maxWidth: skirtMetrics.maxWidth,
                 backgroundColor: skirtMetrics.backgroundColor,
               }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onClick={(e) => e.stopPropagation()}
             />
-          )}
-        </div>
-      )}
-      <div
-        ref={panelRef}
-        onPointerDown={handlePanelPointerDown}
-        data-sheet-panel="true"
-        data-sheet-docked={floatingCard ? undefined : 'true'}
-        data-keyboard-open={isKeyboardOpen ? 'true' : undefined}
-        data-accessory-clearance={needsPanelAccessoryClearance ? 'true' : undefined}
-        className={`sheet-panel-gpu overflow-x-hidden overscroll-x-none touch-pan-y ${panelClassName}`}
-        style={panelStyle}
-      >
-        {showHandle && (
-          <div
-            data-sheet-handle="true"
-            className="relative z-10 w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
-            title="向下滑动关闭"
-          >
-            <div className="w-10 h-1 bg-[#D8DCE2] rounded-full" />
           </div>
         )}
-        {children}
+        <div
+          ref={panelRef}
+          onPointerDown={handlePanelPointerDown}
+          onClick={(e) => e.stopPropagation()}
+          data-sheet-panel="true"
+          data-sheet-docked={floatingCard ? undefined : 'true'}
+          data-keyboard-open={isKeyboardOpen ? 'true' : undefined}
+          data-accessory-clearance={needsPanelAccessoryClearance ? 'true' : undefined}
+          className={`sheet-panel-gpu overflow-x-hidden overscroll-x-none touch-pan-y ${panelClassName}`}
+          style={panelStyle}
+        >
+          {showHandle && (
+            <div
+              data-sheet-handle="true"
+              className="relative z-10 w-full pt-1 pb-2.5 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
+              title="向下滑动关闭"
+            >
+              <div className="w-10 h-1 bg-[#D8DCE2] rounded-full" />
+            </div>
+          )}
+          {children}
+        </div>
       </div>
     </div>
   );
