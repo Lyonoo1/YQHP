@@ -39,6 +39,11 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const heatScrollRef = useRef<HTMLDivElement | null>(null);
   const voteScrollRef = useRef<HTMLDivElement | null>(null);
+  const paneRefs = useRef<ReadonlyArray<React.RefObject<HTMLDivElement | null>>>([
+    heatScrollRef,
+    highlightsScrollRef,
+    voteScrollRef,
+  ]);
 
   const [mountedTabs, setMountedTabs] = useState<Record<LeaderboardTabKey, boolean>>(() => ({
     heat: activeTab === 'heat',
@@ -67,6 +72,7 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
     viewportRef,
     trackRef,
     indicatorRef,
+    paneRefs: paneRefs.current,
     activeTab,
     onSwitchTab,
     onRevealTab: handleRevealTab,
@@ -96,12 +102,13 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
       <div
         ref={trackRef}
         data-testid="leaderboard-pager-track"
-        className="flex w-full h-full will-change-transform"
+        className="flex w-full h-full"
       >
         {/* 槽位 0：热度榜 / 高分榜 */}
         <div
           ref={heatScrollRef}
           aria-hidden={activeTab !== 'heat'}
+          style={{ contain: 'layout paint style' }}
           className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain flex flex-col"
         >
           <div className="flex-1 min-h-0">
@@ -114,6 +121,7 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
         <div
           ref={highlightsScrollRef}
           aria-hidden={activeTab !== 'highlights'}
+          style={{ contain: 'layout paint style' }}
           className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-none flex flex-col bg-[#F5F5F7]"
         >
           <div className="flex-1 flex flex-col min-h-0">
@@ -126,6 +134,7 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
         <div
           ref={voteScrollRef}
           aria-hidden={activeTab !== 'vote'}
+          style={{ contain: 'layout paint style' }}
           className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain flex flex-col"
         >
           <div className="flex-1 min-h-0">

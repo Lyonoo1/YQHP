@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { startTransition, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   computeSwipeDragOffset,
   computeSwipeReleaseVelocity,
@@ -14,12 +14,15 @@ import {
 } from '../lib/leaderboardTabSwipe';
 import type { LeaderboardTabKey } from '../shared/types';
 
-const IOS_PAGER_TRANSITION = 'transform 300ms cubic-bezier(0.32, 0.72, 0, 1)';
+const IOS_EASE_CSS = 'cubic-bezier(0.32, 0.72, 0, 1)';
+const CLICK_TRANSITION_MS = 280;
 
 interface UseLeaderboardTabSwipeOptions {
   viewportRef: React.RefObject<HTMLElement | null>;
   trackRef: React.RefObject<HTMLElement | null>;
   indicatorRef?: React.RefObject<HTMLElement | null>;
+  /** 三个槽位 DOM（用于滑动期隐藏无关第三槽，大幅降低 GPU 合成面积） */
+  paneRefs?: ReadonlyArray<React.RefObject<HTMLElement | null>>;
   activeTab: LeaderboardTabKey;
   onSwitchTab?: (nextTab: LeaderboardTabKey) => void;
   /** 手指开始向某方向水平拖动时提前激活相邻 Tab，保证滑出即见真实页面 */
@@ -37,7 +40,6 @@ function isIgnoredSwipeTarget(target: EventTarget | null, boundaryEl: HTMLElemen
     return true;
   }
 
-  // Respect nested horizontally scrollable containers (e.g., carousels, horizontal strips)
   let node: Element | null = target;
   while (node && node !== boundaryEl) {
     if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
@@ -71,14 +73,16 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * 苹果原生 TabView(.page) 水平分页手势引擎：
- * - 全程通过 rAF 直接写 GPU `transform` 到分页轨道与顶部白色胶囊（拖动期间零 React 重渲染）；
- * - 支持 1:1 跟手滑出相邻页、边界橡皮筋阻尼、90ms 瞬时离手速度轻拂判定与点击顶部 Tab 平滑过渡。
+ * 苹果原生 TabView(.page) 120Hz 满帧水平分页手势引擎：
+ * - touchmove 同步直写纯整数 px transform（零多余 rAF、零 calc(% + px)、零 React 重渲染）；
+ * - 松手先完整跑完纯 GPU 滑行过渡，落定后再通过 startTransition 提交 React Tab 状态（滑行期 0 阻塞）；
+ * - 动态按需启用 will-change 并隐藏不参与本次切换的第三槽，静止后彻底释放避免 WebKit 文字降采样发虚。
  */
 export function useLeaderboardTabSwipe({
   viewportRef,
   trackRef,
   indicatorRef,
+  paneRefs,
   activeTab,
   onSwitchTab,
   onRevealTab,
@@ -90,27 +94,68 @@ export function useLeaderboardTabSwipe({
   onSwitchTabRef.current = onSwitchTab;
   const onRevealTabRef = useRef(onRevealTab);
   onRevealTabRef.current = onRevealTab;
+  const paneRefsRef = useRef(paneRefs);
+  paneRefsRef.current = paneRefs;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
 
   const isDraggingRef = useRef(false);
   const initializedRef = useRef(false);
+  const skipNextSyncAnimRef = useRef(false);
+  const settleTimerRef = useRef<number | null>(null);
+  const pendingCommitTabRef = useRef<LeaderboardTabKey | null>(null);
 
-  // Sync track & header indicator whenever activeTab changes (click or programmatic switch)
+  const restoreAllPanesVisible = () => {
+    for (const ref of paneRefsRef.current ?? []) {
+      if (ref.current) ref.current.style.visibility = '';
+    }
+  };
+
+  const isolatePairPanes = (indexA: number, indexB: number) => {
+    const list = paneRefsRef.current ?? [];
+    for (let i = 0; i < list.length; i += 1) {
+      const el = list[i]?.current;
+      if (!el) continue;
+      el.style.visibility = i === indexA || i === indexB ? 'visible' : 'hidden';
+    }
+  };
+
+  const releaseStaticWillChange = () => {
+    if (trackRef.current) trackRef.current.style.willChange = 'auto';
+    if (indicatorRef?.current) indicatorRef.current.style.willChange = 'auto';
+  };
+
+  // Sync track & header indicator whenever activeTab changes via click or programmatic switch
   useLayoutEffect(() => {
     const track = trackRef.current;
+    const ind = indicatorRef?.current;
     const idx = getLeaderboardTabIndex(activeTab);
-    const shouldAnimate = initializedRef.current && !prefersReducedMotion();
+    const shouldAnimate =
+      initializedRef.current && !skipNextSyncAnimRef.current && !prefersReducedMotion();
     initializedRef.current = true;
+    skipNextSyncAnimRef.current = false;
 
-    if (track && !isDraggingRef.current) {
-      track.style.transition = shouldAnimate ? IOS_PAGER_TRANSITION : 'none';
+    if (isDraggingRef.current) return;
+
+    const transition = shouldAnimate ? `transform ${CLICK_TRANSITION_MS}ms ${IOS_EASE_CSS}` : 'none';
+    if (track) {
+      track.style.willChange = shouldAnimate ? 'transform' : 'auto';
+      track.style.transition = transition;
       track.style.transform = `translate3d(${-idx * 100}%, 0, 0)`;
     }
-    const ind = indicatorRef?.current;
-    if (ind && !isDraggingRef.current) {
-      ind.style.transition = shouldAnimate ? IOS_PAGER_TRANSITION : 'none';
+    if (ind) {
+      ind.style.willChange = shouldAnimate ? 'transform' : 'auto';
+      ind.style.transition = transition;
       ind.style.transform = `translate3d(${idx * 100}%, 0, 0)`;
+    }
+
+    if (shouldAnimate) {
+      const t = window.setTimeout(() => {
+        if (!isDraggingRef.current) {
+          releaseStaticWillChange();
+        }
+      }, CLICK_TRANSITION_MS + 24);
+      return () => window.clearTimeout(t);
     }
   }, [activeTab, trackRef, indicatorRef]);
 
@@ -123,54 +168,110 @@ export function useLeaderboardTabSwipe({
     let startX = 0;
     let startY = 0;
     let lastDx = 0;
-    let lastOffset = 0;
     let startTime = 0;
     let viewportWidth = 390;
+    let indicatorWidth = 0;
     let samples: SwipeTouchSample[] = [];
-    let rafId = 0;
     let revealedDirection: 'prev' | 'next' | null = null;
 
-    const applyVisualTransform = (
-      baseIndex: number,
-      offsetPx: number,
-      animate: boolean,
-    ) => {
+    const clearSettleTimer = () => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+    };
+
+    const flushPendingTabCommit = () => {
+      clearSettleTimer();
+      const pending = pendingCommitTabRef.current;
+      if (pending) {
+        pendingCommitTabRef.current = null;
+        activeTabRef.current = pending;
+        skipNextSyncAnimRef.current = true;
+        startTransition(() => {
+          onSwitchTabRef.current?.(pending);
+        });
+      }
+    };
+
+    const applyDragPx = (baseIndex: number, offsetPx: number) => {
       const track = trackRef.current;
-      const transition = animate && !prefersReducedMotion() ? IOS_PAGER_TRANSITION : 'none';
+      const trackPx = Math.round(-baseIndex * viewportWidth + offsetPx);
       if (track) {
-        track.style.transition = transition;
-        track.style.transform =
-          offsetPx === 0
-            ? `translate3d(${-baseIndex * 100}%, 0, 0)`
-            : `translate3d(calc(${-baseIndex * 100}% + ${offsetPx}px), 0, 0)`;
+        track.style.willChange = 'transform';
+        track.style.transition = 'none';
+        track.style.transform = `translate3d(${trackPx}px, 0, 0)`;
       }
       const ind = indicatorRef?.current;
       if (ind) {
         const progress = computeTabIndicatorProgress(baseIndex, offsetPx, viewportWidth);
-        ind.style.transition = transition;
-        ind.style.transform = `translate3d(${progress * 100}%, 0, 0)`;
+        ind.style.willChange = 'transform';
+        ind.style.transition = 'none';
+        ind.style.transform =
+          indicatorWidth > 0
+            ? `translate3d(${Math.round(progress * indicatorWidth)}px, 0, 0)`
+            : `translate3d(${progress * 100}%, 0, 0)`;
       }
     };
 
-    const cancelPendingRaf = () => {
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
+    const animateToIndex = (targetIndex: number, durMs: number, commitTab: LeaderboardTabKey | null) => {
+      const track = trackRef.current;
+      const ind = indicatorRef?.current;
+      const reduced = prefersReducedMotion();
+      const transition = reduced ? 'none' : `transform ${durMs}ms ${IOS_EASE_CSS}`;
+      const targetTrackPx = Math.round(-targetIndex * viewportWidth);
+
+      if (track) {
+        track.style.willChange = reduced ? 'auto' : 'transform';
+        track.style.transition = transition;
+        track.style.transform = `translate3d(${targetTrackPx}px, 0, 0)`;
+      }
+      if (ind) {
+        ind.style.willChange = reduced ? 'auto' : 'transform';
+        ind.style.transition = transition;
+        ind.style.transform =
+          indicatorWidth > 0
+            ? `translate3d(${Math.round(targetIndex * indicatorWidth)}px, 0, 0)`
+            : `translate3d(${targetIndex * 100}%, 0, 0)`;
+      }
+
+      clearSettleTimer();
+      pendingCommitTabRef.current = commitTab;
+
+      const finalize = () => {
+        settleTimerRef.current = null;
+        restoreAllPanesVisible();
+        // 落定后切回标准 % 定位并释放 will-change，响应式窗口缩放准确且文字零模糊
+        if (trackRef.current) {
+          trackRef.current.style.transition = 'none';
+          trackRef.current.style.transform = `translate3d(${-targetIndex * 100}%, 0, 0)`;
+          trackRef.current.style.willChange = 'auto';
+        }
+        if (indicatorRef?.current) {
+          indicatorRef.current.style.transition = 'none';
+          indicatorRef.current.style.transform = `translate3d(${targetIndex * 100}%, 0, 0)`;
+          indicatorRef.current.style.willChange = 'auto';
+        }
+        flushPendingTabCommit();
+      };
+
+      if (reduced) {
+        finalize();
+      } else {
+        settleTimerRef.current = window.setTimeout(finalize, durMs + 16);
       }
     };
 
     const abortGesture = () => {
-      cancelPendingRaf();
       const wasDragging = isDraggingRef.current;
       tracking = false;
       axis = null;
       lastDx = 0;
-      lastOffset = 0;
       samples = [];
       revealedDirection = null;
       isDraggingRef.current = false;
       if (wasDragging) {
-        applyVisualTransform(getLeaderboardTabIndex(activeTabRef.current), 0, true);
+        animateToIndex(getLeaderboardTabIndex(activeTabRef.current), 220, null);
       }
     };
 
@@ -191,15 +292,18 @@ export function useLeaderboardTabSwipe({
         return;
       }
 
-      cancelPendingRaf();
+      // 若上一轮滑行尚未提交，立即无缝结算后再开始新一轮拖动
+      flushPendingTabCommit();
+      restoreAllPanesVisible();
+
       tracking = true;
       axis = null;
       startX = touch.clientX;
       startY = touch.clientY;
       lastDx = 0;
-      lastOffset = 0;
       startTime = performance.now();
-      viewportWidth = viewport.getBoundingClientRect().width || window.innerWidth || 390;
+      viewportWidth = Math.round(viewport.getBoundingClientRect().width) || window.innerWidth || 390;
+      indicatorWidth = indicatorRef?.current?.getBoundingClientRect().width ?? 0;
       samples = [{ x: touch.clientX, t: startTime }];
       revealedDirection = null;
     };
@@ -239,33 +343,29 @@ export function useLeaderboardTabSwipe({
         }
 
         const cur = activeTabRef.current;
+        const curIdx = getLeaderboardTabIndex(cur);
         const prevTab = getAdjacentLeaderboardTab(cur, 'prev');
         const nextTab = getAdjacentLeaderboardTab(cur, 'next');
 
-        // 拖动方向一旦明确，立刻预挂载相邻页，确保滑出即见内容
         const dir: 'prev' | 'next' | null = dx > 0 ? 'prev' : dx < 0 ? 'next' : null;
         if (dir && dir !== revealedDirection) {
           revealedDirection = dir;
-          const revealTarget = dir === 'prev' ? prevTab : nextTab;
-          if (revealTarget) {
-            onRevealTabRef.current?.(revealTarget);
+          const neighbor = dir === 'prev' ? prevTab : nextTab;
+          if (neighbor) {
+            onRevealTabRef.current?.(neighbor);
+            isolatePairPanes(curIdx, getLeaderboardTabIndex(neighbor));
+          } else {
+            isolatePairPanes(curIdx, curIdx);
           }
         }
 
-        lastOffset = computeSwipeDragOffset(dx, prevTab !== null, nextTab !== null, viewportWidth);
-        if (!rafId) {
-          rafId = window.requestAnimationFrame(() => {
-            rafId = 0;
-            if (!isDraggingRef.current) return;
-            applyVisualTransform(getLeaderboardTabIndex(activeTabRef.current), lastOffset, false);
-          });
-        }
+        const offset = computeSwipeDragOffset(dx, prevTab !== null, nextTab !== null, viewportWidth);
+        applyDragPx(curIdx, offset);
       }
     };
 
     const finishGesture = (cancelled: boolean) => {
       if (!tracking) return;
-      cancelPendingRaf();
       const wasHorizontal = axis === 'horizontal';
       const dx = lastDx;
       const durationMs = Math.max(1, performance.now() - startTime);
@@ -274,7 +374,6 @@ export function useLeaderboardTabSwipe({
       tracking = false;
       axis = null;
       lastDx = 0;
-      lastOffset = 0;
       samples = [];
       revealedDirection = null;
       isDraggingRef.current = false;
@@ -285,7 +384,7 @@ export function useLeaderboardTabSwipe({
       const curIndex = getLeaderboardTabIndex(curTab);
 
       if (cancelled || disabledRef.current) {
-        applyVisualTransform(curIndex, 0, true);
+        animateToIndex(curIndex, 220, null);
         return;
       }
 
@@ -295,14 +394,16 @@ export function useLeaderboardTabSwipe({
       });
 
       if (!targetTab) {
-        applyVisualTransform(curIndex, 0, true);
+        animateToIndex(curIndex, 230, null);
         return;
       }
 
       triggerLightHaptic();
       const targetIndex = getLeaderboardTabIndex(targetTab);
-      applyVisualTransform(targetIndex, 0, true);
-      onSwitchTabRef.current?.(targetTab);
+      const progress = Math.min(1, Math.abs(dx) / Math.max(1, viewportWidth));
+      const durMs = Math.round(Math.max(120, Math.min(280, (1 - progress) * 280)));
+      // 先完成纯 GPU 滑行（0 React 重渲染撞车），落定后静默 startTransition 提交新 Tab
+      animateToIndex(targetIndex, durMs, targetTab);
     };
 
     const onTouchEnd = () => finishGesture(false);
@@ -314,7 +415,9 @@ export function useLeaderboardTabSwipe({
     viewport.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
     return () => {
-      cancelPendingRaf();
+      clearSettleTimer();
+      restoreAllPanesVisible();
+      releaseStaticWillChange();
       viewport.removeEventListener('touchstart', onTouchStart);
       viewport.removeEventListener('touchmove', onTouchMove);
       viewport.removeEventListener('touchend', onTouchEnd);

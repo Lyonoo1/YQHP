@@ -136,7 +136,7 @@ export const HighlightPostCard: React.FC<HighlightPostCardProps> = ({
 
           {/* Top-left Pin badge */}
           {post.pinned && (
-            <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[#C60100]/90 backdrop-blur-sm text-white text-[9.5px] font-semibold inline-flex items-center gap-0.5 leading-none shadow-sm">
+            <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[#C60100]/92 text-white text-[9.5px] font-semibold inline-flex items-center gap-0.5 leading-none shadow-sm">
               <Pin className="w-2.5 h-2.5" strokeWidth={2.4} aria-hidden="true" />
               置顶
             </span>
@@ -146,12 +146,12 @@ export const HighlightPostCard: React.FC<HighlightPostCardProps> = ({
           {isVideo ? (
             <span
               aria-hidden="true"
-              className="absolute right-2 top-2 w-6 h-6 rounded-full bg-black/45 backdrop-blur-[2px] ring-1 ring-white/25 text-white flex items-center justify-center"
+              className="absolute right-2 top-2 w-6 h-6 rounded-full bg-black/55 ring-1 ring-white/25 text-white flex items-center justify-center"
             >
               <Play className="w-3 h-3 fill-white ml-0.5" />
             </span>
           ) : post.media.length > 1 ? (
-            <span className="absolute right-2 top-2 px-1.5 py-0.5 rounded-full bg-black/45 backdrop-blur-[2px] text-white text-[10px] font-medium tabular-nums leading-none">
+            <span className="absolute right-2 top-2 px-1.5 py-0.5 rounded-full bg-black/55 text-white text-[10px] font-medium tabular-nums leading-none">
               1/{post.media.length}
             </span>
           ) : null}

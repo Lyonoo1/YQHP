@@ -153,13 +153,14 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
       <div
         ref={rootScrimRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-black opacity-0 will-change-[opacity]"
+        className="pointer-events-none absolute inset-0 bg-black opacity-0"
       />
 
       <div ref={viewportRef} className="relative w-full max-w-[480px] h-full overflow-hidden">
         {resolvedFrames.map((frame, idx) => {
           const isTop = idx === resolvedFrames.length - 1;
           const isUnderTop = idx === resolvedFrames.length - 2;
+          const isBuried = idx < resolvedFrames.length - 2;
           const subStack = stack.slice(0, idx + 1);
           const backLabel = resolvePlayerBackLabel(subStack, backLabelContext);
 
@@ -167,9 +168,13 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
             <div
               key={frame.frameKey}
               ref={(el) => registerFrameEl(frame.frameKey, el)}
-              style={{ zIndex: 10 + idx }}
+              style={{
+                zIndex: 10 + idx,
+                contain: 'layout paint style',
+                visibility: isBuried ? 'hidden' : 'visible',
+              }}
               aria-hidden={!isTop}
-              className={`absolute inset-0 bg-white will-change-transform ${
+              className={`absolute inset-0 bg-white ${
                 isTop ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
             >
@@ -211,7 +216,7 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
                 <div
                   ref={(el) => registerFrameScrimEl(frame.frameKey, el)}
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-[99] bg-black opacity-0 will-change-[opacity]"
+                  className="pointer-events-none absolute inset-0 z-[99] bg-black opacity-0"
                 />
               )}
             </div>

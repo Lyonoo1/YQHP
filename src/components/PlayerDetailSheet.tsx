@@ -1394,11 +1394,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       }
     >
         {/* Fixed Detail Header anchored at top:0 */}
-        <header
-          className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe ${
-            isTransitioning ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
-          }`}
-        >
+        <header className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe bg-white/[0.97]`}>
           <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
@@ -1612,11 +1608,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 data-testid="detail-all-comments"
                 className="pb-4 bg-white [overflow-anchor:none]"
               >
-                <div
-                  className={`sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 ${
-                    isTransitioning ? 'bg-white' : 'bg-white/95 backdrop-blur-md'
-                  }`}
-                >
+                <div className="sticky top-0 z-20 px-3.5 pt-2.5 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 bg-white/[0.97]">
                   <div className="flex items-center gap-1 min-w-0">
                     {renderSectionCountHeading('全部回复', effectiveComments.length)}
                   </div>
