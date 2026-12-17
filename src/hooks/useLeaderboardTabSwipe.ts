@@ -125,6 +125,47 @@ export function useLeaderboardTabSwipe({
     if (indicatorRef?.current) indicatorRef.current.style.willChange = 'auto';
   };
 
+  const clearHeaderTabInlineStyles = () => {
+    const parent = indicatorRef?.current?.parentElement;
+    if (!parent) return;
+    const tabs = parent.querySelectorAll<HTMLElement>('[role="tab"]');
+    tabs.forEach((btn) => {
+      btn.style.transition = '';
+      btn.style.color = '';
+      btn.style.fontWeight = '';
+      const badge = btn.querySelector<HTMLElement>('[data-testid="leaderboard-highlights-unread-badge"]');
+      if (badge) {
+        badge.style.backgroundColor = '';
+        badge.style.color = '';
+        badge.style.boxShadow = '';
+      }
+    });
+  };
+
+  const syncHeaderTabLabels = (
+    tabs: ReadonlyArray<HTMLElement>,
+    progress: number,
+    animate: boolean,
+  ) => {
+    for (let i = 0; i < tabs.length; i += 1) {
+      const btn = tabs[i];
+      const t = 1 - Math.min(1, Math.abs(progress - i));
+      const r = Math.round(255 + (198 - 255) * t);
+      const g = Math.round(255 + (1 - 255) * t);
+      const b = Math.round(255 + (0 - 255) * t);
+      const a = Number((0.9 + 0.1 * t).toFixed(2));
+      btn.style.transition = animate ? `color 200ms ${IOS_EASE_CSS}` : 'none';
+      btn.style.color = `rgba(${r}, ${g}, ${b}, ${a})`;
+      btn.style.fontWeight = t >= 0.5 ? '600' : '500';
+      const badge = btn.querySelector<HTMLElement>('[data-testid="leaderboard-highlights-unread-badge"]');
+      if (badge) {
+        const isActive = t >= 0.5;
+        badge.style.backgroundColor = isActive ? '#C60100' : '#FFFFFF';
+        badge.style.color = isActive ? '#FFFFFF' : '#C60100';
+      }
+    }
+  };
+
   // Sync track & header indicator whenever activeTab changes via click or programmatic switch
   useLayoutEffect(() => {
     const track = trackRef.current;
@@ -136,6 +177,8 @@ export function useLeaderboardTabSwipe({
     skipNextSyncAnimRef.current = false;
 
     if (isDraggingRef.current) return;
+    // React 已提交最新 activeTab 的 className，无缝交还文字颜色控制权
+    clearHeaderTabInlineStyles();
 
     const transition = shouldAnimate ? `transform ${CLICK_TRANSITION_MS}ms ${IOS_EASE_CSS}` : 'none';
     if (track) {
@@ -171,6 +214,7 @@ export function useLeaderboardTabSwipe({
     let startTime = 0;
     let viewportWidth = 390;
     let indicatorWidth = 0;
+    let headerTabs: HTMLElement[] = [];
     let samples: SwipeTouchSample[] = [];
     let revealedDirection: 'prev' | 'next' | null = null;
 
@@ -211,6 +255,9 @@ export function useLeaderboardTabSwipe({
           indicatorWidth > 0
             ? `translate3d(${Math.round(progress * indicatorWidth)}px, 0, 0)`
             : `translate3d(${progress * 100}%, 0, 0)`;
+        if (headerTabs.length > 0) {
+          syncHeaderTabLabels(headerTabs, progress, false);
+        }
       }
     };
 
@@ -234,6 +281,9 @@ export function useLeaderboardTabSwipe({
             ? `translate3d(${Math.round(targetIndex * indicatorWidth)}px, 0, 0)`
             : `translate3d(${targetIndex * 100}%, 0, 0)`;
       }
+      if (headerTabs.length > 0) {
+        syncHeaderTabLabels(headerTabs, targetIndex, !reduced);
+      }
 
       clearSettleTimer();
       pendingCommitTabRef.current = commitTab;
@@ -252,7 +302,12 @@ export function useLeaderboardTabSwipe({
           indicatorRef.current.style.transform = `translate3d(${targetIndex * 100}%, 0, 0)`;
           indicatorRef.current.style.willChange = 'auto';
         }
-        flushPendingTabCommit();
+        if (pendingCommitTabRef.current) {
+          flushPendingTabCommit();
+        } else {
+          // 未切页（弹回原位）：立即清除行内样式交还 React className
+          clearHeaderTabInlineStyles();
+        }
       };
 
       if (reduced) {
@@ -304,6 +359,9 @@ export function useLeaderboardTabSwipe({
       startTime = performance.now();
       viewportWidth = Math.round(viewport.getBoundingClientRect().width) || window.innerWidth || 390;
       indicatorWidth = indicatorRef?.current?.getBoundingClientRect().width ?? 0;
+      headerTabs = indicatorRef?.current?.parentElement
+        ? Array.from(indicatorRef.current.parentElement.querySelectorAll<HTMLElement>('[role="tab"]'))
+        : [];
       samples = [{ x: touch.clientX, t: startTime }];
       revealedDirection = null;
     };
@@ -418,6 +476,7 @@ export function useLeaderboardTabSwipe({
       clearSettleTimer();
       restoreAllPanesVisible();
       releaseStaticWillChange();
+      clearHeaderTabInlineStyles();
       viewport.removeEventListener('touchstart', onTouchStart);
       viewport.removeEventListener('touchmove', onTouchMove);
       viewport.removeEventListener('touchend', onTouchEnd);
