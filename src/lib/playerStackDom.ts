@@ -5,7 +5,6 @@ import {
   IOS_STACK_EASE_CSS,
   resolveBackSwipeAxis,
   resolveBackSwipeRelease,
-  shouldPreLockHorizontalTouchMove,
   type BackSwipeSample,
 } from './playerStackSwipe';
 
@@ -112,44 +111,6 @@ export function settleStackStaticLayers(
   }
 }
 
-export function prewarmStackGestureLayers(
-  layers: StackLayerRegistry,
-  topKey: string,
-  underKey: string | null,
-  width: number,
-): void {
-  const topEl = layers.frameEls.get(topKey);
-  if (topEl) {
-    topEl.style.willChange = 'transform';
-    if (!topEl.style.transform || topEl.style.transform === 'none') {
-      topEl.style.transition = 'none';
-      topEl.style.transform = 'translate3d(0px, 0, 0)';
-    }
-  }
-  if (underKey) {
-    const underEl = layers.frameEls.get(underKey);
-    const underScrim = layers.frameScrims.get(underKey);
-    if (underEl) {
-      underEl.style.willChange = 'transform';
-      if (!underEl.style.transform || underEl.style.transform === 'none') {
-        underEl.style.transition = 'none';
-        underEl.style.transform = `translate3d(${Math.round(width * UNDER_FRAME_PARALLAX_RATIO)}px, 0, 0)`;
-      }
-    }
-    if (underScrim) underScrim.style.willChange = 'opacity';
-  } else {
-    if (layers.rootScrim) layers.rootScrim.style.willChange = 'opacity';
-    const homeRestPx = Math.round(width * HOME_PARALLAX_RATIO);
-    for (const el of layers.homeEls) {
-      el.style.willChange = 'transform';
-      if (!el.style.transform || el.style.transform === 'none') {
-        el.style.transition = 'none';
-        el.style.transform = `translate3d(${homeRestPx}px, 0, 0)`;
-      }
-    }
-  }
-}
-
 export function applyStackProgressLayers(
   layers: StackLayerRegistry,
   topKey: string,
@@ -219,12 +180,12 @@ export interface BindPlayerStackTouchOptions {
   getFrameKeys: () => ReadonlyArray<string>;
   getLayers: () => StackLayerRegistry;
   isAnimatingPop: () => boolean;
+  isPushing: () => boolean;
+  isSnappingBack: () => boolean;
   hasHigherDialog: () => boolean;
   swipeSessionRef: { current: SwipeSessionState | null };
-  prewarmRafRef: { current: number | null };
-  prewarmedRef: { current: boolean };
   snapTimerRef: { current: number | null };
-  cancelInFlightTimers: (includePop?: boolean) => void;
+  cancelSnapTimer: () => void;
   settleStaticLayers: (topKey: string, underKey: string | null) => void;
   applyProgressState: (
     topKey: string,
@@ -244,30 +205,19 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
     getFrameKeys,
     getLayers,
     isAnimatingPop,
+    isPushing,
+    isSnappingBack,
     hasHigherDialog,
     swipeSessionRef,
-    prewarmRafRef,
-    prewarmedRef,
     snapTimerRef,
-    cancelInFlightTimers,
+    cancelSnapTimer,
     settleStaticLayers,
     applyProgressState,
     triggerAnimatedPop,
   } = opts;
 
-  const releaseUnusedPrewarm = () => {
-    if (prewarmRafRef.current !== null) {
-      window.cancelAnimationFrame(prewarmRafRef.current);
-      prewarmRafRef.current = null;
-    }
-    if (!prewarmedRef.current || isAnimatingPop()) return;
-    const keys = getFrameKeys();
-    if (keys.length === 0) return;
-    settleStaticLayers(keys[keys.length - 1], keys.length >= 2 ? keys[keys.length - 2] : null);
-  };
-
   const onTouchStart = (e: TouchEvent) => {
-    if (isAnimatingPop() || e.touches.length !== 1 || hasHigherDialog()) return;
+    if (isAnimatingPop() || isPushing() || e.touches.length !== 1 || hasHigherDialog()) return;
     const keys = getFrameKeys();
     if (keys.length === 0) return;
 
@@ -277,11 +227,10 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
     const width = Math.round(rect.width) || Math.min(Math.round(window.innerWidth), 480);
     if (relX < 0 || relX > width || shouldIgnoreSwipeStartTarget(e.target, viewport, relX)) return;
 
-    if (relX <= 32) {
+    if (t.clientX <= BACK_SWIPE_NATIVE_GUARD_PX) {
       e.stopPropagation();
       const target = e.target as HTMLElement | null;
       if (
-        t.clientX <= BACK_SWIPE_NATIVE_GUARD_PX &&
         !target?.closest('button, a, input, select, textarea, [role="button"]') &&
         e.cancelable
       ) {
@@ -289,26 +238,22 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
       }
     }
 
-    const topKey = keys[keys.length - 1];
-    const underKey = keys.length >= 2 ? keys[keys.length - 2] : null;
-    const topEl = getLayers().frameEls.get(topKey);
-    const liveOffsetPx = topEl
-      ? Math.round(Math.max(0, Math.min(width, topEl.getBoundingClientRect().left - rect.left)))
-      : 0;
-    const caughtMidFlight = liveOffsetPx > 2;
-
-    cancelInFlightTimers(false);
-
-    if (caughtMidFlight) {
-      prewarmedRef.current = true;
-      applyProgressState(topKey, underKey, width, liveOffsetPx / width, 0, true);
-    } else {
-      prewarmRafRef.current = window.requestAnimationFrame(() => {
-        prewarmRafRef.current = null;
-        if (!swipeSessionRef.current || isAnimatingPop() || prewarmedRef.current) return;
-        prewarmedRef.current = true;
-        prewarmStackGestureLayers(getLayers(), topKey, underKey, width);
-      });
+    // 仅在“上一轮侧滑取消回弹途中”半路接住页面，绝不误把进场动画或静止态锁成横向拖拽；
+    // 静止态零 DOM/transform/will-change 写入，彻底避免 iOS WebKit 重建 ScrollingTree 导致评论区滚不动。
+    let caughtMidFlight = false;
+    let liveOffsetPx = 0;
+    if (isSnappingBack()) {
+      const topKey = keys[keys.length - 1];
+      const underKey = keys.length >= 2 ? keys[keys.length - 2] : null;
+      const topEl = getLayers().frameEls.get(topKey);
+      liveOffsetPx = topEl
+        ? Math.round(Math.max(0, Math.min(width, topEl.getBoundingClientRect().left - rect.left)))
+        : 0;
+      if (liveOffsetPx > 2) {
+        caughtMidFlight = true;
+        cancelSnapTimer();
+        applyProgressState(topKey, underKey, width, liveOffsetPx / width, 0, true);
+      }
     }
 
     swipeSessionRef.current = {
@@ -327,7 +272,11 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
 
   const onTouchMove = (e: TouchEvent) => {
     const s = swipeSessionRef.current;
-    if (!s || e.touches.length !== 1) return;
+    if (!s) return;
+    if (e.touches.length !== 1) {
+      if (!s.engaged) swipeSessionRef.current = null;
+      return;
+    }
     const t = Array.from(e.touches).find((item) => item.identifier === s.touchId);
     if (!t) return;
 
@@ -338,21 +287,19 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
       const axis = resolveBackSwipeAxis(dx, dy, s.relStartX);
       if (axis === 'cancel') {
         swipeSessionRef.current = null;
-        releaseUnusedPrewarm();
         return;
       }
       if (axis === null) {
-        if (shouldPreLockHorizontalTouchMove(dx, dy, s.relStartX) && e.cancelable) {
-          e.preventDefault();
-        }
+        // 锁轴前绝不提前调用 e.preventDefault()，避免首帧轻微横移永久取消浏览器原生垂直滚动
+        return;
+      }
+      if (!e.cancelable) {
+        // 浏览器已接管原生垂直滚动，立即放弃侧滑会话，绝不强行抢夺
+        swipeSessionRef.current = null;
         return;
       }
       s.engaged = true;
       s.engageDx = dx;
-      if (prewarmRafRef.current !== null) {
-        window.cancelAnimationFrame(prewarmRafRef.current);
-        prewarmRafRef.current = null;
-      }
     }
 
     if (e.cancelable) e.preventDefault();
@@ -366,7 +313,6 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
 
     const keys = getFrameKeys();
     if (keys.length === 0) return;
-    prewarmedRef.current = true;
     applyProgressState(
       keys[keys.length - 1],
       keys.length >= 2 ? keys[keys.length - 2] : null,
@@ -385,7 +331,6 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
     swipeSessionRef.current = null;
 
     if (!s.engaged) {
-      releaseUnusedPrewarm();
       return;
     }
 
@@ -430,6 +375,7 @@ export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): 
   window.addEventListener('touchend', finishDrag, { passive: true });
   window.addEventListener('touchcancel', finishDrag, { passive: true });
   return () => {
+    swipeSessionRef.current = null;
     viewport.removeEventListener('touchstart', onTouchStart);
     viewport.removeEventListener('touchmove', onTouchMove);
     window.removeEventListener('touchend', finishDrag);

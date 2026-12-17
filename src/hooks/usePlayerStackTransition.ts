@@ -51,13 +51,12 @@ export function usePlayerStackTransition({
   homeParallaxRefsRef.current = homeParallaxRefs;
 
   const animatingPopRef = useRef(false);
+  const isPushingRef = useRef(false);
   const popTimerRef = useRef<number | null>(null);
   const snapTimerRef = useRef<number | null>(null);
   const pushRaf1Ref = useRef<number | null>(null);
   const pushRaf2Ref = useRef<number | null>(null);
   const pushSettleTimerRef = useRef<number | null>(null);
-  const prewarmRafRef = useRef<number | null>(null);
-  const prewarmedRef = useRef(false);
   const swipeSessionRef = useRef<SwipeSessionState | null>(null);
 
   const getLayerRegistry = useCallback((): StackLayerRegistry => {
@@ -88,11 +87,14 @@ export function usePlayerStackTransition({
     }
   }, []);
 
-  const cancelInFlightTimers = useCallback((includePop = false) => {
-    if (prewarmRafRef.current !== null) {
-      window.cancelAnimationFrame(prewarmRafRef.current);
-      prewarmRafRef.current = null;
+  const cancelSnapTimer = useCallback(() => {
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
     }
+  }, []);
+
+  const cancelInFlightTimers = useCallback((includePop = false) => {
     if (pushRaf1Ref.current !== null) {
       window.cancelAnimationFrame(pushRaf1Ref.current);
       pushRaf1Ref.current = null;
@@ -105,20 +107,17 @@ export function usePlayerStackTransition({
       window.clearTimeout(pushSettleTimerRef.current);
       pushSettleTimerRef.current = null;
     }
-    if (snapTimerRef.current !== null) {
-      window.clearTimeout(snapTimerRef.current);
-      snapTimerRef.current = null;
-    }
+    isPushingRef.current = false;
+    cancelSnapTimer();
     if (includePop && popTimerRef.current !== null) {
       window.clearTimeout(popTimerRef.current);
       popTimerRef.current = null;
       animatingPopRef.current = false;
     }
-  }, []);
+  }, [cancelSnapTimer]);
 
   const settleStaticLayers = useCallback(
     (topKey: string, underKey: string | null) => {
-      prewarmedRef.current = false;
       settleStackStaticLayers(
         getLayerRegistry(),
         topKey,
@@ -161,7 +160,7 @@ export function usePlayerStackTransition({
   useLayoutEffect(() => {
     if (frameKeys.length === 0) {
       enteredKeysRef.current.clear();
-      prewarmedRef.current = false;
+      isPushingRef.current = false;
       clearHomeTransform();
     }
   }, [frameKeys.length, clearHomeTransform]);
@@ -200,6 +199,7 @@ export function usePlayerStackTransition({
       return;
     }
 
+    isPushingRef.current = true;
     applyProgressState(topKey, underKey, width, 1, 0, true);
     setTransitioningKeys((prev) => new Set(prev).add(topKey));
 
@@ -210,6 +210,7 @@ export function usePlayerStackTransition({
         applyProgressState(topKey, underKey, width, 0, IOS_PUSH_MS, true);
         pushSettleTimerRef.current = window.setTimeout(() => {
           pushSettleTimerRef.current = null;
+          isPushingRef.current = false;
           if (!swipeSessionRef.current && !animatingPopRef.current) {
             settleStaticLayers(topKey, underKey);
           }
@@ -281,12 +282,12 @@ export function usePlayerStackTransition({
       getFrameKeys: () => frameKeysRef.current,
       getLayers: getLayerRegistry,
       isAnimatingPop: () => animatingPopRef.current,
+      isPushing: () => isPushingRef.current,
+      isSnappingBack: () => snapTimerRef.current !== null,
       hasHigherDialog: hasHigherDialogAbove,
       swipeSessionRef,
-      prewarmRafRef,
-      prewarmedRef,
       snapTimerRef,
-      cancelInFlightTimers,
+      cancelSnapTimer,
       settleStaticLayers,
       applyProgressState,
       triggerAnimatedPop,
@@ -295,7 +296,7 @@ export function usePlayerStackTransition({
     frameKeys.length,
     viewportRef,
     applyProgressState,
-    cancelInFlightTimers,
+    cancelSnapTimer,
     getLayerRegistry,
     hasHigherDialogAbove,
     settleStaticLayers,

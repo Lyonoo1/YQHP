@@ -5,25 +5,20 @@ import {
   computeBackSwipeReleaseVelocity,
   resolveBackSwipeAxis,
   resolveBackSwipeRelease,
-  shouldPreLockHorizontalTouchMove,
 } from './playerStackSwipe';
-
-test('shouldPreLockHorizontalTouchMove: pre-locks clear horizontal early touchmove without blocking vertical scroll', () => {
-  assert.equal(shouldPreLockHorizontalTouchMove(4, 1, 180), true);
-  assert.equal(shouldPreLockHorizontalTouchMove(4, 4, 180), false);
-  assert.equal(shouldPreLockHorizontalTouchMove(1, 0, 180), false);
-});
 
 test('resolveBackSwipeAxis: left edge zone (<=40px) locks horizontal at gentle angle', () => {
   assert.equal(resolveBackSwipeAxis(3, 1, 18), null);
   assert.equal(resolveBackSwipeAxis(7, 5, 18), 'horizontal');
-  assert.equal(resolveBackSwipeAxis(4, 14, 18), 'cancel');
+  assert.equal(resolveBackSwipeAxis(4, 10, 18), 'cancel');
   assert.equal(resolveBackSwipeAxis(-6, 0, 18), 'cancel');
 });
 
-test('resolveBackSwipeAxis: mid-screen (>40px) requires <=32 deg horizontal cone to prevent vertical thumb-arc misfire', () => {
+test('resolveBackSwipeAxis: mid-screen (>40px) requires <=32 deg horizontal cone and cancels vertical quickly', () => {
   // Pending while movement is tiny
   assert.equal(resolveBackSwipeAxis(5, 1, 180), null);
+  // Early vertical movement (|dy| >= 6) cancels immediately so native scroll is untouched
+  assert.equal(resolveBackSwipeAxis(2, -6, 180), 'cancel');
   // Right-handed vertical scroll with slight rightward thumb arc (dx=10, dy=9 -> ~42 deg) must cancel to vertical scroll
   assert.equal(resolveBackSwipeAxis(10, -9, 180), 'cancel');
   assert.equal(resolveBackSwipeAxis(9, 8, 180), 'cancel');

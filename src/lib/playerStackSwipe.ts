@@ -3,14 +3,16 @@ export const IOS_FLICK_DECEL_EASE_CSS = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 /** 左侧宽容边缘区宽度（px）：在此区域起手允许更大斜角触发返回 */
 export const BACK_SWIPE_LEFT_EDGE_ZONE_PX = 40;
-/** 拦截 iOS Safari / 微信原生边缘后退的物理窄边（px） */
-export const BACK_SWIPE_NATIVE_GUARD_PX = 22;
+/** 拦截 iOS Safari / 微信原生边缘后退的物理极窄边（px），避免误伤左手评论区垂直滚动 */
+export const BACK_SWIPE_NATIVE_GUARD_PX = 16;
 
 const EDGE_LOCK_PX = 6;
 const EDGE_AXIS_RATIO = 1.15; // <= ~41°
+const EDGE_VERTICAL_CANCEL_PX = 8;
 
-const BODY_LOCK_PX = 8;
+const BODY_LOCK_PX = 10;
 const BODY_AXIS_RATIO = 1.58; // <= ~32.3°，防止单手大拇指弧线刷长评论误触
+const BODY_VERTICAL_CANCEL_PX = 6;
 const BODY_VERTICAL_CANCEL_RATIO = 0.72; // |dy| >= dx * 0.72 (~35.7°) 立即放行垂直滚动
 
 const VELOCITY_WINDOW_MS = 75;
@@ -55,7 +57,7 @@ export function resolveBackSwipeAxis(
   const isLeftEdge = relStartX <= BACK_SWIPE_LEFT_EDGE_ZONE_PX;
 
   if (isLeftEdge) {
-    if (dx < -4 || (absY >= 10 && absY > Math.max(0, dx))) {
+    if (dx < -4 || (absY >= EDGE_VERTICAL_CANCEL_PX && absY > Math.max(0, dx))) {
       return 'cancel';
     }
     if (dx >= EDGE_LOCK_PX && dx > absY * EDGE_AXIS_RATIO) {
@@ -67,28 +69,13 @@ export function resolveBackSwipeAxis(
   if (dx < -5) {
     return 'cancel';
   }
-  if (absY >= BODY_LOCK_PX && absY >= Math.max(0, dx) * BODY_VERTICAL_CANCEL_RATIO) {
+  if (absY >= BODY_VERTICAL_CANCEL_PX && absY >= Math.max(0, dx) * BODY_VERTICAL_CANCEL_RATIO) {
     return 'cancel';
   }
   if (dx >= BODY_LOCK_PX && dx >= absY * BODY_AXIS_RATIO) {
     return 'horizontal';
   }
   return null;
-}
-
-/**
- * 在达到 6~8px 正式锁轴前的第 1~2 个 touchmove 采样帧（dx >= 3px 且明显水平向右），
- * 提前对 touchmove 调用 preventDefault，防止 iOS WebKit 垂直滚动器抢先接管导致后续 e.cancelable 变为 false。
- */
-export function shouldPreLockHorizontalTouchMove(
-  dx: number,
-  dy: number,
-  relStartX: number,
-): boolean {
-  if (dx < 3) return false;
-  const absY = Math.abs(dy);
-  const ratio = relStartX <= BACK_SWIPE_LEFT_EDGE_ZONE_PX ? 1.15 : 1.65;
-  return dx >= absY * ratio;
 }
 
 /**
