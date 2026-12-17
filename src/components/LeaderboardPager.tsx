@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLeaderboardTabSwipe } from '../hooks/useLeaderboardTabSwipe';
 import type { LeaderboardTabKey } from '../shared/types';
-import { BeianFooter } from './BeianFooter';
 
 interface LeaderboardPagerProps {
   activeTab: LeaderboardTabKey;
@@ -114,7 +113,6 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
           <div className="flex-1 min-h-0">
             {mountedTabs.heat ? renderHeatPane() : null}
           </div>
-          <BeianFooter className="shrink-0 -mt-3.5 pb-2" />
         </div>
 
         {/* 槽位 1：集锦锐评（满屏独立滚槽，无数据时底部大面积空白同样可滑） */}
@@ -127,7 +125,6 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
           <div className="flex-1 flex flex-col min-h-0">
             {mountedTabs.highlights ? renderHighlightsPane() : null}
           </div>
-          <BeianFooter className="shrink-0 pb-2 bg-[#F5F5F7]" />
         </div>
 
         {/* 槽位 2：周票选 */}
@@ -140,7 +137,6 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
           <div className="flex-1 min-h-0">
             {mountedTabs.vote ? renderVotePane() : null}
           </div>
-          <BeianFooter className="shrink-0 -mt-3.5 pb-2" />
         </div>
       </div>
     </div>

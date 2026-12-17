@@ -47,7 +47,6 @@ import { parseHighlightPostSearch } from './shared/highlightsRules';
 import type { HighlightOpenPostRequest } from './components/highlights/HighlightsView';
 import { AiChatSheet, type AiChatLaunchIntent } from './components/AiChatSheet';
 import { AuthModal } from './components/AuthModal';
-import { BeianFooter } from './components/BeianFooter';
 import { CommentPosterModal } from './components/CommentPosterModal';
 import { DiningInviteDialog } from './components/DiningInviteDialog';
 import { InstallGuideModal } from './components/InstallGuideModal';
@@ -1505,7 +1504,6 @@ export default function App() {
                   重新加载
                 </button>
               </div>
-              <BeianFooter className="pt-2" />
             </div>
           ) : activeTab === 'ratings' ? (
             <RatingFeedView
@@ -1555,7 +1553,6 @@ export default function App() {
                   />
                 ) : null
               }
-              footer={<BeianFooter className="mt-auto pt-2" />}
             />
           ) : activeTab === 'leaderboard' ? (
             <LeaderboardView
@@ -1674,7 +1671,6 @@ export default function App() {
                 />
               )}
               </div>
-              <BeianFooter className="-mt-3.5" />
             </div>
           )}
           </main>

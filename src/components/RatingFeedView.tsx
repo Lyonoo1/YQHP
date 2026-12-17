@@ -63,7 +63,6 @@ interface RatingFeedViewProps {
   scrollContainerRef?: React.RefObject<HTMLElement | null>;
   onRefresh?: () => Promise<boolean | void> | boolean | void;
   refreshDisabled?: boolean;
-  footer?: React.ReactNode;
 }
 
 function readDigestDismissed(digestId: string | undefined): boolean {
@@ -215,7 +214,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
   scrollContainerRef,
   onRefresh,
   refreshDisabled = false,
-  footer,
 }) => {
   const [dismissedDigestId, setDismissedDigestId] = useState<string | null>(() =>
     readDigestDismissed(latestSummaryDigest?.id) ? (latestSummaryDigest?.id ?? null) : null,
@@ -524,7 +522,7 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
         {/* Clean Straight-Edge Opaque Feed Tray */}
         <div
           data-testid="rating-feed-tray"
-          className={`relative z-[2] flex-1 flex flex-col bg-[#F5F5F7] pb-2.5 ${
+          className={`relative z-[2] flex-1 bg-[#F5F5F7] pb-6 ${
             !hasActiveFilter ? 'pt-2.5' : 'pt-1'
           } ${isPullDragging ? 'select-none' : ''}`}
           style={{
@@ -822,7 +820,6 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
           })
         )}
       </section>
-        {footer}
         </div>
       </div>
     </div>
