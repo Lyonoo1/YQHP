@@ -29,6 +29,10 @@ import { AvatarUploadRateLimiter } from './server/avatarStore';
 import { HighlightsMediaStore } from './server/highlightsMediaStore';
 import { HighlightsStore } from './server/highlightsStore';
 import { registerHighlightMediaRoutes, registerHighlightRoutes } from './server/routes/highlights';
+import { registerSiteStorageRoutes } from './server/routes/siteStorage';
+import { registerStickerRoutes } from './server/routes/stickers';
+import { SiteStorageService } from './server/siteStorageService';
+import { StickerStore } from './server/stickerStore';
 import { TempPosterStore } from './server/tempPosterStore';
 import { detectInstallEnvironment } from './src/lib/pwaInstall';
 import { estimateTokenCount } from './src/shared/aiAnalytics';
@@ -302,6 +306,12 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     options.highlightsMediaStore ??
     new HighlightsMediaStore(store.getSqliteDb(), store.getDataDir());
   const highlightsStore = new HighlightsStore(store, highlightsMediaStore);
+  const stickerStore = new StickerStore(store.getSqliteDb(), store.getCommentImageStore());
+  const siteStorageService = new SiteStorageService(
+    store.getSqliteDb(),
+    store.getDataDir(),
+    highlightsMediaStore,
+  );
   const enableBackgroundServices = options.enableBackgroundServices === true;
   const includeFrontendMiddleware = options.includeFrontendMiddleware === true;
 
@@ -427,24 +437,17 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     res.send(avatar.buffer);
   });
 
-  // Uploaded comment/reply image serving (before attachUser so <img> fetches do not inflate online presence)
-  router.get('/api/comment-images/:filename', (req: Request, res: Response) => {
+  // Uploaded comment/reply image & sticker streaming (before attachUser, with ETag/304 & zero readFileSync blocking)
+  const handleCommentImageStream = (req: Request, res: Response) => {
     const filename = String(req.params.filename ?? '').trim().toLowerCase();
     if (!UPLOADED_COMMENT_IMAGE_FILENAME_RE.test(filename)) {
       res.status(404).send('Not Found');
       return;
     }
-    const image = store.readCommentImage(filename);
-    if (!image) {
-      res.status(404).send('Not Found');
-      return;
-    }
-    res.setHeader('Content-Type', image.mimeType);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    res.send(image.buffer);
-  });
+    store.getCommentImageStore().streamToResponse(filename, req, res);
+  };
+  router.get('/api/comment-images/:filename', handleCommentImageStream);
+  router.head('/api/comment-images/:filename', handleCommentImageStream);
 
   // Highlights media streaming (registered before attachUser so Range/media requests do not inflate online presence)
   registerHighlightMediaRoutes(router, highlightsMediaStore);
@@ -615,6 +618,8 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
     recordBusinessEvent,
     uploadRateLimiter: highlightUploadRateLimiter,
   });
+  registerStickerRoutes(router, { stickerStore, requireAuth });
+  registerSiteStorageRoutes(router, { siteStorageService, requireAuth, requireSuperAdmin });
 
   let rateLimiterPruneTimer: ReturnType<typeof setInterval> | null = null;
   let highlightOrphanCleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -844,7 +849,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       }
 
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP 格式的有效图片' });
+        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP、GIF 格式的有效图片' });
         return;
       }
 
@@ -1051,7 +1056,7 @@ export async function createAppServer(options: CreateAppServerOptions = {}) {
       }
 
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP 格式的有效图片' });
+        res.status(400).json({ error: '仅支持上传 JPG、PNG、WebP、GIF 格式的有效图片' });
         return;
       }
 

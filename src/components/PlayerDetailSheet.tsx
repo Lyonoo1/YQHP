@@ -45,10 +45,12 @@ import type {
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
 import { CommentImageGrid } from './CommentImageGrid';
+import { RichCommentContent } from './common/RichCommentContent';
 import {
   DetailCommentComposerModal,
   type DetailReplyTarget,
 } from './DetailCommentComposerModal';
+import { EmojiFaceIcon, HupuLandscapeImageIcon } from './emoji/HupuEmojiSvg';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { SingleLineQuickTagsBar } from './SingleLineQuickTagsBar';
@@ -81,6 +83,8 @@ interface PlayerDetailSheetProps {
   showAiCommentAssist?: boolean;
   onAskAiAboutPlayer?: (player: PlayerSummary) => void;
   backLabel?: string;
+  zIndexTier?: 'default' | 'elevated';
+  onSelectMentionedUser?: (userId: string) => void;
 }
 
 function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
@@ -150,6 +154,8 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   showAiCommentAssist,
   onAskAiAboutPlayer,
   backLabel = '返回球员列表',
+  zIndexTier = 'default',
+  onSelectMentionedUser,
 }) => {
   const effectiveShowAiScout = showAiScout ?? aiAvailable;
   const effectiveShowAiCommentAssist = showAiCommentAssist ?? aiAvailable;
@@ -186,6 +192,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   // Comment & reply draft state (lifted here so closing the floating composer card preserves unsent drafts)
   const [composerModalOpen, setComposerModalOpen] = useState(false);
   const [composerAutoFocus, setComposerAutoFocus] = useState(true);
+  const [composerInitialEmojiOpen, setComposerInitialEmojiOpen] = useState(false);
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<CommentImageRecord[]>([]);
   const [uploadingImageCount, setUploadingImageCount] = useState(0);
@@ -295,12 +302,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     : getCommentInputPlaceholder(player.id, currentDate);
 
   const openFloatingComposer = useCallback(
-    (autoFocus: boolean) => {
+    (autoFocus: boolean, openEmoji = false) => {
       if (!currentUser) {
         onRequireAuth();
         return;
       }
-      setComposerAutoFocus(autoFocus);
+      setComposerInitialEmojiOpen(openEmoji);
+      setComposerAutoFocus(openEmoji ? false : autoFocus);
       setComposerModalOpen(true);
     },
     [currentUser, onRequireAuth],
@@ -797,7 +805,12 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     }
   };
 
-  const startReply = (commentId: string, toUserId: string | undefined, toNickname: string) => {
+  const startReply = (
+    commentId: string,
+    toUserId: string | undefined,
+    toNickname: string,
+    quoteContent?: string,
+  ) => {
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -807,7 +820,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       commentId,
       replyToUserId: toUserId,
       replyToNickname: toNickname,
+      quoteContent,
     });
+    setComposerInitialEmojiOpen(false);
     setComposerAutoFocus(true);
     setComposerModalOpen(true);
   };
@@ -826,6 +841,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       return;
     }
     if (!composerModalOpen) {
+      setComposerInitialEmojiOpen(false);
       setComposerAutoFocus(false);
       setComposerModalOpen(true);
     }
@@ -1097,7 +1113,13 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   onClick={(e) => handleCommentBodyTap(e, c, isLiked)}
                   className="mt-1 text-[14.5px] leading-[1.45] text-[#141518] break-words touch-manipulation select-none cursor-pointer"
                 >
-                  {c.content}
+                  <RichCommentContent
+                    text={c.content}
+                    candidates={players}
+                    onMentionClick={(uid) =>
+                      onSelectMentionedUser ? onSelectMentionedUser(uid) : onViewActivity(uid)
+                    }
+                  />
                 </p>
               )}
               {c.images && c.images.length > 0 && <CommentImageGrid images={c.images} />}
@@ -1125,6 +1147,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                       c.id,
                       c.anonymous ? undefined : c.authorId,
                       c.authorNickname,
+                      c.content.trim() || (c.images?.length ? '[图片]' : undefined),
                     )
                   }
                   aria-label={`回复 ${c.authorNickname}`}
@@ -1222,7 +1245,15 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
                         {rep.content.trim().length > 0 && (
                           <p className="mt-0.5 text-[14px] leading-[1.42] text-[#181A1F] break-words">
-                            {rep.content}
+                            <RichCommentContent
+                              text={rep.content}
+                              candidates={players}
+                              onMentionClick={(uid) =>
+                                onSelectMentionedUser
+                                  ? onSelectMentionedUser(uid)
+                                  : onViewActivity(uid)
+                              }
+                            />
                           </p>
                         )}
                         {rep.images && rep.images.length > 0 && (
@@ -1241,6 +1272,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                                   c.id,
                                   rep.anonymous ? undefined : rep.authorId,
                                   rep.authorNickname,
+                                  rep.content.trim() || (rep.images?.length ? '[图片]' : undefined),
                                 )
                               }
                               aria-label={`回复 ${rep.authorNickname}`}
@@ -1324,9 +1356,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     );
   };
 
+  const rootZClass = zIndexTier === 'elevated' ? 'z-[85]' : 'z-[55]';
+  const headerZClass = zIndexTier === 'elevated' ? 'z-[88]' : 'z-[58]';
+  const composerZClass = zIndexTier === 'elevated' ? 'z-[90]' : 'z-[65]';
+  const deleteZClass = zIndexTier === 'elevated' ? 'z-[92]' : 'z-[70]';
+
   const sheetNode = (
     <div
-      className="fixed inset-0 z-[55] flex justify-center bg-black/45 overscroll-none"
+      className={`fixed inset-0 ${rootZClass} flex justify-center bg-black/45 overscroll-none`}
       role="dialog"
       aria-modal="true"
       aria-label={`${player.nickname} 虎扑评分详情`}
@@ -1346,7 +1383,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         }}
       >
         {/* Fixed Detail Header anchored at top:0 */}
-        <header className="absolute top-0 inset-x-0 z-[58] border-b border-[#F0F2F5] pt-safe bg-white/95 backdrop-blur-md">
+        <header className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe bg-white/95 backdrop-blur-md`}>
           <div className="h-12 px-2 flex items-center justify-between gap-1">
             <button
               type="button"
@@ -1645,17 +1682,17 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,image/gif"
             multiple
             className="hidden"
             onChange={handleImageFileChange}
           />
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               data-testid="detail-composer-trigger"
-              onClick={() => openFloatingComposer(true)}
+              onClick={() => openFloatingComposer(true, false)}
               aria-label={
                 replyTarget ? `回复 ${replyTarget.replyToNickname}` : `评论 ${player.nickname}`
               }
@@ -1670,56 +1707,47 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
 
             <button
               type="button"
+              data-testid="detail-footer-image-btn"
               onClick={handleTriggerImagePick}
               disabled={
                 submittingComment ||
                 composerImages.length + uploadingImageCount >= COMMENT_IMAGE_MAX_COUNT
               }
               aria-label={replyTarget ? '添加回复配图' : '添加评论配图'}
-              className={`h-9 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors disabled:opacity-40 ${
+              className={`relative p-1.5 shrink-0 transition-colors active:scale-90 disabled:opacity-35 ${
                 composerImages.length > 0
-                  ? 'border-[#C60100]/30 bg-[#FEF0F0] text-[#C60100]'
-                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
+                  ? 'text-[#C60100]'
+                  : 'text-[#4B5563] hover:text-[#141518]'
               }`}
             >
-              <ImagePlus className="w-4 h-4 shrink-0" />
+              <HupuLandscapeImageIcon className="w-[22px] h-[22px]" />
               {composerImages.length > 0 && (
-                <span className="text-[11px] tabular-nums">{composerImages.length}</span>
+                <span className="absolute right-0 top-0 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#C60100] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {composerImages.length}
+                </span>
               )}
             </button>
 
             <button
               type="button"
-              role="switch"
-              aria-checked={commentAnonymous}
-              aria-label={commentAnonymous ? '已开启匿名评论' : '开启匿名评论'}
-              onClick={() => setCommentAnonymous((v) => !v)}
-              className={`h-9 px-2.5 rounded-full border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
-                commentAnonymous
-                  ? 'border-[#141518] bg-[#141518] text-white'
-                  : 'border-[#E2E5EB] bg-[#F8F9FB] text-[#6B7280] hover:text-[#141518]'
-              }`}
+              data-testid="detail-footer-emoji-btn"
+              onClick={() => openFloatingComposer(false, true)}
+              aria-label="打开表情面板"
+              className="p-1.5 shrink-0 text-[#4B5563] hover:text-[#141518] active:scale-90 transition-colors"
             >
-              <EyeOff className="w-3.5 h-3.5 shrink-0" />
-              <span>匿名</span>
+              <EmojiFaceIcon className="w-[22px] h-[22px]" />
             </button>
 
-            <button
-              type="button"
-              disabled={submittingComment || uploadingImageCount > 0}
-              onClick={(e) => {
-                if (composerText.trim() || composerImages.length > 0) {
-                  void handleSubmitComposer(e);
-                } else {
-                  openFloatingComposer(true);
-                }
-              }}
-              className={`h-9 px-3.5 rounded-full bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-colors ${
-                !composerText.trim() && composerImages.length === 0 ? 'opacity-45' : ''
-              } disabled:opacity-45`}
-            >
-              {submittingComment ? '发送中' : uploadingImageCount > 0 ? '传图' : '发送'}
-            </button>
+            {(composerText.trim().length > 0 || composerImages.length > 0) && (
+              <button
+                type="button"
+                disabled={submittingComment || uploadingImageCount > 0}
+                onClick={(e) => void handleSubmitComposer(e)}
+                className="h-8 px-3.5 rounded-lg bg-[#C60100] hover:bg-[#A00100] active:scale-95 text-white text-xs font-semibold shrink-0 transition-colors disabled:opacity-45"
+              >
+                {submittingComment ? '发布中' : uploadingImageCount > 0 ? '传图' : '发布'}
+              </button>
+            )}
           </div>
         </footer>
       </div>
@@ -1730,6 +1758,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           playerNickname={player.nickname}
           placeholder={composerPlaceholder}
           autoFocus={composerAutoFocus}
+          initialEmojiOpen={composerInitialEmojiOpen}
+          zIndexClass={composerZClass}
+          isAuthenticated={Boolean(currentUser)}
+          mentionCandidates={players}
           text={composerText}
           images={composerImages}
           uploadingImageCount={uploadingImageCount}
@@ -1757,9 +1789,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           onCloseAiAssist={() => setAiAssistOpen(false)}
           onPickAiAssistOption={handlePickAiAssistOption}
           onTriggerImagePick={handleTriggerImagePick}
+          onSelectSticker={(img) =>
+            setComposerImages((prev) => [...prev, img].slice(0, COMMENT_IMAGE_MAX_COUNT))
+          }
           onRemoveImage={(filename) =>
             setComposerImages((prev) => prev.filter((img) => img.filename !== filename))
           }
+          onRequireAuth={onRequireAuth}
+          onToast={onToast}
           onSubmit={handleSubmitComposer}
           onClose={() => {
             if (!composerDismissBlocked) {
@@ -1784,7 +1821,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       {deleteTarget && (
         <BottomSheetModal
           ariaLabel={deleteTarget.kind === 'comment' ? '确认删除评论' : '确认删除回复'}
-          zIndexClass="z-[70]"
+          zIndexClass={deleteZClass}
           dismissDisabled={deletingComment}
           onClose={() => {
             if (!deletingComment) setDeleteTarget(null);

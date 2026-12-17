@@ -8,6 +8,8 @@ import type {
   PublicPlayer,
 } from '../src/shared/types';
 import { toPlainRow, toPlainRows, withImmediateTransaction, type SqliteDb } from './db/sqlite';
+import { notifyHighlightMentionsInTx } from './mentionNotifyService';
+import { recordCommentImagesUsageInTx } from './stickerStore';
 import type { ParkHupuStore } from './store';
 
 interface PostSummaryRow {
@@ -266,8 +268,14 @@ export class HighlightsCommentsStore {
       );
       commentCount = Number(cntRow?.comment_count ?? commentCount);
 
+      if (images.length > 0) {
+        recordCommentImagesUsageInTx(this.db, latestActor.id, images, nowIso);
+      }
+
+      const displayTitle = buildHighlightDisplayTitle(postRow.title, postRow.content);
+      const notifiedIds = new Set<string>();
       if (postRow.author_id !== latestActor.id) {
-        const displayTitle = buildHighlightDisplayTitle(postRow.title, postRow.content);
+        notifiedIds.add(postRow.author_id);
         this.store.pushHighlightNotificationInTx({
           recipientId: postRow.author_id,
           kind: 'highlight_comment',
@@ -286,6 +294,20 @@ export class HighlightsCommentsStore {
           commentId,
           content: (content || '[图片]').slice(0, 80),
           quoteContent: displayTitle.slice(0, 60),
+          createdAt: nowIso,
+        });
+      }
+      if (content.includes('@')) {
+        notifyHighlightMentionsInTx({
+          db: this.db,
+          pushNotification: (n) => this.store.pushHighlightNotificationInTx(n),
+          actor: latestActor,
+          anonymous,
+          text: content,
+          postId,
+          postTitle: displayTitle,
+          commentId,
+          excludeUserIds: notifiedIds,
           createdAt: nowIso,
         });
       }
@@ -489,6 +511,10 @@ export class HighlightsCommentsStore {
       );
       commentCount = Number(cntRow?.comment_count ?? commentCount);
 
+      if (images.length > 0) {
+        recordCommentImagesUsageInTx(this.db, latestActor.id, images, nowIso);
+      }
+
       const displayTitle = buildHighlightDisplayTitle(postRow.title, postRow.content);
       const recipients = new Set<string>();
       if (replyToUser?.id && replyToUser.id !== latestActor.id) recipients.add(replyToUser.id);
@@ -515,6 +541,21 @@ export class HighlightsCommentsStore {
           replyId,
           content: (content || '[图片]').slice(0, 80),
           quoteContent: (commentRow.content || '[图片]').slice(0, 60),
+          createdAt: nowIso,
+        });
+      }
+      if (content.includes('@')) {
+        notifyHighlightMentionsInTx({
+          db: this.db,
+          pushNotification: (n) => this.store.pushHighlightNotificationInTx(n),
+          actor: latestActor,
+          anonymous,
+          text: content,
+          postId: commentRow.post_id,
+          postTitle: displayTitle,
+          commentId,
+          replyId,
+          excludeUserIds: recipients,
           createdAt: nowIso,
         });
       }

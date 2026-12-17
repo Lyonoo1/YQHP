@@ -31,6 +31,9 @@ export const HighlightUploadGrid: React.FC<HighlightUploadGridProps> = ({
   onRetry,
 }) => {
   const { totalCount, completedCount } = aggregateProgress;
+  const hasVideo = items.some((it) => it.kind === 'video');
+  const hasImages = items.some((it) => it.kind !== 'video');
+  const canAddMore = !hasVideo && items.length < HIGHLIGHT_MAX_MEDIA_COUNT;
 
   return (
     <>
@@ -46,19 +49,19 @@ export const HighlightUploadGrid: React.FC<HighlightUploadGridProps> = ({
       <div className="rounded-2xl bg-white ring-1 ring-black/[0.05] p-3">
         <div className="flex items-center justify-between mb-2">
           <span className="text-[12.5px] font-semibold text-[#141518]">
-            图片 / GIF / 视频
+            {hasVideo ? '视频（限 1 个）' : hasImages ? '图片 / GIF' : '图片 / GIF 或 视频'}
             <span className="ml-1 text-[11px] font-normal text-[#8E8E93] tabular-nums">
-              ({items.length}/{HIGHLIGHT_MAX_MEDIA_COUNT})
+              ({items.length}/{hasVideo ? 1 : HIGHLIGHT_MAX_MEDIA_COUNT})
             </span>
           </span>
-          {items.length < HIGHLIGHT_MAX_MEDIA_COUNT && (
+          {canAddMore && (
             <button
               type="button"
               onClick={onTriggerAdd}
               className="text-[12px] font-semibold text-[#C60100] inline-flex items-center gap-1"
             >
               <ImagePlus className="w-3.5 h-3.5" />
-              <span>添加媒体</span>
+              <span>{hasImages ? '继续加图' : '添加媒体'}</span>
             </button>
           )}
         </div>
@@ -170,7 +173,7 @@ export const HighlightUploadGrid: React.FC<HighlightUploadGridProps> = ({
             );
           })}
 
-          {items.length < HIGHLIGHT_MAX_MEDIA_COUNT && (
+          {canAddMore && (
             <button
               type="button"
               data-testid="highlight-add-media-tile"
@@ -178,7 +181,9 @@ export const HighlightUploadGrid: React.FC<HighlightUploadGridProps> = ({
               className="aspect-square rounded-xl border border-dashed border-black/15 bg-[#F9FAFB] hover:bg-[#F3F4F6] flex flex-col items-center justify-center gap-1 text-[#6B7280] active:scale-[0.98] transition-all"
             >
               <ImagePlus className="w-5 h-5 text-[#9CA3AF]" strokeWidth={1.8} />
-              <span className="text-[11px] font-medium">图/GIF/视频</span>
+              <span className="text-[11px] font-medium">
+                {hasImages ? '添加图片/GIF' : '图/GIF 或 视频'}
+              </span>
             </button>
           )}
         </div>

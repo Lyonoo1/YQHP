@@ -1,14 +1,14 @@
 import type { HighlightMediaKind } from './types';
 
 export const HIGHLIGHT_MAX_MEDIA_COUNT = 9;
-export const HIGHLIGHT_MAX_VIDEO_COUNT = 2;
+export const HIGHLIGHT_MAX_VIDEO_COUNT = 1;
 export const HIGHLIGHT_MEDIA_MIN_BYTES = 64;
 export const HIGHLIGHT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const HIGHLIGHT_GIF_MAX_BYTES = 15 * 1024 * 1024;
-export const HIGHLIGHT_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+export const HIGHLIGHT_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 export const HIGHLIGHT_POSTER_MAX_BYTES = 1024 * 1024;
 export const HIGHLIGHT_CHUNK_BYTES = 2 * 1024 * 1024;
-export const HIGHLIGHT_TOTAL_DISK_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
+export const HIGHLIGHT_TOTAL_DISK_QUOTA_BYTES = 20 * 1024 * 1024 * 1024;
 export const HIGHLIGHT_MAX_CONCURRENT_UPLOADS_PER_USER = 3;
 export const HIGHLIGHT_MEDIA_MIN_DIMENSION = 16;
 export const HIGHLIGHT_MEDIA_MAX_DIMENSION = 4096;
@@ -24,6 +24,20 @@ export const HIGHLIGHT_POST_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 
 export function isValidHighlightMediaFilename(filename: string): boolean {
   return HIGHLIGHT_MEDIA_FILENAME_RE.test(filename.trim().toLowerCase());
+}
+
+/**
+ * 判断一条集锦是否应进入「小红书黑底视频流」：
+ * - 新发帖严格视频/图片互斥；
+ * - 历史存量混发帖若首项媒体为 video（或仅含视频）则归为视频贴，其余走白底图文贴。
+ */
+export function isVideoHighlightPost(post: {
+  media?: ReadonlyArray<{ kind: HighlightMediaKind }>;
+} | null | undefined): boolean {
+  const media = post?.media ?? [];
+  if (media.length === 0) return false;
+  if (media[0]?.kind === 'video') return true;
+  return media.every((m) => m.kind === 'video');
 }
 
 export function getHighlightMaxBytesForKind(kind: HighlightMediaKind): number {

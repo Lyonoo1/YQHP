@@ -13,7 +13,7 @@ interface HighlightPostCardProps {
   liking?: boolean;
   onToggleLike: (post: HighlightPostRecord) => void;
   onOpenNote: (post: HighlightPostRecord) => void;
-  onViewActivity: (userId: string) => void;
+  onViewActivity?: (userId: string) => void;
 }
 
 interface TextCoverPalette {
@@ -85,7 +85,6 @@ export const HighlightPostCard: React.FC<HighlightPostCardProps> = ({
   liking = false,
   onToggleLike,
   onOpenNote,
-  onViewActivity,
 }) => {
   const basePath = getHighlightsBasePath();
   const primary = post.media[0] ?? null;
@@ -105,7 +104,6 @@ export const HighlightPostCard: React.FC<HighlightPostCardProps> = ({
 
   const headline = (post.title || post.content || '').trim();
   const palette = !primary ? pickTextCoverPalette(post.id) : null;
-  const canClickAuthor = !post.anonymous && post.authorId !== 'anonymous';
 
   return (
     <article
@@ -227,14 +225,7 @@ export const HighlightPostCard: React.FC<HighlightPostCardProps> = ({
         )}
 
         <div className={`flex items-center justify-between gap-1.5 ${headline ? 'mt-2' : ''}`}>
-          <div
-            onClick={(e) => {
-              if (!canClickAuthor) return;
-              e.stopPropagation();
-              onViewActivity(post.authorId);
-            }}
-            className="flex items-center gap-1.5 min-w-0 flex-1"
-          >
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {post.anonymous ? (
               <DefaultCommentAvatar className="w-5 h-5 shrink-0" />
             ) : (

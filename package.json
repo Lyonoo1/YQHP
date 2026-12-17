@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "check:lines": "tsx --test server/codebaseLineLimit.test.ts",
     "deploy": "bash ops/release.sh deploy",
     "deploy:push": "bash ops/release.sh deploy --push",
     "rollback": "bash ops/release.sh rollback",

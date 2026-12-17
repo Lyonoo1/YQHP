@@ -9,6 +9,7 @@ import {
 } from '../../src/shared/scoring';
 import type { MatchRoom } from '../../src/shared/types';
 import { toPlainRow, withImmediateTransaction, type SqliteDb } from './sqlite';
+import { initStickerSchema } from './stickerSchema';
 
 export const MAIN_DB_FILENAME = 'yqhp.db';
 export const MAIN_SCHEMA_VERSION = 1;
@@ -410,6 +411,7 @@ export function initMainSchema(db: SqliteDb): void {
     db.prepare(
       'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
     ).run(3, 'highlights_community', new Date().toISOString());
+    initStickerSchema(db);
   });
 }
 

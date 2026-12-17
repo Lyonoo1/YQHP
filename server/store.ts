@@ -12,6 +12,8 @@ import { aiStore, type AiStore } from './aiStore';
 import { analyticsStore, type AnalyticsStore } from './analyticsStore';
 import { AvatarFileStore, type StoredAvatarResult } from './avatarStore';
 import { CommentImageFileStore } from './commentImageStore';
+import { notifyPlayerCommentMentionsInTx } from './mentionNotifyService';
+import { isCommentImageReferenced, recordCommentImagesUsageInTx } from './stickerStore';
 import {
   buildFallbackSummaryLeadIn,
   generateSummaryLeadInWithAi,
@@ -2548,7 +2550,13 @@ export class ParkHupuStore {
     return this.sanitizeIncomingCommentImages(rawImages);
   }
 
+  public getCommentImageStore(): CommentImageFileStore {
+    return this.commentImages;
+  }
+
   public removeCommentImageFile(filename?: string | null): void {
+    if (!filename) return;
+    if (isCommentImageReferenced(this.sqlite, filename)) return;
     this.commentImages.remove(filename);
   }
 
@@ -4909,6 +4917,10 @@ export class ParkHupuStore {
             nowIso,
           );
 
+      if (safeImages.length > 0) {
+          recordCommentImagesUsageInTx(this.sqlite, author.id, safeImages, nowIso);
+        }
+
         if (author.id !== target.id) {
           const storedAuthor = this.getUserById(author.id);
           const notifContent =
@@ -4928,6 +4940,21 @@ export class ParkHupuStore {
             playerNickname: target.nickname,
             commentId,
             content: notifContent,
+            createdAt: nowIso,
+          });
+        }
+        if (trimmedComment.includes('@')) {
+          const storedAuthor = this.getUserById(author.id);
+          notifyPlayerCommentMentionsInTx({
+            db: this.sqlite,
+            pushNotification: (n) => this.pushNotification(n),
+            actor: storedAuthor ? toPublicPlayer(storedAuthor) : author,
+            anonymous: Boolean(anonymous),
+            text: trimmedComment,
+            targetPlayerId: target.id,
+            targetPlayerNickname: target.nickname,
+            commentId,
+            excludeUserIds: [target.id],
             createdAt: nowIso,
           });
         }
@@ -5074,9 +5101,13 @@ export class ParkHupuStore {
       const width = Number.isFinite(item.width) && item.width > 0 ? Math.round(item.width) : 0;
       const height = Number.isFinite(item.height) && item.height > 0 ? Math.round(item.height) : 0;
       const mimeType =
-        item.mimeType === 'image/png' || item.mimeType === 'image/webp'
+        item.mimeType === 'image/png' ||
+        item.mimeType === 'image/webp' ||
+        item.mimeType === 'image/gif'
           ? item.mimeType
-          : 'image/jpeg';
+          : filename.endsWith('.gif')
+            ? 'image/gif'
+            : 'image/jpeg';
       clean.push({
         filename,
         width,
@@ -5176,6 +5207,10 @@ export class ParkHupuStore {
           created.createdAt,
         );
 
+      if (images.length > 0) {
+        recordCommentImagesUsageInTx(this.sqlite, author.id, images, created.createdAt);
+      }
+
       if (author.id !== target.id) {
         const storedAuthor = this.getUserById(author.id);
         const notifContent =
@@ -5194,6 +5229,22 @@ export class ParkHupuStore {
           playerNickname: target.nickname,
           commentId: created.id,
           content: notifContent,
+          createdAt: created.createdAt,
+        });
+      }
+
+      if (content.includes('@')) {
+        const storedAuthor = this.getUserById(author.id);
+        notifyPlayerCommentMentionsInTx({
+          db: this.sqlite,
+          pushNotification: (n) => this.pushNotification(n),
+          actor: storedAuthor ? toPublicPlayer(storedAuthor) : author,
+          anonymous: Boolean(anonymous),
+          text: content,
+          targetPlayerId: target.id,
+          targetPlayerNickname: target.nickname,
+          commentId: created.id,
+          excludeUserIds: [target.id],
           createdAt: created.createdAt,
         });
       }
@@ -5369,9 +5420,29 @@ export class ParkHupuStore {
         });
       };
 
+      if (images.length > 0) {
+        recordCommentImagesUsageInTx(this.sqlite, author.id, images, reply.createdAt);
+      }
+
       notifyReplyRecipient(directRecipientId, comment.content);
       if (comment.player_id !== directRecipientId) {
         notifyReplyRecipient(comment.player_id, comment.content);
+      }
+
+      if (content.includes('@')) {
+        notifyPlayerCommentMentionsInTx({
+          db: this.sqlite,
+          pushNotification: (n) => this.pushNotification(n),
+          actor: storedAuthor ? toPublicPlayer(storedAuthor) : author,
+          anonymous: Boolean(anonymous),
+          text: content,
+          targetPlayerId: comment.player_id,
+          targetPlayerNickname: targetPlayer?.nickname ?? '球手',
+          commentId: comment.id,
+          replyId: reply.id,
+          excludeUserIds: notifiedIds,
+          createdAt: reply.createdAt,
+        });
       }
 
       return { ok: true as const, reply };
@@ -5485,7 +5556,7 @@ export class ParkHupuStore {
           const arr = JSON.parse(rawJson) as CommentImageRecord[];
           if (Array.isArray(arr)) {
             for (const img of arr) {
-              if (img?.filename) this.commentImages.remove(img.filename);
+              if (img?.filename) this.removeCommentImageFile(img.filename);
             }
           }
         } catch {
@@ -5536,7 +5607,7 @@ export class ParkHupuStore {
           const arr = JSON.parse(targetReply.images_json) as CommentImageRecord[];
           if (Array.isArray(arr)) {
             for (const img of arr) {
-              if (img?.filename) this.commentImages.remove(img.filename);
+              if (img?.filename) this.removeCommentImageFile(img.filename);
             }
           }
         } catch {

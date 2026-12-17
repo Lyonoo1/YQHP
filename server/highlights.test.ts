@@ -316,6 +316,17 @@ test('end-to-end highlights community API: chunked upload, Range 206, feed, 2-le
       media: { id: string; filename: string };
     };
 
+    // Mixing video + image in one post must be rejected (400 mutual exclusivity)
+    const mixedEditRes = await fetch(`${baseUrl}/api/highlights/posts/${post1.id}`, {
+      method: 'PATCH',
+      headers: { ...authHeaders(u1.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mediaIds: [media.id, extraMedia.id],
+      }),
+    });
+    assert.equal(mixedEditRes.status, 400);
+
+    // Valid edit on video post (keeps single video, updates title/content & adds u3)
     const editRes = await fetch(`${baseUrl}/api/highlights/posts/${post1.id}`, {
       method: 'PATCH',
       headers: { ...authHeaders(u1.token), 'Content-Type': 'application/json' },
@@ -323,7 +334,7 @@ test('end-to-end highlights community API: chunked upload, Range 206, feed, 2-le
         title: '今晚最后 3 秒超远绝杀（修订版）',
         content: '补充一下，这球是顶着两人防守进的！',
         linkedPlayerIds: [u2.user.id, u3.user.id],
-        mediaIds: [media.id, extraMedia.id],
+        mediaIds: [media.id],
       }),
     });
     assert.equal(editRes.status, 200);
@@ -336,7 +347,7 @@ test('end-to-end highlights community API: chunked upload, Range 206, feed, 2-le
       };
     };
     assert.equal(editedPost.title, '今晚最后 3 秒超远绝杀（修订版）');
-    assert.equal(editedPost.media.length, 2);
+    assert.equal(editedPost.media.length, 1);
     assert.equal(editedPost.linkedPlayers.length, 2);
 
     // Newly mentioned u3 received highlight_mention; previously mentioned u2 was NOT notified twice
@@ -347,16 +358,27 @@ test('end-to-end highlights community API: chunked upload, Range 206, feed, 2-le
     ).filter((n) => n.kind === 'highlight_mention' && n.postId === post1.id).length;
     assert.equal(u2MentionCount, 1);
 
-    // Remove extraMedia via second PATCH -> physical file removed immediately
+    // Create an image-only post with extraMedia, then remove extraMedia via PATCH -> physical file removed immediately
+    const imgPostRes = await fetch(`${baseUrl}/api/highlights/posts`, {
+      method: 'POST',
+      headers: { ...authHeaders(u1.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '纯图测试贴', mediaIds: [extraMedia.id] }),
+    });
+    assert.equal(imgPostRes.status, 201);
+    const imgPostId = ((await imgPostRes.json()) as { post: { id: string } }).post.id;
     const extraFilePath = path.join(highlightsMediaStore.getMediaDir(), extraMedia.filename);
     assert.equal(fs.existsSync(extraFilePath), true);
-    const removeMediaEdit = await fetch(`${baseUrl}/api/highlights/posts/${post1.id}`, {
+    const removeMediaEdit = await fetch(`${baseUrl}/api/highlights/posts/${imgPostId}`, {
       method: 'PATCH',
       headers: { ...authHeaders(u1.token), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mediaIds: [media.id] }),
+      body: JSON.stringify({ content: '纯图测试贴（已移除图片）', mediaIds: [] }),
     });
     assert.equal(removeMediaEdit.status, 200);
     assert.equal(fs.existsSync(extraFilePath), false);
+    await fetch(`${baseUrl}/api/highlights/posts/${imgPostId}`, {
+      method: 'DELETE',
+      headers: authHeaders(u1.token),
+    });
 
     // Non-admin pin rejected with 403
     const nonAdminPin = await fetch(`${baseUrl}/api/highlights/posts/${post1.id}/pin`, {

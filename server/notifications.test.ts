@@ -370,8 +370,8 @@ test('Room invite, dining application, post-match rate, and Monday rollover rete
     if (!granted.ok) return;
     const hostUser = granted.user;
 
-    const futureSchedule = '2026-12-20T19:00:00+08:00';
-    const nextMonday = new Date('2026-12-14T00:05:00+08:00'); // Monday after current week 2026-12-09
+    const futureSchedule = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    const nextMonday = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000); // Guaranteed next week rollover
 
     // 1. Basketball room invite -> p2 receives room_invite; cancelling removes unread invite notif
     const bballRes = store.createRoom(hostUser, {

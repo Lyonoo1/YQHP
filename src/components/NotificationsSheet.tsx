@@ -54,7 +54,9 @@ function getActionLabel(item: UserNotification): string {
     case 'rating':
       return '给你打分';
     case 'comment':
-      return '评论了你';
+      return item.playerId && item.playerId !== item.recipientId
+        ? `在 ${item.playerNickname || '球手'} 的评论中提到了你`
+        : '评论了你';
     case 'reply':
       return '回复了你';
     case 'like':
@@ -82,7 +84,7 @@ function getActionLabel(item: UserNotification): string {
     case 'highlight_reply':
       return '回复了你的集锦评论';
     case 'highlight_mention':
-      return '在集锦中提到了你';
+      return item.commentId ? '在集锦评论中提到了你' : '在集锦中提到了你';
   }
 }
 

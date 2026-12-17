@@ -40,6 +40,7 @@ export interface UserActivityModalProps {
   userId: string | null;
   mode: 'public' | 'admin';
   fallbackUser?: ActivityFallbackUser | null;
+  zIndexClass?: string;
   onClose: () => void;
   onSelectPlayer?: (playerId: string) => void;
   onSelectRoom?: (roomId: string) => void;
@@ -1233,6 +1234,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
   userId,
   mode,
   fallbackUser,
+  zIndexClass = 'z-[60]',
   onClose,
   onSelectPlayer,
   onSelectRoom,
@@ -1253,7 +1255,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({
     <BottomSheetModal
       ariaLabel={`${modalTitleNickname} 的个人活动记录`}
       onClose={onClose}
-      zIndexClass="z-[60]"
+      zIndexClass={zIndexClass}
       panelClassName="w-full max-w-[460px] h-[82dvh] max-h-[680px] bg-white rounded-t-3xl sm:rounded-2xl px-4 pt-2 pb-6 shadow-2xl flex flex-col"
     >
       <UserActivityContent

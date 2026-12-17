@@ -199,6 +199,7 @@ export default function App() {
     useState<HighlightOpenPostRequest | null>(() =>
       pendingHighlightPostId ? { postId: pendingHighlightPostId, seq: 1 } : null,
     );
+  const [highlightPostOpen, setHighlightPostOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [toast, setToast] = useState<{
@@ -771,6 +772,19 @@ export default function App() {
       });
     },
     [],
+  );
+
+  const handleOpenMentionedUser = useCallback(
+    (userId: string) => {
+      if (!userId || userId === 'anonymous' || userId === 'deleted') return;
+      if (data?.players.some((p) => p.id === userId)) {
+        setFocusCommentTarget(null);
+        setSelectedPlayerId(userId);
+      } else {
+        setActivityPlayerId(userId);
+      }
+    },
+    [data?.players],
   );
 
   const handleSelectQuickFilter = useCallback(
@@ -1551,6 +1565,8 @@ export default function App() {
                     setSelectedPlayerId(id);
                   }}
                   onViewActivity={(id) => setActivityPlayerId(id)}
+                  onOpenMentionedUser={handleOpenMentionedUser}
+                  onHighlightOverlayActiveChange={setHighlightPostOpen}
                   onRequireAuth={handleRequireLogin}
                   onDataUpdate={handleDataUpdate}
                   showAiDigest={aiStatus.bubbleEnabled && featureFlags.aiLeaderboardDigest}
@@ -1742,7 +1758,15 @@ export default function App() {
             showAiScout={aiSceneEntryVisible && featureFlags.aiPlayerDetailScout}
             showAiCommentAssist={aiSceneEntryVisible && featureFlags.aiCommentAssist}
             onAskAiAboutPlayer={handleAskAiAboutPlayer}
-            backLabel={notificationsOpen ? '返回消息提醒' : '返回球员列表'}
+            onSelectMentionedUser={handleOpenMentionedUser}
+            zIndexTier={highlightPostOpen ? 'elevated' : 'default'}
+            backLabel={
+              highlightPostOpen
+                ? '返回当前帖子'
+                : notificationsOpen
+                  ? '返回消息提醒'
+                  : '返回球员列表'
+            }
           />
         )}
 
@@ -1765,6 +1789,7 @@ export default function App() {
         {rateComposerPlayer && data && (
           <RateCommentSheet
             player={rateComposerPlayer}
+            players={data.players}
             currentUser={data.currentUser}
             currentDate={data.currentDate}
             autoFocusComment={rateComposerTarget?.autoFocusComment}
@@ -1780,6 +1805,7 @@ export default function App() {
           userId={activityPlayerId}
           mode="public"
           fallbackUser={activityFallbackUser}
+          zIndexClass={highlightPostOpen ? 'z-[85]' : 'z-[60]'}
           onClose={() => setActivityPlayerId(null)}
           onSelectPlayer={(id) => setSelectedPlayerId(id)}
           onSelectRoom={handleJumpToRoom}

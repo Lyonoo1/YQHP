@@ -1,14 +1,17 @@
 import React from 'react';
 import { Lightbulb, Trash2 } from 'lucide-react';
 import { formatNotificationTime } from '../../lib/notificationsGrouping';
+import type { MentionCandidate } from '../../shared/mentionRules';
 import type { HighlightCommentRecord } from '../../shared/types';
 import { CommentImageGrid } from '../CommentImageGrid';
+import { RichCommentContent } from '../common/RichCommentContent';
 import { DefaultCommentAvatar, PlayerAvatar } from '../PlayerAvatar';
 
 export interface HighlightReplyTarget {
   commentId: string;
   replyToUserId?: string;
   replyToNickname: string;
+  quoteContent?: string;
 }
 
 interface HighlightCommentsListProps {
@@ -16,6 +19,9 @@ interface HighlightCommentsListProps {
   totalCount: number;
   loading: boolean;
   highlightedId: string | null;
+  hideHeaderCount?: boolean;
+  mentionCandidates?: ReadonlyArray<MentionCandidate>;
+  onMentionClick?: (userId: string) => void;
   onToggleCommentLike: (commentId: string) => void;
   onDeleteComment: (commentId: string) => void;
   onToggleReplyLike: (commentId: string, replyId: string) => void;
@@ -28,6 +34,9 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
   totalCount,
   loading,
   highlightedId,
+  hideHeaderCount = false,
+  mentionCandidates = [],
+  onMentionClick,
   onToggleCommentLike,
   onDeleteComment,
   onToggleReplyLike,
@@ -36,9 +45,11 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
 }) => {
   return (
     <div className="bg-white">
-      <div className="pb-2 text-[12.5px] font-medium text-[#8E8E93] tabular-nums">
-        共 {totalCount} 条锐评
-      </div>
+      {!hideHeaderCount && (
+        <div className="pb-2 text-[12.5px] font-medium text-[#8E8E93] tabular-nums">
+          共 {totalCount} 条锐评
+        </div>
+      )}
 
       {loading && comments.length === 0 ? (
         <div className="py-12 text-center text-[13px] text-[#9CA3AF]">加载锐评中…</div>
@@ -86,7 +97,11 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
 
                       {c.content && (
                         <p className="mt-0.5 text-[14px] text-[#141518] leading-[1.52] whitespace-pre-wrap break-words">
-                          {c.content}
+                          <RichCommentContent
+                            text={c.content}
+                            candidates={mentionCandidates}
+                            onMentionClick={(uid) => onMentionClick?.(uid)}
+                          />
                         </p>
                       )}
                       {c.images && c.images.length > 0 && (
@@ -104,6 +119,8 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
                               commentId: c.id,
                               replyToUserId: c.anonymous ? undefined : c.authorId,
                               replyToNickname: c.authorNickname,
+                              quoteContent:
+                                c.content.trim() || (c.images?.length ? '[图片]' : undefined),
                             })
                           }
                           className="font-medium text-[#6B7280] hover:text-[#141518]"
@@ -184,7 +201,11 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
                                     回复 <span className="text-[#4B5563]">{r.replyToNickname}</span>:
                                   </span>
                                 )}
-                                {r.content}
+                                <RichCommentContent
+                                  text={r.content}
+                                  candidates={mentionCandidates}
+                                  onMentionClick={(uid) => onMentionClick?.(uid)}
+                                />
                               </p>
                             )}
                             {r.images && r.images.length > 0 && (
@@ -203,6 +224,8 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
                                     commentId: c.id,
                                     replyToUserId: r.anonymous ? undefined : r.authorId,
                                     replyToNickname: r.authorNickname,
+                                    quoteContent:
+                                      r.content.trim() || (r.images?.length ? '[图片]' : undefined),
                                   })
                                 }
                                 className="font-medium text-[#6B7280] hover:text-[#141518]"

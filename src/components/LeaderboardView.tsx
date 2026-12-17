@@ -75,6 +75,8 @@ interface LeaderboardViewProps {
   onToast?: (msg: string) => void;
   onSelectPlayer: (playerId: string, options?: { commentId?: string }) => void;
   onViewActivity: (playerId: string) => void;
+  onOpenMentionedUser?: (userId: string) => void;
+  onHighlightOverlayActiveChange?: (active: boolean) => void;
   onRequireAuth?: () => void;
   onDataUpdate?: (next: BootstrapResponse) => void;
   onOpenAiFromDigest?: (payload: DigestAiLaunchPayload) => void;
@@ -164,6 +166,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   onToast,
   onSelectPlayer,
   onViewActivity,
+  onOpenMentionedUser,
+  onHighlightOverlayActiveChange,
   onRequireAuth,
   onDataUpdate,
   onOpenAiFromDigest,
@@ -609,6 +613,8 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         onRequireAuth={() => onRequireAuth?.()}
         onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
         onViewActivity={onViewActivity}
+        onOpenMentionedUser={onOpenMentionedUser}
+        onOverlayActiveChange={onHighlightOverlayActiveChange}
         onToast={(msg) => onToast?.(msg)}
       />
     );

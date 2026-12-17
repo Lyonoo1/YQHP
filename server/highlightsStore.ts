@@ -28,6 +28,8 @@ import {
 } from './highlightsCommentsStore';
 import { mapMediaRowToRecord, type HighlightsMediaStore } from './highlightsMediaStore';
 import type { HighlightMediaDbRow } from './highlightsMediaHeader';
+import { loadMentionCandidatesFromDb, notifyHighlightMentionsInTx } from './mentionNotifyService';
+import { extractMentionedUsers } from '../src/shared/mentionRules';
 import type { ParkHupuStore } from './store';
 
 export type { CreateHighlightCommentInput, CreateHighlightReplyInput } from './highlightsCommentsStore';
@@ -378,6 +380,10 @@ export class HighlightsStore {
           validationErr = { status: 400, error: `每条集锦最多上传 ${HIGHLIGHT_MAX_VIDEO_COUNT} 个视频` };
           return;
         }
+        if (videoCount > 0 && rawMediaIds.length > videoCount) {
+          validationErr = { status: 400, error: '视频与图片/GIF 不可同时混发，请分开选择' };
+          return;
+        }
       }
 
       this.db
@@ -410,10 +416,12 @@ export class HighlightsStore {
       }
 
       const displayTitle = buildHighlightDisplayTitle(title, content);
+      const notifiedIds = new Set<string>();
       for (const linkedId of validLinkedIds) {
         if (linkedId === latestAuthor.id) continue;
         const target = linkedMap.get(linkedId);
         if (!target) continue;
+        notifiedIds.add(linkedId);
         this.store.pushHighlightNotificationInTx({
           recipientId: linkedId,
           kind: 'highlight_mention',
@@ -433,6 +441,17 @@ export class HighlightsStore {
           createdAt: nowIso,
         });
       }
+      notifyHighlightMentionsInTx({
+        db: this.db,
+        pushNotification: (n) => this.store.pushHighlightNotificationInTx(n),
+        actor: latestAuthor,
+        anonymous,
+        text: `${title}\n${content}`,
+        postId,
+        postTitle: displayTitle,
+        excludeUserIds: notifiedIds,
+        createdAt: nowIso,
+      });
     });
 
     if (validationErr) return { ok: false, ...(validationErr as { status: number; error: string }) };
@@ -545,6 +564,10 @@ export class HighlightsStore {
           validationErr = { status: 400, error: `每条集锦最多上传 ${HIGHLIGHT_MAX_VIDEO_COUNT} 个视频` };
           return;
         }
+        if (videoCount > 0 && rawMediaIds.length > videoCount) {
+          validationErr = { status: 400, error: '视频与图片/GIF 不可同时混发，请分开选择' };
+          return;
+        }
       }
 
       const keepSet = new Set(rawMediaIds);
@@ -580,13 +603,21 @@ export class HighlightsStore {
           postId,
         );
 
-      // Notify only newly added linked players
+      // Notify only newly added linked players and newly added @mentions
       const prevLinkedSet = new Set(prevLinkedIds);
+      const prevMentionedIds = new Set(
+        extractMentionedUsers(
+          `${existing.title ?? ''}\n${existing.content}`,
+          loadMentionCandidatesFromDb(this.db),
+        ).map((u) => u.id),
+      );
       const displayTitle = buildHighlightDisplayTitle(title, content);
+      const notifiedIds = new Set<string>([...prevLinkedSet, ...prevMentionedIds]);
       for (const linkedId of validLinkedIds) {
         if (linkedId === latestActor.id || prevLinkedSet.has(linkedId)) continue;
         const target = linkedMap.get(linkedId);
         if (!target) continue;
+        notifiedIds.add(linkedId);
         this.store.pushHighlightNotificationInTx({
           recipientId: linkedId,
           kind: 'highlight_mention',
@@ -606,6 +637,17 @@ export class HighlightsStore {
           createdAt: nowIso,
         });
       }
+      notifyHighlightMentionsInTx({
+        db: this.db,
+        pushNotification: (n) => this.store.pushHighlightNotificationInTx(n),
+        actor: latestActor,
+        anonymous,
+        text: `${title}\n${content}`,
+        postId,
+        postTitle: displayTitle,
+        excludeUserIds: notifiedIds,
+        createdAt: nowIso,
+      });
     });
 
     if (validationErr) return { ok: false, ...(validationErr as { status: number; error: string }) };

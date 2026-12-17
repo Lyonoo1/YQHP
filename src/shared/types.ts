@@ -196,7 +196,7 @@ export interface CommentImageRecord {
   filename: string;
   width: number;
   height: number;
-  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
   bytes?: number;
 }
 

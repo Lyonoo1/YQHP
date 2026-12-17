@@ -25,16 +25,17 @@
 - 仅房主或管理员可在球局结束前通过统一 `BottomSheetModal` 选择器设置/取消队长，队长成员在主力位、替补位与历史战绩中均展示醒目的「队长」Tag。
 - 队长离队、被移出、换队或房间切换为非 5v5 赛制时，服务端与共享状态逻辑自动清理失效队长标识。
 
-## 4. 代码组织与文件行数规范
+## 4. 代码组织与文件行数强制红线
 
-为保证代码可维护性、IDE 类型检查性能，并避免 AI 辅助开发时出现长上下文膨胀与整文件重写，新增代码必须遵守以下拆分约束：
+为保证代码可维护性、IDE 类型检查性能，并避免 AI 辅助开发时出现长上下文膨胀与整文件重写，项目执行以下**强制红线**（由 `npm run check:lines` 门禁自动化校验）：
 
-- **单文件行数控制**：
-  - **React 组件（`.tsx`）**：建议控制在 **100 ~ 250 行**，**400 行**为警戒线，**严禁新增超过 500 行的组件文件**。
-  - **纯逻辑 / Store / 路由 / Hook / 工具（`.ts`）**：建议控制在 **150 ~ 300 行**，**超过 400 ~ 500 行**须按业务子域拆分为独立模块。
-  - **纯类型定义 / 静态配置 / 字典文件**：可放宽至 **500 ~ 1,000 行**，但仍应按模块归类，避免单文件大杂烩。
-- **禁止继续撑大历史巨石文件**：
-  - 针对项目存量超长文件（如 `server/store.ts`、`server.ts`、`src/components/RoomsView.tsx`、`src/shared/scoring.ts`、`src/App.tsx` 等），日常迭代不做无意义的盲目大重构，但**严禁继续向这些文件内直接堆砌新功能的完整实现**。
-  - 所有新需求（新页面、新弹窗、新服务端接口、新业务算法）**必须独立新建子模块或子组件**（如 `server/routes/<feature>.ts`、`server/services/<feature>.ts`、`src/components/<domain>/<FeatureModal>.tsx`、`src/hooks/use<Feature>.ts`），老文件内仅保留 `import` 挂载、路由注册或极简入口调用。
+- **新建文件硬红线（≤ 500 行）**：
+  - 任何**新建**的 `.ts` / `.tsx` 业务模块、组件、Hook、路由、Service 与测试文件，**绝对上限为 500 行**；建议组件控制在 **80 ~ 320 行**，逻辑/服务控制在 **100 ~ 300 行**。
+  - 超出 500 行将直接被 `server/codebaseLineLimit.test.ts` 门禁拦截，必须按职责拆分为子模块或子组件。
+- **存量老文件零折腾、禁堆砌**：
+  - 针对存量已超过 500 行的历史大文件（登记于 `server/codebaseLineLimit.test.ts` 存量基线豁免名单，如 `server/store.ts`、`server.ts`、`src/App.tsx`、`src/components/PlayerDetailSheet.tsx`、`src/components/RoomsView.tsx` 等），日常迭代不做无意义的存量拆分重构，但**严禁继续向这些文件大段堆写新功能实现**。
+  - 所有新需求（新页面、新弹窗、新服务端接口、新业务算法）**必须独立新建子模块或子组件**（如 `server/routes/<feature>.ts`、`server/<feature>Service.ts`、`src/components/<domain>/<Feature>.tsx`、`src/hooks/use<Feature>.ts`），老文件内仅保留 `import` 挂载、路由注册、最小 Bug 修复或极简入口调用。
 - **拆分触发信号**：
   - 当单个文件同时包含「数据请求 + 复杂状态管理 + 多个独立 UI 区块」，或包含 **3 个以上不相关的业务子功能**时，必须抽离独立的 Hook、Service 或子组件。
+- **提交前校验**：
+  - 所有代码提交前须执行 `npm run check:lines` 与 `npm run lint`，确保门禁与类型检查全部通过。

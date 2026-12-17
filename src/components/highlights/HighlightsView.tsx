@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Clapperboard, Loader2, Plus } from 'lucide-react';
 import { useHighlightsFeed } from '../../hooks/useHighlightsFeed';
 import { highlightsApi } from '../../lib/highlightsApi';
+import { isVideoHighlightPost } from '../../shared/highlightsRules';
 import type {
   HighlightPostRecord,
   PlayerSummary,
@@ -13,12 +14,13 @@ import {
 } from '../WaterDropPullToRefresh';
 import { HighlightComposerSheet } from './HighlightComposerSheet';
 import { HighlightDetailSheet } from './HighlightDetailSheet';
-import { HighlightFullscreenViewer } from './HighlightFullscreenViewer';
+import { HighlightImageLightbox } from './HighlightImageLightbox';
 import {
   HighlightPostCard,
   estimateHighlightCardWeight,
 } from './HighlightPostCard';
 import { HighlightPosterModal } from './HighlightPosterModal';
+import { HighlightVideoFeedSheet } from './HighlightVideoFeedSheet';
 
 export interface HighlightOpenPostRequest {
   postId: string;
@@ -37,6 +39,8 @@ interface HighlightsViewProps {
   onRequireAuth: () => void;
   onSelectPlayer: (playerId: string) => void;
   onViewActivity: (userId: string) => void;
+  onOpenMentionedUser?: (userId: string) => void;
+  onOverlayActiveChange?: (active: boolean) => void;
   onToast: (msg: string) => void;
 }
 
@@ -50,14 +54,16 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
   onRequireAuth,
   onSelectPlayer,
   onViewActivity,
+  onOpenMentionedUser,
+  onOverlayActiveChange,
   onToast,
 }) => {
   const feed = useHighlightsFeed(active, currentUser?.id ?? null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<HighlightPostRecord | null>(null);
   const [likingPostIds, setLikingPostIds] = useState<Set<string>>(() => new Set());
-  const [viewerTarget, setViewerTarget] = useState<{
-    postId: string;
+  const [lightboxTarget, setLightboxTarget] = useState<{
+    post: HighlightPostRecord;
     mediaIndex: number;
   } | null>(null);
   const [detailTarget, setDetailTarget] = useState<{
@@ -67,13 +73,54 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
     focusReplyId?: string;
     autoFocusComposer?: boolean;
   } | null>(null);
+  const [videoTarget, setVideoTarget] = useState<{
+    postId: string;
+    initialPost?: HighlightPostRecord | null;
+    focusCommentId?: string;
+    focusReplyId?: string;
+  } | null>(null);
   const [sharePost, setSharePost] = useState<HighlightPostRecord | null>(null);
   const [showFab, setShowFab] = useState(false);
 
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const lastHandledReqSeqRef = useRef(0);
 
-  const overlayOpen = Boolean(composerOpen || detailTarget || viewerTarget || sharePost);
+  const notePosts = useMemo(
+    () => feed.posts.filter((p) => !isVideoHighlightPost(p)),
+    [feed.posts],
+  );
+  const videoPosts = useMemo(
+    () => feed.posts.filter((p) => isVideoHighlightPost(p)),
+    [feed.posts],
+  );
+
+  const postViewerActive = Boolean(detailTarget || videoTarget);
+  const overlayOpen = Boolean(composerOpen || postViewerActive || lightboxTarget || sharePost);
+
+  useEffect(() => {
+    onOverlayActiveChange?.(postViewerActive);
+  }, [postViewerActive, onOverlayActiveChange]);
+
+  useEffect(() => {
+    return () => {
+      onOverlayActiveChange?.(false);
+    };
+  }, [onOverlayActiveChange]);
+
+  const handleOpenMentioned = useCallback(
+    (userId: string) => {
+      if (onOpenMentionedUser) {
+        onOpenMentionedUser(userId);
+        return;
+      }
+      if (players.some((p) => p.id === userId)) {
+        onSelectPlayer(userId);
+      } else {
+        onViewActivity(userId);
+      }
+    },
+    [onOpenMentionedUser, players, onSelectPlayer, onViewActivity],
+  );
 
   const handlePullRefresh = useCallback(async (): Promise<boolean> => {
     await feed.refresh();
@@ -110,20 +157,66 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
     return () => observer.disconnect();
   }, [active]);
 
-  // Handle external deep-link (?post=<id>) or notification jump
+  // Handle external deep-link (?post=<id>) or notification jump (routes accurately to Video vs Note track)
   useEffect(() => {
     if (!openPostRequest || openPostRequest.seq <= 0) return;
     if (lastHandledReqSeqRef.current === openPostRequest.seq) return;
     lastHandledReqSeqRef.current = openPostRequest.seq;
 
-    const existing = feed.posts.find((p) => p.id === openPostRequest.postId) ?? null;
-    setDetailTarget({
-      postId: openPostRequest.postId,
-      initialPost: existing,
-      focusCommentId: openPostRequest.commentId,
-      focusReplyId: openPostRequest.replyId,
-    });
+    const req = openPostRequest;
     onOpenPostHandled?.();
+
+    const existing = feed.posts.find((p) => p.id === req.postId) ?? null;
+    if (existing) {
+      if (isVideoHighlightPost(existing)) {
+        setDetailTarget(null);
+        setVideoTarget({
+          postId: existing.id,
+          initialPost: existing,
+          focusCommentId: req.commentId,
+          focusReplyId: req.replyId,
+        });
+      } else {
+        setVideoTarget(null);
+        setDetailTarget({
+          postId: existing.id,
+          initialPost: existing,
+          focusCommentId: req.commentId,
+          focusReplyId: req.replyId,
+        });
+      }
+      return;
+    }
+
+    void highlightsApi
+      .getPostDetail(req.postId)
+      .then((res) => {
+        if (isVideoHighlightPost(res.post)) {
+          setDetailTarget(null);
+          setVideoTarget({
+            postId: res.post.id,
+            initialPost: res.post,
+            focusCommentId: req.commentId,
+            focusReplyId: req.replyId,
+          });
+        } else {
+          setVideoTarget(null);
+          setDetailTarget({
+            postId: res.post.id,
+            initialPost: res.post,
+            focusCommentId: req.commentId,
+            focusReplyId: req.replyId,
+          });
+        }
+      })
+      .catch(() => {
+        setDetailTarget({
+          postId: req.postId,
+          initialPost: null,
+          focusCommentId: req.commentId,
+          focusReplyId: req.replyId,
+        });
+      });
   }, [openPostRequest, feed.posts, onOpenPostHandled]);
 
   // Balanced 2-column Xiaohongshu masonry distribution
@@ -167,10 +260,13 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
   const handleOpenNote = useCallback(
     (post: HighlightPostRecord) => {
       if (shouldSuppressClick()) return;
-      setDetailTarget({
-        postId: post.id,
-        initialPost: post,
-      });
+      if (isVideoHighlightPost(post)) {
+        setDetailTarget(null);
+        setVideoTarget({ postId: post.id, initialPost: post });
+      } else {
+        setVideoTarget(null);
+        setDetailTarget({ postId: post.id, initialPost: post });
+      }
     },
     [shouldSuppressClick],
   );
@@ -420,19 +516,22 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
           setDetailTarget((prev) =>
             prev && prev.postId === updated.id ? { ...prev, initialPost: updated } : prev,
           );
+          setVideoTarget((prev) =>
+            prev && prev.postId === updated.id ? { ...prev, initialPost: updated } : prev,
+          );
         }}
         onToast={onToast}
       />
 
-      {/* Xiaohongshu Full-Page Note Detail (z-[60]) */}
+      {/* White-Background Note Detail (z-[60], swipes ONLY across non-video note posts) */}
       {(() => {
         const currentIdx = detailTarget
-          ? feed.posts.findIndex((p) => p.id === detailTarget.postId)
+          ? notePosts.findIndex((p) => p.id === detailTarget.postId)
           : -1;
-        const prevPost = currentIdx > 0 ? feed.posts[currentIdx - 1] : null;
+        const prevPost = currentIdx > 0 ? notePosts[currentIdx - 1] : null;
         const nextPost =
-          currentIdx >= 0 && currentIdx < feed.posts.length - 1
-            ? feed.posts[currentIdx + 1]
+          currentIdx >= 0 && currentIdx < notePosts.length - 1
+            ? notePosts[currentIdx + 1]
             : null;
         return (
           <HighlightDetailSheet
@@ -445,11 +544,12 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
             focusReplyId={detailTarget?.focusReplyId}
             autoFocusComposer={detailTarget?.autoFocusComposer}
             currentUser={currentUser}
+            mentionCandidates={players}
             onClose={() => setDetailTarget(null)}
             onNavigatePost={(target) => {
               setDetailTarget({ postId: target.id, initialPost: target });
-              const nextIdx = feed.posts.findIndex((p) => p.id === target.id);
-              if (nextIdx >= feed.posts.length - 2 && feed.hasMore && !feed.loadingMore) {
+              const nextIdx = notePosts.findIndex((p) => p.id === target.id);
+              if (nextIdx >= notePosts.length - 2 && feed.hasMore && !feed.loadingMore) {
                 void feed.loadMore();
               }
             }}
@@ -457,41 +557,53 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
             onPostUpdated={(updated) => feed.patchPost(updated.id, () => updated)}
             onPostDeleted={(deletedId) => {
               feed.removePost(deletedId);
-              if (viewerTarget?.postId === deletedId) setViewerTarget(null);
+              if (lightboxTarget?.post.id === deletedId) setLightboxTarget(null);
             }}
             onRequestEdit={handleOpenEditor}
-            onOpenMedia={(p, mediaIndex) => setViewerTarget({ postId: p.id, mediaIndex })}
+            onOpenMedia={(p, mediaIndex) => setLightboxTarget({ post: p, mediaIndex })}
             onOpenShare={(p) => setSharePost(p)}
-            onSelectPlayer={onSelectPlayer}
-            onViewActivity={onViewActivity}
+            onOpenMentionedUser={handleOpenMentioned}
             onToast={onToast}
           />
         );
       })()}
 
-      {/* Fullscreen Black Lightbox (z-[70], stacks above Note Detail when user zooms media) */}
-      <HighlightFullscreenViewer
-        open={Boolean(viewerTarget)}
-        posts={feed.posts}
-        initialPostId={viewerTarget?.postId ?? ''}
-        initialMediaIndex={viewerTarget?.mediaIndex ?? 0}
-        onClose={() => setViewerTarget(null)}
-        onToggleLike={(p) => void handleToggleLike(p)}
-        onOpenComments={(p) => {
-          setViewerTarget(null);
-          setDetailTarget({
-            postId: p.id,
-            initialPost: p,
-            autoFocusComposer: true,
-          });
+      {/* 图 3 小红书黑底沉浸视频流 (z-[65], swipes ONLY across video posts) */}
+      <HighlightVideoFeedSheet
+        open={Boolean(videoTarget)}
+        posts={videoPosts}
+        initialPostId={videoTarget?.postId ?? ''}
+        initialPost={videoTarget?.initialPost ?? null}
+        focusCommentId={videoTarget?.focusCommentId}
+        focusReplyId={videoTarget?.focusReplyId}
+        currentUser={currentUser}
+        mentionCandidates={players}
+        onClose={() => setVideoTarget(null)}
+        onRequireAuth={onRequireAuth}
+        onPostUpdated={(updated) => {
+          feed.patchPost(updated.id, () => updated);
+          setVideoTarget((prev) =>
+            prev && prev.postId === updated.id ? { ...prev, initialPost: updated } : prev,
+          );
         }}
+        onPostDeleted={(deletedId) => feed.removePost(deletedId)}
+        onRequestEdit={handleOpenEditor}
         onOpenShare={(p) => setSharePost(p)}
-        onSelectPlayer={onSelectPlayer}
+        onOpenMentionedUser={handleOpenMentioned}
         onNearEnd={() => {
           if (feed.hasMore && !feed.loadingMore) {
             void feed.loadMore();
           }
         }}
+        onToast={onToast}
+      />
+
+      {/* Lightweight Fullscreen Image Lightbox for Note Detail (z-[80]) */}
+      <HighlightImageLightbox
+        open={Boolean(lightboxTarget)}
+        media={lightboxTarget?.post.media ?? []}
+        initialIndex={lightboxTarget?.mediaIndex ?? 0}
+        onClose={() => setLightboxTarget(null)}
       />
 
       {/* Share & Poster Modal (z-[80]) */}

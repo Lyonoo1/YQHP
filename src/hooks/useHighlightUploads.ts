@@ -200,37 +200,54 @@ export function useHighlightUploads(onNotice?: (msg: string) => void) {
       if (files.length === 0) return;
 
       const current = itemsRef.current;
-      let remainingSlots = HIGHLIGHT_MAX_MEDIA_COUNT - current.length;
       let existingVideos = current.filter((it) => it.kind === 'video').length;
+      let existingImages = current.filter((it) => it.kind !== 'video').length;
+      let remainingSlots = HIGHLIGHT_MAX_MEDIA_COUNT - current.length;
 
+      if (existingVideos >= HIGHLIGHT_MAX_VIDEO_COUNT) {
+        onNotice?.('视频贴仅支持上传 1 个视频，不可与图片/GIF 混发');
+        return;
+      }
       if (remainingSlots <= 0) {
-        onNotice?.(`最多只能上传 ${HIGHLIGHT_MAX_MEDIA_COUNT} 项媒体`);
+        onNotice?.(`最多只能上传 ${HIGHLIGHT_MAX_MEDIA_COUNT} 张图片/GIF`);
         return;
       }
 
       const newItems: HighlightUploadItem[] = [];
       let skippedTooMany = false;
       let skippedVideoLimit = false;
+      let skippedMixedMedia = false;
       let skippedUnsupported = false;
 
       for (const file of files) {
-        if (remainingSlots <= 0) {
-          skippedTooMany = true;
-          break;
-        }
         const kind = detectHighlightFileKind(file);
         if (!kind) {
           skippedUnsupported = true;
           continue;
         }
         if (kind === 'video') {
+          if (existingImages > 0) {
+            skippedMixedMedia = true;
+            continue;
+          }
           if (existingVideos >= HIGHLIGHT_MAX_VIDEO_COUNT) {
             skippedVideoLimit = true;
             continue;
           }
           existingVideos += 1;
+          remainingSlots = 0;
+        } else {
+          if (existingVideos > 0) {
+            skippedMixedMedia = true;
+            continue;
+          }
+          if (remainingSlots <= 0) {
+            skippedTooMany = true;
+            break;
+          }
+          existingImages += 1;
+          remainingSlots -= 1;
         }
-        remainingSlots -= 1;
 
         const id = `upl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
         const quickPreview = kind === 'video' ? '' : URL.createObjectURL(file);
@@ -255,10 +272,12 @@ export function useHighlightUploads(onNotice?: (msg: string) => void) {
         queueRef.current.push(id);
       }
 
-      if (skippedVideoLimit) {
-        onNotice?.(`单条集锦最多上传 ${HIGHLIGHT_MAX_VIDEO_COUNT} 个视频`);
+      if (skippedMixedMedia) {
+        onNotice?.('视频与图片/GIF 不可混发，已按当前类型自动过滤');
+      } else if (skippedVideoLimit) {
+        onNotice?.(`视频贴仅支持上传 ${HIGHLIGHT_MAX_VIDEO_COUNT} 个视频`);
       } else if (skippedTooMany) {
-        onNotice?.(`单条集锦最多 ${HIGHLIGHT_MAX_MEDIA_COUNT} 项媒体，已忽略多余文件`);
+        onNotice?.(`图文贴最多 ${HIGHLIGHT_MAX_MEDIA_COUNT} 张图片/GIF，已忽略多余文件`);
       } else if (skippedUnsupported) {
         onNotice?.('部分文件格式不支持，已跳过（支持图片、GIF、MP4/MOV/WebM）');
       }
