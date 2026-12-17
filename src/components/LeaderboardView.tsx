@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { track } from '../lib/track';
-import { useLeaderboardTabSwipe } from '../hooks/useLeaderboardTabSwipe';
 import { computeWeeklyAwards, type WeeklyAwardCard, type WeeklyAwardKind } from '../shared/leaderboardAwards';
 import { getShanghaiWeekKeyFromDateKey, isRosterUser, sortLeaderboard } from '../shared/scoring';
 import type {
@@ -34,6 +33,7 @@ import type {
   WeeklyVoteSummary,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { LeaderboardPager } from './LeaderboardPager';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
 import { PlumpStarSvg, StarDisplay } from './StarRating';
@@ -69,6 +69,8 @@ interface LeaderboardViewProps {
   activeSubTab: LeaderboardTabKey;
   onSwitchSubTab?: (tab: LeaderboardTabKey, source?: 'swipe' | 'vote_banner') => void;
   swipeDisabled?: boolean;
+  headerIndicatorRef?: React.RefObject<HTMLSpanElement | null>;
+  reselectScrollSeq?: number;
   highlightsRefreshSeq?: number;
   onHighlightsSeen?: (latestCreatedAt?: string | null) => void;
   focusArchiveRequest?: ArchiveFocusRequest | null;
@@ -164,13 +166,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   activeSubTab,
   onSwitchSubTab,
   swipeDisabled = false,
+  headerIndicatorRef,
+  reselectScrollSeq = 0,
   highlightsRefreshSeq,
   onHighlightsSeen,
   focusArchiveRequest,
   onFocusArchiveHandled,
   openHighlightPostRequest,
   onOpenHighlightPostHandled,
-  scrollContainerRef,
   onToast,
   onSelectPlayer,
   onViewActivity,
@@ -216,24 +219,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const lastHandledFocusSeqRef = useRef<number>(0);
   const pendingHighlightRef = useRef<{ weekKey: string; playerId: string } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
-  const swipeContainerRef = useRef<HTMLDivElement | null>(null);
-  const prevSubTabRef = useRef<LeaderboardTabKey>(activeSubTab);
-
-  const { dragOffsetX, isDragging: isSwipingTabs, enterFrom } = useLeaderboardTabSwipe({
-    containerRef: swipeContainerRef,
-    activeTab: activeSubTab,
-    onSwitchTab: (nextTab) => onSwitchSubTab?.(nextTab, 'swipe'),
-    disabled: swipeDisabled || Boolean(snapshotTarget || posterTarget),
-  });
-
-  useEffect(() => {
-    if (prevSubTabRef.current !== activeSubTab) {
-      prevSubTabRef.current = activeSubTab;
-      if (scrollContainerRef?.current) {
-        scrollContainerRef.current.scrollTop = 0;
-      }
-    }
-  }, [activeSubTab, scrollContainerRef]);
+  const highlightsScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -481,11 +467,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     return players.filter(isRosterUser);
   }, [isArchiveMode, activeArchive, players]);
 
-  const effectiveSort: LeaderboardSort = activeSubTab === 'vote' ? 'vote' : rankMode;
-
   const ranked = useMemo(
-    () => sortLeaderboard(sourcePlayers, effectiveSort),
-    [sourcePlayers, effectiveSort],
+    () => sortLeaderboard(sourcePlayers, rankMode),
+    [sourcePlayers, rankMode],
   );
 
   const archiveRankByPlayerId = useMemo(() => {
@@ -614,11 +598,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   };
 
   // Only show AI Digest & Weekly Awards on 热度榜 so 高分榜 stays pure & uncluttered
-  const isHeatTab = activeSubTab === 'heat' && rankMode === 'heat';
-  const isVoteTab = activeSubTab === 'vote';
+  const isHeatRankMode = rankMode === 'heat';
   const isHighlightsTab = activeSubTab === 'highlights';
-  const hasVisibleDigest = isHeatTab && !isArchiveMode && showAiDigest && Boolean(digest);
-  const hasVisibleAwards = isHeatTab && !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
+  const hasVisibleDigest = isHeatRankMode && !isArchiveMode && showAiDigest && Boolean(digest);
+  const hasVisibleAwards =
+    isHeatRankMode && !isArchiveMode && showWeeklyAwards && weeklyAwards.length > 0;
   const digestHighlights = useMemo(
     () => (Array.isArray(digest?.highlights) ? digest.highlights.slice(0, 3) : []),
     [digest],
@@ -627,66 +611,28 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     digest && (digestHighlights.length > 0 || (digest.summary?.trim().length ?? 0) > 46),
   );
 
-  const swipeEnterClass =
-    enterFrom === 'right'
-      ? 'leaderboard-swipe-enter-right'
-      : enterFrom === 'left'
-        ? 'leaderboard-swipe-enter-left'
-        : '';
-
-  return (
-    <div
-      ref={swipeContainerRef}
-      data-testid="leaderboard-swipe-container"
-      className={`min-h-full touch-pan-y ${swipeEnterClass} ${isSwipingTabs ? 'select-none' : ''}`}
-      style={
-        dragOffsetX !== 0
-          ? {
-              transform: `translate3d(${dragOffsetX}px, 0, 0)`,
-              transition: isSwipingTabs
-                ? 'none'
-                : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }
-          : undefined
-      }
-    >
-      {isHighlightsTab ? (
-        <HighlightsView
-          active={isHighlightsTab}
-          players={players}
-          currentUser={currentUser}
-          scrollContainerRef={scrollContainerRef}
-          openPostRequest={openHighlightPostRequest}
-          onOpenPostHandled={onOpenHighlightPostHandled}
-          onRequireAuth={() => onRequireAuth?.()}
-          onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
-          onViewActivity={onViewActivity}
-          onOpenMentionedUser={onOpenMentionedUser}
-          onOverlayActiveChange={onHighlightOverlayActiveChange}
-          externalRefreshSeq={highlightsRefreshSeq}
-          onFeedSynced={onHighlightsSeen}
-          onToast={(msg) => onToast?.(msg)}
-        />
-      ) : (
-        <div className="px-3 pt-2.5 pb-6 space-y-3">
+  const renderMetaHeader = (forVotePane: boolean) => (
+    <>
       {/* Compact Unboxed Meta Caption + Rank Toggle + Past Week Selector */}
       <div className="px-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
-        <h1 className="sr-only">园区实时热度榜</h1>
+        {!forVotePane && <h1 className="sr-only">园区实时热度榜</h1>}
         <span className="inline-flex items-center gap-1 font-medium text-[#4B5563] min-w-0">
           <Flame className="w-3.5 h-3.5 text-[#C60100] shrink-0" aria-hidden="true" />
           <span className="truncate tabular-nums">
             {isArchiveMode && activeArchive
-              ? `${rankMode === 'highest' ? '往期高分榜' : '往期榜单'} · 共 ${activeArchive.ratingCount} 评 · ${activeArchive.raterCount} 人参与`
+              ? `${forVotePane ? '往期票选' : rankMode === 'highest' ? '往期高分榜' : '往期榜单'} · 共 ${activeArchive.ratingCount} 评 · ${activeArchive.raterCount} 人参与`
               : isArchiveMode
-                ? rankMode === 'highest'
-                  ? '往期高分榜'
-                  : '往期榜单'
-                : SORT_DESC[effectiveSort]}
+                ? forVotePane
+                  ? '往期票选'
+                  : rankMode === 'highest'
+                    ? '往期高分榜'
+                    : '往期榜单'
+                : SORT_DESC[forVotePane ? 'vote' : rankMode]}
           </span>
         </span>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isVoteTab && (
+          {!forVotePane && (
             <button
               type="button"
               data-testid="leaderboard-rank-toggle-btn"
@@ -724,7 +670,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
               <ChevronDown className="w-3 h-3 text-[#6B7280] shrink-0" aria-hidden="true" />
               <select
                 aria-label="选择榜单周期"
-                data-testid="leaderboard-week-select"
+                data-testid={forVotePane ? undefined : 'leaderboard-week-select'}
                 value={selectedWeekKey}
                 onChange={(e) => {
                   const nextKey = e.target.value;
@@ -757,21 +703,30 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       {/* Sunday 20:00+ Settlement Countdown */}
       {settlementCountdownText && (
         <div
-          data-testid="leaderboard-settlement-countdown"
+          data-testid={forVotePane ? undefined : 'leaderboard-settlement-countdown'}
           className="px-1 flex items-center gap-1 text-[11px] text-[#B45309] font-medium tabular-nums"
         >
           <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
           <span>{settlementCountdownText}</span>
         </div>
       )}
+    </>
+  );
 
+  const loadingSkeleton = (
+    <div className="space-y-3">
+      <div className="h-40 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
+      <div className="h-32 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
+      <div className="h-24 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
+    </div>
+  );
+
+  const renderVotePane = () => (
+    <div className="px-3 pt-2.5 pb-6 space-y-3">
+      {renderMetaHeader(true)}
       {loadingArchive ? (
-        <div className="space-y-3">
-          <div className="h-40 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
-          <div className="h-32 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
-          <div className="h-24 rounded-[20px] bg-[#E5E7EB] animate-pulse" />
-        </div>
-      ) : isVoteTab ? (
+        loadingSkeleton
+      ) : (
         <WeeklyVotePanel
           weeklyVotes={weeklyVotes}
           archiveVotes={activeArchive?.weeklyVotes ?? null}
@@ -784,6 +739,34 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           onViewActivity={onViewActivity}
           onToast={onToast}
         />
+      )}
+    </div>
+  );
+
+  const renderHighlightsPane = () => (
+    <HighlightsView
+      active={isHighlightsTab}
+      players={players}
+      currentUser={currentUser}
+      scrollContainerRef={highlightsScrollRef}
+      openPostRequest={openHighlightPostRequest}
+      onOpenPostHandled={onOpenHighlightPostHandled}
+      onRequireAuth={() => onRequireAuth?.()}
+      onSelectPlayer={(playerId) => onSelectPlayer(playerId)}
+      onViewActivity={onViewActivity}
+      onOpenMentionedUser={onOpenMentionedUser}
+      onOverlayActiveChange={onHighlightOverlayActiveChange}
+      externalRefreshSeq={highlightsRefreshSeq}
+      onFeedSynced={onHighlightsSeen}
+      onToast={(msg) => onToast?.(msg)}
+    />
+  );
+
+  const renderHeatPane = () => (
+    <div className="px-3 pt-2.5 pb-6 space-y-3">
+      {renderMetaHeader(false)}
+      {loadingArchive ? (
+        loadingSkeleton
       ) : (
         <>
           {/* 1. Hero Top 3 Podium (Content First — visible immediately above the fold) */}
@@ -795,9 +778,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
               {podiumSlots.map(({ rank, player, tone, ring }) =>
                 player ? (
                   <article
-                    key={player.id}
+                    key={`podium-slot-${rank}`}
                     data-archive-player-id={isArchiveMode ? player.id : undefined}
-                    className={`bg-white rounded-[20px] px-2.5 flex flex-col items-center text-center transition-all duration-300 ${
+                    className={`bg-white rounded-[20px] px-2.5 flex flex-col items-center text-center transition-[box-shadow,background-color] duration-200 ${
                       isArchiveMode && highlightedArchivePlayerId === player.id
                         ? 'ring-2 ring-[#C60100]/80 bg-[#FFF5F5]'
                         : ring
@@ -1375,6 +1358,22 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           )}
         </>
       )}
+    </div>
+  );
+
+  return (
+    <>
+      <LeaderboardPager
+        activeTab={activeSubTab}
+        onSwitchTab={(nextTab) => onSwitchSubTab?.(nextTab, 'swipe')}
+        indicatorRef={headerIndicatorRef}
+        disabled={swipeDisabled || Boolean(snapshotTarget || posterTarget)}
+        reselectScrollSeq={reselectScrollSeq}
+        highlightsScrollRef={highlightsScrollRef}
+        renderHeatPane={renderHeatPane}
+        renderHighlightsPane={renderHighlightsPane}
+        renderVotePane={renderVotePane}
+      />
 
       {/* Archive Player Snapshot Drawer (Strictly uses BottomSheetModal, NO X close button) */}
       {snapshotTarget && activeArchive && (
@@ -1552,8 +1551,6 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           onToast={(msg) => onToast?.(msg)}
         />
       )}
-        </div>
-      )}
-    </div>
+    </>
   );
 };

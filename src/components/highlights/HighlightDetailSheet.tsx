@@ -369,7 +369,6 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="集锦图文详情"
-      data-overlay-page="true"
       data-testid="highlight-note-detail"
       onTouchStart={(e) => {
         const t = e.touches[0];
@@ -389,18 +388,17 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
         const dy = t.clientY - start.y;
         const absX = Math.abs(dx);
         const absY = Math.abs(dy);
-        if (start.x <= 24 && dx > 72 && dx > absY * 1.6) {
-          onClose();
-          return;
-        }
         if (absY > 72 && absY > absX * 1.5 && onNavigatePost) {
           if (dy < -72 && start.atBottom && nextPost) onNavigatePost(nextPost);
           else if (dy > 72 && start.atTop && prevPost) onNavigatePost(prevPost);
         }
       }}
-      className="fixed inset-0 z-[60] bg-white sm:bg-black/45 flex justify-center"
+      className="fixed inset-0 z-[60] bg-black/35 sm:bg-black/45 flex justify-center"
     >
-      <div className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden sm:shadow-2xl">
+      <div
+        data-overlay-page="true"
+        className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden shadow-[-12px_0_28px_rgba(0,0,0,0.14)] sm:shadow-2xl"
+      >
         <HighlightNoteHeader
           post={post}
           currentUser={currentUser}

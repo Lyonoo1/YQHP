@@ -85,6 +85,10 @@ interface PlayerDetailSheetProps {
   backLabel?: string;
   zIndexTier?: 'default' | 'elevated';
   onSelectMentionedUser?: (userId: string) => void;
+  /** 由 PlayerDetailStack 托管多帧真栈渲染时为 true（跳过自身 portal、遮罩与返回守卫） */
+  managedByStack?: boolean;
+  /** 当前帧是否位于栈顶 */
+  isTopFrame?: boolean;
 }
 
 function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
@@ -156,11 +160,14 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   backLabel = '返回球员列表',
   zIndexTier = 'default',
   onSelectMentionedUser,
+  managedByStack = false,
+  isTopFrame = true,
 }) => {
   const effectiveShowAiScout = showAiScout ?? aiAvailable;
   const effectiveShowAiCommentAssist = showAiCommentAssist ?? aiAvailable;
   usePageView('sheet_player_detail', {
     pageType: 'sheet',
+    active: isTopFrame,
     props: { player_id: player.id },
   });
 
@@ -264,7 +271,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   );
   const detailDismissBlockedRef = useRef(false);
   detailDismissBlockedRef.current = composerModalOpen || composerDismissBlocked;
-  useOverlayBackGuard(true, onClose, () => !detailDismissBlockedRef.current);
+  useOverlayBackGuard(!managedByStack, onClose, () => !detailDismissBlockedRef.current);
 
   useEffect(() => {
     return () => {
@@ -1078,7 +1085,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       <article
         key={`${section}-${c.id}`}
         data-comment-id={section === 'all' ? c.id : undefined}
-        className={`py-2.5 first:pt-1.5 -mx-1.5 px-1.5 rounded-lg transition-colors ${
+        className={`py-2.5 first:pt-1.5 -mx-1.5 px-1.5 rounded-lg border-b border-[#F4F5F7] last:border-b-0 ${
           isCommentHighlighted ? 'comment-focus-highlight' : ''
         }`}
       >
@@ -1361,27 +1368,24 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const composerZClass = zIndexTier === 'elevated' ? 'z-[90]' : 'z-[65]';
   const deleteZClass = zIndexTier === 'elevated' ? 'z-[92]' : 'z-[70]';
 
-  const sheetNode = (
+  const panelContent = (
     <div
-      className={`fixed inset-0 ${rootZClass} flex justify-center bg-black/45 overscroll-none`}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${player.nickname} 虎扑评分详情`}
-      style={{
-        opacity: isEntered ? 1 : 0,
-        transition: 'opacity 180ms ease-out',
-        willChange: isEntered ? 'auto' : 'opacity',
-      }}
+      data-overlay-page={managedByStack ? undefined : 'true'}
+      className={
+        managedByStack
+          ? 'w-full h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu'
+          : 'w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu'
+      }
+      style={
+        managedByStack
+          ? undefined
+          : {
+              transform: isEntered ? 'none' : 'translate3d(0, 20px, 0)',
+              transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+              willChange: isEntered ? 'auto' : 'transform',
+            }
+      }
     >
-      <div
-        data-overlay-page="true"
-        className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden relative sheet-panel-gpu"
-        style={{
-          transform: isEntered ? 'none' : 'translate3d(0, 20px, 0)',
-          transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-          willChange: isEntered ? 'auto' : 'transform',
-        }}
-      >
         {/* Fixed Detail Header anchored at top:0 */}
         <header className={`absolute top-0 inset-x-0 ${headerZClass} border-b border-[#F0F2F5] pt-safe bg-white/95 backdrop-blur-md`}>
           <div className="h-12 px-2 flex items-center justify-between gap-1">
@@ -1582,7 +1586,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   </div>
                 </div>
 
-                <div className="divide-y divide-[#F4F5F7]">
+                <div>
                   {brightComments.map((c) => renderCommentCard(c, 'bright'))}
                 </div>
               </section>
@@ -1629,7 +1633,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                   </div>
                 </div>
 
-                <div className="px-3.5 divide-y divide-[#F4F5F7]">
+                <div className="px-3.5">
                   {sortedAllComments.map((c) => renderCommentCard(c, 'all'))}
                 </div>
               </section>
@@ -1751,7 +1755,10 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           </div>
         </footer>
       </div>
+  );
 
+  const modalsContent = (
+    <>
       {/* Centered Floating Comment/Reply Composer Card (immune to iOS 26 bottom (^ v ✓) overlap & white wall) */}
       {composerModalOpen && (
         <DetailCommentComposerModal
@@ -1870,6 +1877,32 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           </div>
         </BottomSheetModal>
       )}
+    </>
+  );
+
+  if (managedByStack) {
+    return (
+      <>
+        {panelContent}
+        {modalsContent}
+      </>
+    );
+  }
+
+  const sheetNode = (
+    <div
+      className={`fixed inset-0 ${rootZClass} flex justify-center bg-black/45 overscroll-none`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${player.nickname} 虎扑评分详情`}
+      style={{
+        opacity: isEntered ? 1 : 0,
+        transition: 'opacity 180ms ease-out',
+        willChange: isEntered ? 'auto' : 'opacity',
+      }}
+    >
+      {panelContent}
+      {modalsContent}
     </div>
   );
 

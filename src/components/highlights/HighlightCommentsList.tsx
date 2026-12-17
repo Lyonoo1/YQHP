@@ -63,7 +63,7 @@ export const HighlightCommentsList: React.FC<HighlightCommentsListProps> = ({
             <div
               key={c.id}
               data-hl-comment-id={c.id}
-              className={`py-3 transition-colors ${
+              className={`py-3 transition-[background-color] ${
                 highlightedId === c.id ? 'bg-[#FFF5F5] -mx-4 px-4 rounded-xl' : ''
               }`}
             >

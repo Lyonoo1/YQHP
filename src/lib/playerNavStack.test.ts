@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clearTopPlayerNavFocus,
+  getPlayerNavFrameKey,
+  MAX_PLAYER_NAV_DEPTH,
   popPlayerNav,
   prunePlayerNav,
   pushPlayerNav,
@@ -99,4 +101,22 @@ test('playerNavStack: prunePlayerNav removes deleted players and deduplicates ad
     pruned.map((e) => e.playerId),
     ['pA', 'pB'],
   );
+});
+
+test('playerNavStack: assigns unique stackKey for non-adjacent same-player frames and caps stack depth', () => {
+  let stack: PlayerNavEntry[] = [];
+  stack = pushPlayerNav(stack, { playerId: 'pA' });
+  stack = pushPlayerNav(stack, { playerId: 'pB' });
+  stack = pushPlayerNav(stack, { playerId: 'pA' });
+
+  assert.equal(stack.length, 3);
+  const k0 = getPlayerNavFrameKey(stack[0], 0);
+  const k2 = getPlayerNavFrameKey(stack[2], 2);
+  assert.notEqual(k0, k2);
+
+  for (let i = 0; i < MAX_PLAYER_NAV_DEPTH + 4; i += 1) {
+    stack = pushPlayerNav(stack, { playerId: `p_${i}` });
+  }
+  assert.equal(stack.length, MAX_PLAYER_NAV_DEPTH);
+  assert.equal(stack[stack.length - 1].playerId, `p_${MAX_PLAYER_NAV_DEPTH + 3}`);
 });

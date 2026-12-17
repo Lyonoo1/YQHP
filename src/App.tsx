@@ -9,7 +9,6 @@ import {
   popPlayerNav,
   prunePlayerNav,
   pushPlayerNav,
-  resolvePlayerBackLabel,
   type PlayerNavEntry,
 } from './lib/playerNavStack';
 import {
@@ -61,7 +60,7 @@ import {
   type DigestAiLaunchPayload,
 } from './components/LeaderboardView';
 import { NotificationsSheet } from './components/NotificationsSheet';
-import { PlayerDetailSheet } from './components/PlayerDetailSheet';
+import { PlayerDetailStack } from './components/PlayerDetailStack';
 import { ProfileView } from './components/ProfileView';
 import { RateCommentSheet } from './components/RateCommentSheet';
 import { RatingFeedView } from './components/RatingFeedView';
@@ -185,7 +184,6 @@ export default function App() {
   const currentPlayerNav =
     playerNavStack.length > 0 ? playerNavStack[playerNavStack.length - 1] : null;
   const selectedPlayerId = currentPlayerNav?.playerId ?? null;
-  const focusCommentTarget = currentPlayerNav?.focusTarget ?? null;
   const [rateComposerTarget, setRateComposerTarget] = useState<{
     playerId: string;
     autoFocusComment: boolean;
@@ -244,6 +242,7 @@ export default function App() {
     return def === 'vote' ? 'vote' : 'heat';
   });
   const [highlightsRefreshSeq, setHighlightsRefreshSeq] = useState(0);
+  const [leaderboardReselectSeq, setLeaderboardReselectSeq] = useState(0);
   const [roomsRecordsSeq, setRoomsRecordsSeq] = useState(0);
   const [roomsCreateSeq, setRoomsCreateSeq] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -259,6 +258,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const leaderboardIndicatorRef = useRef<HTMLSpanElement | null>(null);
   const ratingSearchInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextScrollTopRef = useRef(false);
   const mutationSeqRef = useRef(0);
@@ -1251,14 +1251,15 @@ export default function App() {
               <LeaderboardHeaderTabs
                 activeTab={leaderboardTab}
                 unreadHighlightsCount={unreadHighlightsCount}
+                indicatorRef={leaderboardIndicatorRef}
                 onSelectTab={(tab) => {
                   track('leaderboard_dimension_switch', { sort: tab, surface: 'header' });
                   setLeaderboardTab(tab);
                 }}
+                onReselectTab={() => {
+                  setLeaderboardReselectSeq((s) => s + 1);
+                }}
                 onReselectHighlights={() => {
-                  if (mainRef.current) {
-                    mainRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-                  }
                   setHighlightsRefreshSeq((s) => s + 1);
                   markHighlightsSeen();
                 }}
@@ -1459,10 +1460,14 @@ export default function App() {
           {/* Main Scrollable Viewport (omit z-index so <main> does not create a stacking context that traps BottomSheetModal beneath the z-30 header/bottom nav) */}
           <main
             ref={mainRef}
-            className={`relative flex-1 min-h-0 overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
-              activeTab === 'ratings' && !loading && !error && data
-                ? 'overscroll-y-none'
-                : 'overscroll-y-contain'
+            className={`relative flex-1 min-h-0 ${
+              activeTab === 'leaderboard' && !loading && !error && data
+                ? 'overflow-hidden flex flex-col'
+                : `overflow-y-auto app-scroll scroll-pt-2 scroll-pb-4 ${
+                    activeTab === 'ratings' && !loading && !error && data
+                      ? 'overscroll-y-none'
+                      : 'overscroll-y-contain'
+                  }`
             }`}
           >
           {loading ? (
@@ -1537,75 +1542,75 @@ export default function App() {
               }
               footer={<BeianFooter className="mt-auto pt-2" />}
             />
+          ) : activeTab === 'leaderboard' ? (
+            <LeaderboardView
+              players={data.players}
+              commentsByPlayer={data.commentsByPlayer}
+              rooms={data.rooms}
+              roomHistory={data.roomHistory ?? []}
+              currentUser={data.currentUser}
+              currentDate={data.currentDate}
+              resetAt={data.resetAt}
+              msUntilReset={data.msUntilReset}
+              weeklyArchives={data.weeklyArchives}
+              weeklyVotes={data.weeklyVotes ?? null}
+              activeSubTab={leaderboardTab}
+              headerIndicatorRef={leaderboardIndicatorRef}
+              reselectScrollSeq={leaderboardReselectSeq}
+              onSwitchSubTab={(tab, source) => {
+                track('leaderboard_dimension_switch', {
+                  sort: tab,
+                  surface: source ?? 'vote_banner',
+                });
+                setLeaderboardTab(tab);
+              }}
+              swipeDisabled={Boolean(
+                selectedPlayerId ||
+                  rateComposerTarget ||
+                  shareCommentTarget ||
+                  activityPlayerId ||
+                  authModalOpen ||
+                  notificationsOpen ||
+                  activeSummaryDigest ||
+                  aiChatOpen ||
+                  installGuideOpen ||
+                  highlightPostOpen,
+              )}
+              highlightsRefreshSeq={highlightsRefreshSeq}
+              onHighlightsSeen={markHighlightsSeen}
+              focusArchiveRequest={focusArchiveRequest}
+              onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
+              scrollContainerRef={mainRef}
+              openHighlightPostRequest={openHighlightPostRequest}
+              onOpenHighlightPostHandled={() => {
+                setOpenHighlightPostRequest(null);
+                if (
+                  typeof window !== 'undefined' &&
+                  parseHighlightPostSearch(window.location.search)
+                ) {
+                  window.history.replaceState({}, '', window.location.pathname);
+                }
+              }}
+              onToast={showToast}
+              onSelectPlayer={(id, opts) =>
+                pushPlayerDetail(id, { commentId: opts?.commentId })
+              }
+              onViewActivity={(id) => setActivityPlayerId(id)}
+              onOpenMentionedUser={handleOpenMentionedUser}
+              onHighlightOverlayActiveChange={setHighlightPostOpen}
+              onRequireAuth={handleRequireLogin}
+              onDataUpdate={handleDataUpdate}
+              showAiDigest={aiStatus.bubbleEnabled && featureFlags.aiLeaderboardDigest}
+              showWeeklyAwards={featureFlags.leaderboardAwards}
+              onOpenAiFromDigest={
+                aiSceneEntryVisible && featureFlags.aiLeaderboardDigest
+                  ? handleOpenAiFromDigest
+                  : undefined
+              }
+            />
           ) : (
             <div className="min-h-full flex flex-col pb-2">
               <div className="flex-1">
-              {activeTab === 'leaderboard' && (
-                <LeaderboardView
-                  players={data.players}
-                  commentsByPlayer={data.commentsByPlayer}
-                  rooms={data.rooms}
-                  roomHistory={data.roomHistory ?? []}
-                  currentUser={data.currentUser}
-                  currentDate={data.currentDate}
-                  resetAt={data.resetAt}
-                  msUntilReset={data.msUntilReset}
-                  weeklyArchives={data.weeklyArchives}
-                  weeklyVotes={data.weeklyVotes ?? null}
-                  activeSubTab={leaderboardTab}
-                  onSwitchSubTab={(tab, source) => {
-                    track('leaderboard_dimension_switch', {
-                      sort: tab,
-                      surface: source ?? 'vote_banner',
-                    });
-                    setLeaderboardTab(tab);
-                  }}
-                  swipeDisabled={Boolean(
-                    selectedPlayerId ||
-                      rateComposerTarget ||
-                      shareCommentTarget ||
-                      activityPlayerId ||
-                      authModalOpen ||
-                      notificationsOpen ||
-                      activeSummaryDigest ||
-                      aiChatOpen ||
-                      installGuideOpen ||
-                      highlightPostOpen,
-                  )}
-                  highlightsRefreshSeq={highlightsRefreshSeq}
-                  onHighlightsSeen={markHighlightsSeen}
-                  focusArchiveRequest={focusArchiveRequest}
-                  onFocusArchiveHandled={() => setFocusArchiveRequest(null)}
-                  scrollContainerRef={mainRef}
-                  openHighlightPostRequest={openHighlightPostRequest}
-                  onOpenHighlightPostHandled={() => {
-                    setOpenHighlightPostRequest(null);
-                    if (
-                      typeof window !== 'undefined' &&
-                      parseHighlightPostSearch(window.location.search)
-                    ) {
-                      window.history.replaceState({}, '', window.location.pathname);
-                    }
-                  }}
-                  onToast={showToast}
-                  onSelectPlayer={(id, opts) =>
-                    pushPlayerDetail(id, { commentId: opts?.commentId })
-                  }
-                  onViewActivity={(id) => setActivityPlayerId(id)}
-                  onOpenMentionedUser={handleOpenMentionedUser}
-                  onHighlightOverlayActiveChange={setHighlightPostOpen}
-                  onRequireAuth={handleRequireLogin}
-                  onDataUpdate={handleDataUpdate}
-                  showAiDigest={aiStatus.bubbleEnabled && featureFlags.aiLeaderboardDigest}
-                  showWeeklyAwards={featureFlags.leaderboardAwards}
-                  onOpenAiFromDigest={
-                    aiSceneEntryVisible && featureFlags.aiLeaderboardDigest
-                      ? handleOpenAiFromDigest
-                      : undefined
-                  }
-                />
-              )}
-
               {activeTab === 'rooms' && (
                 <RoomsView
                   rooms={data.rooms}
@@ -1772,19 +1777,18 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Player Detail Rating & Comments Sheet */}
-        {selectedPlayer && data && (
-          <PlayerDetailSheet
-            player={selectedPlayer}
+        {/* iOS UINavigationController True-Stack Player Detail Rating & Comments */}
+        {playerNavStack.length > 0 && data && (
+          <PlayerDetailStack
+            stack={playerNavStack}
             players={data.players}
-            comments={data.commentsByPlayer[selectedPlayer.id] ?? []}
-            styleTitle={styleTitleByPlayer[selectedPlayer.id] ?? null}
+            commentsByPlayer={data.commentsByPlayer}
+            styleTitleByPlayer={styleTitleByPlayer}
             currentUser={data.currentUser}
             currentDate={data.currentDate}
-            focusTarget={focusCommentTarget}
-            onFocusTargetHandled={handleClearTopFocusTarget}
+            onPop={handleCloseSelectedPlayer}
+            onClearTopFocusTarget={handleClearTopFocusTarget}
             onShareComment={handleShareComment}
-            onClose={handleCloseSelectedPlayer}
             onRequireAuth={handleRequireLogin}
             onDataUpdate={handleDataUpdate}
             onPlayerPatch={handlePlayerPatch}
@@ -1796,11 +1800,11 @@ export default function App() {
             onAskAiAboutPlayer={handleAskAiAboutPlayer}
             onSelectMentionedUser={handleOpenMentionedUser}
             zIndexTier={highlightPostOpen || Boolean(activeSummaryDigest) ? 'elevated' : 'default'}
-            backLabel={resolvePlayerBackLabel(playerNavStack, {
+            backLabelContext={{
               highlightPostOpen,
               notificationsOpen,
               summaryDigestOpen: Boolean(activeSummaryDigest),
-            })}
+            }}
           />
         )}
 

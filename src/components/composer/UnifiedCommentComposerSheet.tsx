@@ -16,9 +16,8 @@ import { MentionAutocompleteList } from '../common/MentionAutocompleteList';
 import { MentionHighlightTextarea } from '../common/MentionHighlightTextarea';
 import { EmojiStickerDrawer, type EmojiDrawerTab } from '../emoji/EmojiStickerDrawer';
 import {
-  EmojiFaceIcon,
+  EmojiKeyboardCrossfadeIcon,
   HupuLandscapeImageIcon,
-  KeyboardSwitchIcon,
 } from '../emoji/HupuEmojiSvg';
 
 export interface UnifiedComposerReplyInfo {
@@ -146,7 +145,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
     textareaRef: inputRef,
     value: text,
     minHeight: 46,
-    maxHeight: emojiOpen ? 88 : 112,
+    maxHeight: 96,
   });
 
   const activeMention = useMemo(() => {
@@ -266,6 +265,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
       dragDisabled
       handlesOwnKeyboardAccessory
       onKeyboardChange={bridge.onKeyboardChange}
+      onViewportMetrics={bridge.onViewportMetrics}
       viewportSyncRef={viewportSyncRef}
       dismissDisabled={dismissDisabled}
       zIndexClass={zIndexClass}
@@ -282,7 +282,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
         className="flex flex-col"
       >
         <div
-          className="px-3.5 pt-3 space-y-2"
+          className="px-3.5 pt-3 space-y-2 transition-[padding-bottom] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{
             paddingBottom: bridge.composerPaddingBottom,
           }}
@@ -411,7 +411,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
                 )}
               </button>
 
-              {/* 笑脸 ↔ 键盘 切换裸图标 */}
+              {/* 笑脸 ↔ 键盘 切换裸图标（苹果轻弹性交叉过渡） */}
               <button
                 type="button"
                 data-testid="composer-emoji-toggle-btn"
@@ -423,11 +423,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
                   emojiOpen ? 'text-[#C60100]' : 'text-[#4B5563] hover:text-[#141518]'
                 }`}
               >
-                {emojiOpen ? (
-                  <KeyboardSwitchIcon className="w-[22px] h-[22px]" />
-                ) : (
-                  <EmojiFaceIcon className="w-[22px] h-[22px]" />
-                )}
+                <EmojiKeyboardCrossfadeIcon showKeyboard={emojiOpen} />
               </button>
 
               {/* 匿名眼睛裸图标（仅点开抽屉时展示） */}
@@ -470,12 +466,12 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
           </div>
         </div>
 
-        {/* 底部三栏纯图标表情柜（等高接管系统键盘 + 丝滑高度过渡） */}
+        {/* 底部三栏纯图标表情柜（单源 rAF 原子接管系统键盘 + 预挂载保活零闪动） */}
         <EmojiStickerDrawer
-          open={bridge.drawerMounted}
-          renderedHeightPx={bridge.renderedDrawerHeightPx}
+          open={bridge.drawerVisible}
+          activated={bridge.drawerActivated}
+          shellRef={bridge.drawerShellRef}
           targetHeightPx={bridge.targetDrawerHeightPx}
-          animateHeight={bridge.animateDrawerHeight}
           initialTab={initialEmojiTab}
           isAuthenticated={isAuthenticated}
           canAttachSticker={canAttachMore}

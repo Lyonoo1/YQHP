@@ -87,6 +87,37 @@ export const KeyboardSwitchIcon: React.FC<{ className?: string }> = ({
 );
 
 /**
+ * 笑脸 ↔ 键盘 苹果轻弹性交叉切换双图标（零跳动微交互）。
+ */
+export const EmojiKeyboardCrossfadeIcon: React.FC<{
+  showKeyboard: boolean;
+  className?: string;
+}> = ({ showKeyboard, className = 'w-[22px] h-[22px]' }) => (
+  <span className={`relative block ${className}`}>
+    <span
+      aria-hidden={showKeyboard}
+      className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        showKeyboard
+          ? 'opacity-0 scale-75 -rotate-12 pointer-events-none'
+          : 'opacity-100 scale-100 rotate-0'
+      }`}
+    >
+      <EmojiFaceIcon className={className} />
+    </span>
+    <span
+      aria-hidden={!showKeyboard}
+      className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        showKeyboard
+          ? 'opacity-100 scale-100 rotate-0'
+          : 'opacity-0 scale-75 rotate-12 pointer-events-none'
+      }`}
+    >
+      <KeyboardSwitchIcon className={className} />
+    </span>
+  </span>
+);
+
+/**
  * 表情柜分类 Tab 纯图标：收藏（爱心）、热榜（火苗）。
  */
 export const StickerFavoriteTabIcon: React.FC<{ active?: boolean; className?: string }> = ({

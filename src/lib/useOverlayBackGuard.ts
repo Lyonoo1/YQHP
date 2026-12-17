@@ -123,8 +123,9 @@ const DRAG_RATIO = 2.2; // sheet mode: px of downward travel per px of rightward
 const DISMISS_DX = 80; // sheet mode threshold
 const PAGE_DISMISS_RATIO = 0.3; // page mode threshold, fraction of page width
 const DISMISS_VELOCITY = 0.5; // px/ms
-const CLOSE_ANIM_MS = 200;
-const SPRING_BACK_MS = 220;
+const CLOSE_ANIM_MS = 230;
+const SPRING_BACK_MS = 250;
+const IOS_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
 const MIN_SWIPE_OPACITY = 0.9;
 
 function computeSwipeOpacity(offset: number, extent: number): string {
@@ -184,7 +185,9 @@ function onEdgeTouchStart(e: TouchEvent): void {
   if (!overlayStack[overlayStack.length - 1].canClose()) return; // busy overlay: block native back, don't animate
 
   const backdrop = findTopDialog();
-  const pagePanel = backdrop?.querySelector<HTMLElement>('[data-overlay-page="true"]') ?? null;
+  const pagePanel = backdrop?.matches('[data-overlay-page="true"]')
+    ? backdrop
+    : backdrop?.querySelector<HTMLElement>('[data-overlay-page="true"]') ?? null;
   const panel = pagePanel ?? backdrop?.querySelector<HTMLElement>('[data-sheet-panel="true"]') ?? null;
   const horizontal = Boolean(pagePanel);
   const rect = panel?.getBoundingClientRect();
@@ -242,7 +245,7 @@ function onEdgeTouchMove(e: TouchEvent): void {
 function springBack(s: EdgeTracking): void {
   const { panel, backdrop } = s;
   if (panel) {
-    panel.style.transition = `transform ${SPRING_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    panel.style.transition = `transform ${SPRING_BACK_MS}ms ${IOS_EASE}`;
     panel.style.transform = 'translate3d(0, 0, 0)';
   }
   if (backdrop) {
@@ -285,7 +288,7 @@ function onEdgeTouchEnd(e: TouchEvent): void {
 
   edgeClosing = true;
   if (s.panel) {
-    s.panel.style.transition = `transform ${CLOSE_ANIM_MS}ms ease-out`;
+    s.panel.style.transition = `transform ${CLOSE_ANIM_MS}ms ${IOS_EASE}`;
     s.panel.style.transform = s.horizontal ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 100%, 0)';
   }
   if (s.backdrop) {
@@ -297,6 +300,17 @@ function onEdgeTouchEnd(e: TouchEvent): void {
     () => {
       edgeClosing = false;
       closeTopOverlayByGesture();
+      // 若底层 overlay 未卸载（如复用的容器栈退回上一帧），立即恢复样式，避免面板永久留在屏外
+      window.requestAnimationFrame(() => {
+        if (s.panel?.isConnected) {
+          s.panel.style.transition = s.prevPanelTransition;
+          s.panel.style.transform = s.prevPanelTransform;
+        }
+        if (s.backdrop?.isConnected) {
+          s.backdrop.style.transition = s.prevBackdropTransition;
+          s.backdrop.style.opacity = s.prevBackdropOpacity;
+        }
+      });
     },
     s.panel ? CLOSE_ANIM_MS : 0,
   );

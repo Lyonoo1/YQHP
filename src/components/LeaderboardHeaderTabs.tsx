@@ -12,15 +12,19 @@ const TAB_LABELS: Record<LeaderboardTabKey, string> = {
 interface LeaderboardHeaderTabsProps {
   activeTab: LeaderboardTabKey;
   unreadHighlightsCount: number;
+  indicatorRef?: React.RefObject<HTMLSpanElement | null>;
   onSelectTab: (tab: LeaderboardTabKey) => void;
   onReselectHighlights?: () => void;
+  onReselectTab?: (tab: LeaderboardTabKey) => void;
 }
 
 export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
   activeTab,
   unreadHighlightsCount,
+  indicatorRef,
   onSelectTab,
   onReselectHighlights,
+  onReselectTab,
 }) => {
   const activeIndex = Math.max(0, LEADERBOARD_SWIPE_TABS.indexOf(activeTab));
   const badgeText = formatHighlightsBadgeCount(unreadHighlightsCount);
@@ -32,9 +36,10 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
       className="relative flex-1 min-w-0 h-8 p-[2.5px] rounded-full bg-white/[0.16] ring-1 ring-inset ring-white/[0.14] grid grid-cols-3 items-center"
     >
       <span
+        ref={indicatorRef}
         aria-hidden="true"
-        style={{ transform: `translateX(${activeIndex * 100}%)` }}
-        className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
+        className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[300ms] ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform motion-reduce:transition-none"
       />
       {LEADERBOARD_SWIPE_TABS.map((tabKey) => {
         const active = activeTab === tabKey;
@@ -49,8 +54,11 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
             aria-selected={active}
             aria-label={showBadge ? `${label}，${unreadHighlightsCount}条新集锦` : label}
             onClick={() => {
-              if (tabKey === 'highlights' && active) {
-                onReselectHighlights?.();
+              if (active) {
+                onReselectTab?.(tabKey);
+                if (tabKey === 'highlights') {
+                  onReselectHighlights?.();
+                }
                 return;
               }
               onSelectTab(tabKey);

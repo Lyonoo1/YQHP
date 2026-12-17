@@ -6,6 +6,7 @@ import {
   useSafariViewportExcludesAccessory,
   useVisualViewportLock,
   useWeChatViewportExcludesAccessory,
+  type ViewportLockMetrics,
 } from '../hooks/useVisualViewportLock';
 import {
   computeBackdropOpacity,
@@ -44,6 +45,7 @@ interface BottomSheetModalProps {
   viewportSyncRef?: React.MutableRefObject<(() => void) | null>;
   onDismissAttempt?: () => void;
   onKeyboardChange?: (isOpen: boolean) => void;
+  onViewportMetrics?: (metrics: ViewportLockMetrics) => void;
 }
 
 const INTERACTIVE_SELECTOR =
@@ -82,6 +84,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
   viewportSyncRef,
   onDismissAttempt,
   onKeyboardChange,
+  onViewportMetrics,
 }) => {
   const dismissDisabledRef = useRef(dismissDisabled);
   dismissDisabledRef.current = dismissDisabled;
@@ -123,6 +126,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     backdropRef,
     applyKeyboardTopPadding: true,
     onKeyboardChange,
+    onViewportMetrics,
   });
 
   useEffect(() => {

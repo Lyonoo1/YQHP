@@ -14,6 +14,10 @@ export type EmojiDrawerTab = 'favorites' | 'default' | 'trending';
 
 interface EmojiStickerDrawerProps {
   open: boolean;
+  /** 抽屉是否曾激活过：用于预挂载保活，收起后不卸载内部表情网格，彻底消除二次切入闪烁 */
+  activated?: boolean;
+  /** 外部原子高度控制 ref（优先于 renderedHeightPx，由 rAF 直接写 DOM 零重渲染） */
+  shellRef?: React.RefObject<HTMLDivElement | null>;
   renderedHeightPx?: number;
   targetHeightPx?: number;
   animateHeight?: boolean;
@@ -35,6 +39,8 @@ interface EmojiStickerDrawerProps {
  */
 export const EmojiStickerDrawer: React.FC<EmojiStickerDrawerProps> = ({
   open,
+  activated = open,
+  shellRef,
   renderedHeightPx,
   targetHeightPx = 260,
   animateHeight = true,
@@ -49,12 +55,14 @@ export const EmojiStickerDrawer: React.FC<EmojiStickerDrawerProps> = ({
   onToast,
 }) => {
   const [activeTab, setActiveTab] = useState<EmojiDrawerTab>(initialTab);
+  const managedByRef = Boolean(shellRef);
   const resolvedHeightPx =
     typeof renderedHeightPx === 'number' ? renderedHeightPx : open ? targetHeightPx : 0;
-  const isVisible = open || resolvedHeightPx > 0;
+  const isVisible = managedByRef ? open : open || resolvedHeightPx > 0;
+  const shouldKeepMounted = activated || isVisible;
 
   const cabinet = useStickerCabinet({
-    enabled: isVisible,
+    enabled: shouldKeepMounted,
     isAuthenticated,
     onRequireAuth,
     onToast,
@@ -84,18 +92,27 @@ export const EmojiStickerDrawer: React.FC<EmojiStickerDrawerProps> = ({
 
   return (
     <div
+      ref={shellRef}
       data-testid="emoji-sticker-drawer-shell"
       aria-hidden={!isVisible}
-      className="overflow-hidden bg-[#F5F6F8]"
-      style={{
-        height: `${resolvedHeightPx}px`,
-        transition: animateHeight ? 'height 210ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
-      }}
+      className="overflow-hidden bg-[#F5F6F8] will-change-[height]"
+      style={
+        managedByRef
+          ? undefined
+          : {
+              height: `${resolvedHeightPx}px`,
+              transition: animateHeight
+                ? 'height 240ms cubic-bezier(0.32, 0.72, 0, 1)'
+                : 'none',
+            }
+      }
     >
-      {isVisible && (
+      {shouldKeepMounted && (
         <div
           data-testid="emoji-sticker-drawer"
-          className="border-t border-black/[0.06] bg-[#F5F6F8] flex flex-col select-none"
+          className={`border-t border-black/[0.06] bg-[#F5F6F8] flex flex-col select-none transition-opacity duration-150 ${
+            isVisible ? 'opacity-100 visible pointer-events-auto' : 'opacity-0 invisible pointer-events-none'
+          }`}
           style={{
             height: `${targetHeightPx}px`,
             paddingBottom: 'env(safe-area-inset-bottom, 0px)',

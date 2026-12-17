@@ -67,6 +67,13 @@ export function useWeChatViewportExcludesAccessory(): boolean {
   );
 }
 
+export interface ViewportLockMetrics {
+  visualHeight: number;
+  baselineHeight: number;
+  keyboardDropPx: number;
+  isKeyboardOpen: boolean;
+}
+
 interface UseVisualViewportLockOptions {
   backdropRef: RefObject<HTMLDivElement | null>;
   /**
@@ -75,6 +82,8 @@ interface UseVisualViewportLockOptions {
    */
   applyKeyboardTopPadding?: boolean;
   onKeyboardChange?: (isOpen: boolean) => void;
+  /** 在每次 applyBackdropBox 后的同一 rAF 帧内同步通知最新视口与键盘高度（用于零跳动原子联动） */
+  onViewportMetrics?: (metrics: ViewportLockMetrics) => void;
 }
 
 interface UseVisualViewportLockResult {
@@ -91,6 +100,7 @@ export function useVisualViewportLock({
   backdropRef,
   applyKeyboardTopPadding = false,
   onKeyboardChange,
+  onViewportMetrics,
 }: UseVisualViewportLockOptions): UseVisualViewportLockResult {
   const baselineHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 0,
@@ -100,6 +110,8 @@ export function useVisualViewportLock({
   );
   const onKeyboardChangeRef = useRef(onKeyboardChange);
   onKeyboardChangeRef.current = onKeyboardChange;
+  const onViewportMetricsRef = useRef(onViewportMetrics);
+  onViewportMetricsRef.current = onViewportMetrics;
   const scheduleFocusSyncRef = useRef<(() => void) | null>(null);
 
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(() => {
@@ -314,6 +326,14 @@ export function useVisualViewportLock({
       }
 
       applyBackdropBox(next);
+      onViewportMetricsRef.current?.({
+        visualHeight,
+        baselineHeight: baselineHeightRef.current,
+        keyboardDropPx: next.isKeyboardOpen
+          ? Math.max(0, Math.round(baselineHeightRef.current - visualHeight))
+          : 0,
+        isKeyboardOpen: next.isKeyboardOpen,
+      });
 
       if (prevKeyboardOpenRef.current !== next.isKeyboardOpen) {
         prevKeyboardOpenRef.current = next.isKeyboardOpen;

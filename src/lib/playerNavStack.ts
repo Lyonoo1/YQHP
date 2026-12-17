@@ -1,3 +1,12 @@
+export const MAX_PLAYER_NAV_DEPTH = 8;
+
+let stackKeySeq = 0;
+
+function createStackKey(playerId: string): string {
+  stackKeySeq += 1;
+  return `pnav_${stackKeySeq}_${playerId}`;
+}
+
 export interface PlayerNavFocusTarget {
   commentId?: string;
   replyId?: string;
@@ -6,9 +15,15 @@ export interface PlayerNavFocusTarget {
 
 export interface PlayerNavEntry {
   playerId: string;
+  /** 栈帧唯一标识（用于真栈式多帧保活渲染的 React key） */
+  stackKey?: string;
   focusTarget?: PlayerNavFocusTarget | null;
   /** 若从 UserActivityModal 跳入该球员页，返回时自动恢复该用户的个人动态弹窗 */
   returnToActivityUserId?: string | null;
+}
+
+export function getPlayerNavFrameKey(entry: PlayerNavEntry, fallbackIndex: number): string {
+  return entry.stackKey || `pnav_fallback_${fallbackIndex}_${entry.playerId}`;
 }
 
 export interface PlayerBackLabelContext {
@@ -20,7 +35,7 @@ export interface PlayerBackLabelContext {
 /**
  * 压入新的球员详情页栈帧：
  * - 若栈顶已是同一球员，则不重复堆叠，仅按需更新焦点评论或恢复标记；
- * - 否则追加到栈顶，确保返回时严格按 LIFO 顺序回到上一来源页。
+ * - 否则追加到栈顶（附带唯一 stackKey），超出安全深度时裁剪最旧栈帧，确保返回时严格按 LIFO 顺序回到上一来源页。
  */
 export function pushPlayerNav(
   stack: ReadonlyArray<PlayerNavEntry>,
@@ -31,6 +46,7 @@ export function pushPlayerNav(
   if (top && top.playerId === entry.playerId) {
     const nextTop: PlayerNavEntry = {
       playerId: top.playerId,
+      stackKey: top.stackKey ?? entry.stackKey ?? createStackKey(top.playerId),
       focusTarget: entry.focusTarget !== undefined ? entry.focusTarget : top.focusTarget ?? null,
       returnToActivityUserId:
         entry.returnToActivityUserId !== undefined
@@ -39,7 +55,15 @@ export function pushPlayerNav(
     };
     return [...stack.slice(0, -1), nextTop];
   }
-  return [...stack, entry];
+  const nextEntry: PlayerNavEntry = {
+    ...entry,
+    stackKey: entry.stackKey ?? createStackKey(entry.playerId),
+  };
+  const next = [...stack, nextEntry];
+  if (next.length > MAX_PLAYER_NAV_DEPTH) {
+    return next.slice(next.length - MAX_PLAYER_NAV_DEPTH);
+  }
+  return next;
 }
 
 /**

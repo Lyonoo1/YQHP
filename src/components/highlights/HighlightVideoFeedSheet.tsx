@@ -211,7 +211,6 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
       role="dialog"
       aria-modal="true"
       aria-label="集锦视频流"
-      data-overlay-page="true"
       data-testid="highlight-video-feed-sheet"
       onTouchStart={(e) => {
         const t = e.touches[0];
@@ -224,10 +223,6 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
         if (!start || !t || commentsOpen || commentState.composerOpen) return;
         const dx = t.clientX - start.x;
         const dy = t.clientY - start.y;
-        if (start.x <= 24 && dx > 72 && dx > Math.abs(dy) * 1.5) {
-          onClose();
-          return;
-        }
         if (Math.abs(dy) > 68 && Math.abs(dy) > Math.abs(dx) * 1.4) {
           switchPost(dy < 0 ? 1 : -1);
         }
@@ -239,9 +234,12 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
         lastWheelRef.current = now;
         switchPost(e.deltaY > 0 ? 1 : -1);
       }}
-      className="fixed inset-0 z-[65] bg-black flex justify-center overflow-hidden"
+      className="fixed inset-0 z-[65] bg-black/70 flex justify-center overflow-hidden"
     >
-      <div className="relative w-full max-w-[480px] h-full bg-black flex flex-col overflow-hidden">
+      <div
+        data-overlay-page="true"
+        className="relative w-full max-w-[480px] h-full bg-black flex flex-col overflow-hidden shadow-[-12px_0_28px_rgba(0,0,0,0.35)]"
+      >
         <HighlightVideoTopBar
           muted={muted}
           hasActions={canEdit || canDelete || canPin}
