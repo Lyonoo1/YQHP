@@ -29,6 +29,10 @@ export type MentionHighlightToken =
 export interface DetectMentionQueryOptions {
   /** 是否正处于中文/日文等 IME 组合输入态（允许临时拼音分词空格不中断联想） */
   isComposing?: boolean;
+  /** 本次 IME 组合输入起拼时的光标位置；仅允许跨越该位置及之后的组合分词空格，禁止跨越此前已存在的普通空格 */
+  compositionStartOffset?: number | null;
+  /** 本次编辑会话中已点选完成的球友昵称集合，防止删掉尾随空格或紧贴继续打字时重复弹框 */
+  settledNicknames?: ReadonlySet<string>;
 }
 
 const EMAIL_PREFIX_CHAR_RE = /[a-zA-Z0-9._-]/;
@@ -51,6 +55,12 @@ export function detectActiveMentionQuery(
 ): ActiveMentionQuery | null {
   if (!text || cursor <= 0) return null;
   const isComposing = Boolean(options?.isComposing);
+  const compositionStartOffset =
+    typeof options?.compositionStartOffset === 'number' &&
+    Number.isFinite(options.compositionStartOffset)
+      ? Math.max(0, Math.floor(options.compositionStartOffset))
+      : null;
+  const settledNicknames = options?.settledNicknames;
   const safeCursor = Math.min(text.length, Math.max(0, Math.floor(cursor)));
   let idx = safeCursor - 1;
   while (idx >= 0) {
@@ -64,6 +74,13 @@ export function detectActiveMentionQuery(
         .replace(IME_COMPOSITION_SEPARATOR_RE, '')
         .replace(isComposing ? /[ \t]+/g : /(?!)/, '');
       if (cleanedQuery.length > 24 || rawQuery.length > 36) return null;
+      if (settledNicknames && settledNicknames.size > 0 && cleanedQuery.length > 0) {
+        for (const nick of settledNicknames) {
+          if (nick && (cleanedQuery === nick || cleanedQuery.startsWith(nick))) {
+            return null;
+          }
+        }
+      }
       return { startIndex: idx, endIndex: safeCursor, query: cleanedQuery };
     }
     if (ch === '\n' || ch === '\r') {
@@ -74,7 +91,11 @@ export function detectActiveMentionQuery(
       continue;
     }
     if (/\s/.test(ch)) {
-      if (isComposing && ch === ' ') {
+      const canSkipCompositionSpace =
+        isComposing &&
+        ch === ' ' &&
+        (compositionStartOffset === null || idx >= compositionStartOffset);
+      if (canSkipCompositionSpace) {
         idx -= 1;
         continue;
       }

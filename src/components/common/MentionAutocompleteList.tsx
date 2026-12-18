@@ -61,7 +61,7 @@ export const MentionAutocompleteList = memo<MentionAutocompleteListProps>(
       return filterMentionCandidates(candidates, query, maxItems);
     }, [query, candidates, maxItems]);
 
-    if (query === null) return null;
+    if (query === null || matched.length === 0) return null;
 
     const listBoxClass = stableHeight
       ? 'h-[156px] overflow-y-auto app-scroll divide-y divide-black/[0.04]'
@@ -77,21 +77,11 @@ export const MentionAutocompleteList = memo<MentionAutocompleteListProps>(
           <span>选择要 @ 的球友{query ? `（${query}）` : ''}</span>
           <span className="tabular-nums text-[#9CA3AF]">{matched.length} 人</span>
         </div>
-        {matched.length === 0 ? (
-          <div
-            className={`${
-              stableHeight ? 'h-[156px] flex items-center justify-center' : 'px-3 py-2.5'
-            } text-[12px] text-[#9CA3AF]`}
-          >
-            没有匹配的球友
-          </div>
-        ) : (
-          <div className={listBoxClass}>
-            {matched.map((item) => (
-              <MentionOptionRow key={item.id} item={item} onSelect={onSelect} />
-            ))}
-          </div>
-        )}
+        <div className={listBoxClass}>
+          {matched.map((item) => (
+            <MentionOptionRow key={item.id} item={item} onSelect={onSelect} />
+          ))}
+        </div>
       </div>
     );
   },

@@ -74,12 +74,40 @@ test('mentionRules: detectActiveMentionQuery, applyMentionSelection & greedy ext
     endIndex: 6,
     query: 'zha',
   });
-  assert.deepEqual(detectActiveMentionQuery('@sp id', 6, { isComposing: true }), {
-    startIndex: 0,
-    endIndex: 6,
-    query: 'spid',
-  });
+  assert.deepEqual(
+    detectActiveMentionQuery('@sp id', 6, { isComposing: true, compositionStartOffset: 1 }),
+    {
+      startIndex: 0,
+      endIndex: 6,
+      query: 'spid',
+    },
+  );
   assert.equal(detectActiveMentionQuery('@sp\nid', 6, { isComposing: true }), null);
+  // Regression: after selecting `@老詹 `, starting IME composition after the trailing space
+  // must NOT cross the pre-existing space back to `@`
+  assert.equal(
+    detectActiveMentionQuery('@老詹 z h', 7, { isComposing: true, compositionStartOffset: 4 }),
+    null,
+  );
+  assert.equal(
+    detectActiveMentionQuery('@老詹 zhen', 8, { isComposing: true, compositionStartOffset: 4 }),
+    null,
+  );
+  // Regression: deleting the trailing space after selecting `@老詹 ` keeps picker closed,
+  // while backspacing into `@老` or typing a fresh `@` re-opens it
+  const settled = new Set(['老詹']);
+  assert.equal(detectActiveMentionQuery('@老詹', 3, { settledNicknames: settled }), null);
+  assert.equal(detectActiveMentionQuery('@老詹真强', 5, { settledNicknames: settled }), null);
+  assert.deepEqual(detectActiveMentionQuery('@老', 2, { settledNicknames: settled }), {
+    startIndex: 0,
+    endIndex: 2,
+    query: '老',
+  });
+  assert.deepEqual(detectActiveMentionQuery('@老詹 厉害@', 7, { settledNicknames: settled }), {
+    startIndex: 6,
+    endIndex: 7,
+    query: '',
+  });
 
   const range = detectActiveMentionQuery('看这球@小', 6)!;
   const applied = applyMentionSelection('看这球@小', range, '小明同学', 240);

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useHighlightUploads } from '../../hooks/useHighlightUploads';
+import { useMentionInputState } from '../../hooks/useMentionInputState';
 import { highlightsApi } from '../../lib/highlightsApi';
 import { usePageView } from '../../lib/track';
 import {
@@ -9,11 +10,6 @@ import {
   formatHighlightBytes,
   formatUploadSpeed,
 } from '../../shared/highlightsRules';
-import {
-  applyMentionSelection,
-  detectActiveMentionQuery,
-  type MentionCandidate,
-} from '../../shared/mentionRules';
 import type { HighlightPostRecord, PlayerSummary } from '../../shared/types';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { MentionAutocompleteList } from '../common/MentionAutocompleteList';
@@ -47,8 +43,6 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
   const isEditing = Boolean(editingPost);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [cursorPos, setCursorPos] = useState(0);
-  const [isComposing, setIsComposing] = useState(false);
   const [anonymous, setAnonymous] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [publishProgress, setPublishProgress] = useState(0);
@@ -57,6 +51,24 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLTextAreaElement | null>(null);
   const uploads = useHighlightUploads(onToast);
+
+  const mention = useMentionInputState({
+    text: content,
+    candidatesCount: players.length,
+    maxLength: HIGHLIGHT_CONTENT_MAX_LEN,
+    onChangeText: setContent,
+    onAfterSelectCursor: (nextCursor) => {
+      window.requestAnimationFrame(() => {
+        const el = contentRef.current;
+        el?.focus();
+        try {
+          el?.setSelectionRange(nextCursor, nextCursor);
+        } catch {
+          // ignore
+        }
+      });
+    },
+  });
 
   const isDirty = isEditing
     ? title.trim() !== (editingPost?.title ?? '').trim() ||
@@ -75,13 +87,13 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
       setTitle(editingPost.title ?? '');
       const initialContent = editingPost.content ?? '';
       setContent(initialContent);
-      setCursorPos(initialContent.length);
+      mention.resetMentionSession(initialContent.length);
       setAnonymous(Boolean(editingPost.anonymous));
       uploads.seedExistingMedia(editingPost.media);
     } else {
       setTitle('');
       setContent('');
-      setCursorPos(0);
+      mention.resetMentionSession(0);
       setAnonymous(false);
       uploads.clearAll();
     }
@@ -109,41 +121,6 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
     active: open,
   });
 
-  const activeMention = useMemo(
-    () => detectActiveMentionQuery(content, cursorPos, { isComposing }),
-    [content, cursorPos, isComposing],
-  );
-  const activeMentionRef = useRef(activeMention);
-  activeMentionRef.current = activeMention;
-  const contentValueRef = useRef(content);
-  contentValueRef.current = content;
-
-  const updateCursorIfChanged = useCallback((nextPos: number) => {
-    setCursorPos((prev) => (prev === nextPos ? prev : nextPos));
-  }, []);
-
-  const handleSelectMention = useCallback((candidate: MentionCandidate) => {
-    const currentMention = activeMentionRef.current;
-    if (!currentMention) return;
-    const { nextValue, nextCursor } = applyMentionSelection(
-      contentValueRef.current,
-      currentMention,
-      candidate.nickname,
-      HIGHLIGHT_CONTENT_MAX_LEN,
-    );
-    setContent(nextValue);
-    setCursorPos(nextCursor);
-    window.requestAnimationFrame(() => {
-      const el = contentRef.current;
-      el?.focus();
-      try {
-        el?.setSelectionRange(nextCursor, nextCursor);
-      } catch {
-        // ignore
-      }
-    });
-  }, []);
-
   if (!open) return null;
 
   const hasImages = uploads.items.some((it) => it.kind !== 'video');
@@ -155,7 +132,7 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
     uploads.clearAll();
     setTitle('');
     setContent('');
-    setCursorPos(0);
+    mention.resetMentionSession(0);
     setAnonymous(false);
     setConfirmDiscardOpen(false);
     onClose();
@@ -323,30 +300,24 @@ export const HighlightComposerSheet: React.FC<HighlightComposerSheetProps> = ({
             value={content}
             candidates={players}
             maxLength={HIGHLIGHT_CONTENT_MAX_LEN}
-            isComposing={isComposing}
-            onClick={(e) => updateCursorIfChanged(e.currentTarget.selectionStart ?? content.length)}
-            onSelect={(e) => updateCursorIfChanged(e.currentTarget.selectionStart ?? content.length)}
-            onBlur={() => setIsComposing(false)}
-            onCompositionStart={() => setIsComposing(true)}
-            onCompositionEnd={(e) => {
-              setIsComposing(false);
-              updateCursorIfChanged(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
-            }}
-            onChange={(e) => {
-              setContent(e.target.value);
-              updateCursorIfChanged(e.currentTarget.selectionStart ?? e.target.value.length);
-            }}
+            isComposing={mention.isComposing}
+            onClick={mention.handleCursorFromEvent}
+            onSelect={mention.handleCursorFromEvent}
+            onBlur={mention.handleBlur}
+            onCompositionStart={mention.handleCompositionStart}
+            onCompositionEnd={mention.handleCompositionEnd}
+            onChange={mention.handleTextChange}
             rows={4}
             overlayPlaceholder="记录刚才那个神仙球、绝杀瞬间，输入 @ 可直接提醒球友…"
             sharedTextClassName="text-[14px] leading-relaxed"
             textareaClassName="outline-none resize-none"
           />
 
-          {activeMention && (
+          {mention.activeMention && (
             <MentionAutocompleteList
-              query={activeMention.query}
+              query={mention.activeMention.query}
               candidates={players}
-              onSelect={handleSelectMention}
+              onSelect={mention.selectCandidate}
             />
           )}
 
