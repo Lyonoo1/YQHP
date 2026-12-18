@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   buildCommentImageUrl,
   COMMENT_IMAGE_MAX_COUNT,
-  isGifCommentImage,
 } from '../shared/commentImageRules';
 import type { MentionCandidate } from '../shared/mentionRules';
 import type { CommentImageRecord, PlayerSummary } from '../shared/types';
@@ -88,7 +87,6 @@ export const TopCommentQuoteBox: React.FC<TopCommentQuoteBoxProps> = ({
             {resolvedImages.map((img, idx) => {
               const url = buildCommentImageUrl(img.filename, BASE_PATH);
               const isBroken = Boolean(brokenMap[img.filename]) || !url;
-              const isGif = isGifCommentImage(img);
               const singleImage = resolvedImages.length === 1;
 
               return (
@@ -125,11 +123,6 @@ export const TopCommentQuoteBox: React.FC<TopCommentQuoteBoxProps> = ({
                       }
                       className="h-full w-auto max-w-full object-contain block"
                     />
-                  )}
-                  {isGif && !isBroken && (
-                    <span className="pointer-events-none absolute right-0.5 bottom-0.5 px-1 py-[0.5px] rounded-[3px] bg-black/55 text-white text-[8px] font-bold leading-tight tracking-wide">
-                      GIF
-                    </span>
                   )}
                 </button>
               );
