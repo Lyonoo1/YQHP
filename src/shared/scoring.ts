@@ -1094,6 +1094,7 @@ export function computePlayerSummary(
           anonymous: Boolean(bestComment.anonymous),
           content: bestComment.content,
           imageCount: bestComment.images?.length ?? 0,
+          images: bestComment.images && bestComment.images.length > 0 ? bestComment.images : undefined,
           likeCount: bestComment.likedBy.length,
         }
       : null,

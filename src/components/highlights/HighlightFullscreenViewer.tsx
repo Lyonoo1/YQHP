@@ -17,6 +17,7 @@ import { track, usePageView } from '../../lib/track';
 import { useOverlayBackGuard } from '../../lib/useOverlayBackGuard';
 import { buildHighlightMediaUrl } from '../../shared/highlightsRules';
 import type { HighlightPostRecord } from '../../shared/types';
+import { RichCommentContent } from '../common/RichCommentContent';
 import { HighlightVideoStage } from './HighlightVideoStage';
 
 interface HighlightFullscreenViewerProps {
@@ -481,7 +482,7 @@ export const HighlightFullscreenViewer: React.FC<HighlightFullscreenViewerProps>
           )}
           {activePost.content && (
             <p className="text-[12.5px] text-white/85 leading-snug line-clamp-2 drop-shadow">
-              {activePost.content}
+              <RichCommentContent text={activePost.content} dark emojiSize={16} />
             </p>
           )}
 

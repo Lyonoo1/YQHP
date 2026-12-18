@@ -23,13 +23,16 @@ import {
 import { track } from '../lib/track';
 import { isRosterUser } from '../shared/scoring';
 import type {
+  CommentImageRecord,
   CommentRecord,
   MatchRoom,
   PlayerSummary,
   SummaryDigestRecord,
 } from '../shared/types';
+import { CommentMediaFullscreenViewer } from './comment/CommentMediaFullscreenViewer';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { HupuInlineStarRater, StarDisplay } from './StarRating';
+import { TopCommentQuoteBox } from './TopCommentQuoteBox';
 import {
   useWaterDropPullToRefresh,
   WaterDropRefreshIndicator,
@@ -307,7 +310,17 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
     onSelectPlayer(playerId);
   };
 
+  const [previewMedia, setPreviewMedia] = useState<{
+    images: CommentImageRecord[];
+    index: number;
+  } | null>(null);
+
   const rosterPlayers = useMemo(() => players.filter(isRosterUser), [players]);
+
+  const mentionCandidates = useMemo(
+    () => players.map((p) => ({ id: p.id, nickname: p.nickname })),
+    [players],
+  );
 
   const roomStatusByPlayer = useMemo(
     () => derivePlayerRoomStatusMap(rooms, roomHistory, currentDate),
@@ -762,37 +775,18 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
 
                 {/* Bottom Area: Hupu-Precision Warm Cream Quote Strip */}
                 {player.topComment ? (
-                  <div className="mt-[10px] flex items-center">
-                    <span className="relative inline-flex items-center gap-1.5 max-w-full min-h-[28px] py-[5px] pl-[15px] pr-[10px] rounded-[3px] bg-gradient-to-r from-[#FDF5ED] to-[#FEF9F4] text-left overflow-hidden transition-colors">
-                      <svg
-                        viewBox="0 0 24 18"
-                        fill="none"
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute left-[2px] top-[2px] w-[15px] h-[11px] text-[#F5E6DA]"
-                      >
-                        <path
-                          d="M9.7 2.2C6.8 3.2 4.9 5.5 4.4 8.6C5.1 8.2 5.9 8 6.7 8C8.9 8 10.6 9.7 10.6 11.9C10.6 14.2 8.8 16 6.4 16C3.6 16 1.5 13.7 1.5 10.4C1.5 5.6 4.4 2.1 8.8 0.8L9.7 2.2ZM21.3 2.2C18.4 3.2 16.5 5.5 16 8.6C16.7 8.2 17.5 8 18.3 8C20.5 8 22.2 9.7 22.2 11.9C22.2 14.2 20.4 16 18 16C15.2 16 13.1 13.7 13.1 10.4C13.1 5.6 16 2.1 20.4 0.8L21.3 2.2Z"
-                          fill="currentColor"
-                        />
-                      </svg>
-                      {player.topComment.content.trim().length > 0 ? (
-                        <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
-                          {player.topComment.content}
-                        </span>
-                      ) : (
-                        <span className="relative z-[1] text-[13px] font-normal text-[#AB6A4D] leading-[1.35] truncate block min-w-0">
-                          分享了现场图片
-                        </span>
-                      )}
-                      {(player.topComment.imageCount ?? 0) > 0 && (
-                        <span className="relative z-[1] shrink-0 text-[10.5px] font-semibold text-[#C66A3D] bg-[#F8E4D3]/90 px-1.5 py-[1px] rounded-[3px] leading-[1.3] tabular-nums">
-                          {(player.topComment.imageCount ?? 0) > 1
-                            ? `图×${player.topComment.imageCount}`
-                            : '图片'}
-                        </span>
-                      )}
-                    </span>
-                  </div>
+                  <TopCommentQuoteBox
+                    topComment={player.topComment}
+                    fallbackImages={
+                      player.topComment.images?.length
+                        ? undefined
+                        : commentsByPlayer?.[player.id]?.find(
+                            (c) => c.id === player.topComment?.id,
+                          )?.images
+                    }
+                    mentionCandidates={mentionCandidates}
+                    onPreviewImages={(images, index) => setPreviewMedia({ images, index })}
+                  />
                 ) : hasNoComments ? (
                   <div className="mt-[12px]">
                     <button
@@ -822,6 +816,14 @@ export const RatingFeedView: React.FC<RatingFeedViewProps> = ({
       </section>
         </div>
       </div>
+
+      {previewMedia && (
+        <CommentMediaFullscreenViewer
+          images={previewMedia.images}
+          initialIndex={previewMedia.index}
+          onClose={() => setPreviewMedia(null)}
+        />
+      )}
     </div>
   );
 };

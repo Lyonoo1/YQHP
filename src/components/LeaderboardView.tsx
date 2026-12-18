@@ -34,6 +34,7 @@ import type {
   WeeklyVoteSummary,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { RichCommentContent } from './common/RichCommentContent';
 import { LeaderboardPager } from './LeaderboardPager';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { PlayerPosterModal } from './PlayerPosterModal';
@@ -1135,7 +1136,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                                   : 'truncate'
                               }`}
                             >
-                              {award.headline}
+                              {award.kind === 'brightest_comment' ? (
+                                <RichCommentContent text={award.headline} emojiSize={16} />
+                              ) : (
+                                award.headline
+                              )}
                             </p>
                             <p className="text-[11px] text-[#86868B] truncate tabular-nums">
                               {award.subtitle}
@@ -1346,7 +1351,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       </div>
 
                       <p className="text-[14px] leading-[1.48] text-[#141518] break-words">
-                        {comment.content}
+                        <RichCommentContent text={comment.content} emojiSize={18} />
                       </p>
 
                       <div className="flex items-center gap-2">
@@ -1509,7 +1514,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   </span>
                 </div>
                 <p className="text-[13.5px] leading-[1.45] text-[#141518] break-words">
-                  “{snapshotTarget.player.topComment.content}”
+                  “<RichCommentContent text={snapshotTarget.player.topComment.content} emojiSize={17} />”
                 </p>
                 <p className="text-[11.5px] text-[#8E95A2]">
                   ——{' '}

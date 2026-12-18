@@ -24,6 +24,7 @@ import type {
 } from '../shared/types';
 import { PlayerAvatar, SuperAdminAvatar } from './PlayerAvatar';
 import { BottomSheetModal } from './BottomSheetModal';
+import { RichCommentContent } from './common/RichCommentContent';
 
 export interface ActivityFallbackUser {
   id: string;
@@ -915,7 +916,7 @@ export const UserActivityContent: React.FC<UserActivityContentProps> = ({
                               </span>
                             </div>
                             <p className="text-xs text-[#374151] leading-relaxed break-words">
-                              {item.content}
+                              <RichCommentContent text={item.content} emojiSize={15} />
                             </p>
                             <div className="flex items-center gap-1 text-[10px] text-[#6B7280] tabular-nums">
                               <ThumbsUp className="w-3 h-3" aria-hidden="true" />
@@ -1084,7 +1085,7 @@ export const UserActivityContent: React.FC<UserActivityContentProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-[#374151] leading-relaxed break-words">
-                            {item.content}
+                            <RichCommentContent text={item.content} emojiSize={15} />
                           </p>
                           <div className="flex items-center gap-1 text-[10px] text-[#6B7280] tabular-nums">
                             <ThumbsUp className="w-3 h-3" aria-hidden="true" />

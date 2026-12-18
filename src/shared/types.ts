@@ -369,6 +369,7 @@ export interface PlayerSummary extends PublicPlayer {
     anonymous?: boolean;
     content: string;
     imageCount?: number;
+    images?: CommentImageRecord[];
     likeCount: number;
     myLiked?: boolean;
   } | null;

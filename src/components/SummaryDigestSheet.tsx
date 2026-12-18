@@ -18,6 +18,7 @@ import type {
   SummaryDigestSpotlightItem,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { RichCommentContent } from './common/RichCommentContent';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface SummaryDigestSheetProps {
@@ -531,10 +532,13 @@ export const SummaryDigestSheet: React.FC<SummaryDigestSheetProps> = ({
                     </span>
                   </div>
                   <p className="mt-1.5 text-[13.5px] text-[#141518] leading-[1.5] line-clamp-3 break-words">
-                    {comment.content ||
-                      (comment.imageCount
-                        ? `[分享了 ${comment.imageCount} 张图片]`
-                        : '[图片评论]')}
+                    {comment.content ? (
+                      <RichCommentContent text={comment.content} emojiSize={17} />
+                    ) : comment.imageCount ? (
+                      `[分享了 ${comment.imageCount} 张图片]`
+                    ) : (
+                      '[图片评论]'
+                    )}
                   </p>
                 </button>
               ))}

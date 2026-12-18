@@ -101,10 +101,29 @@ test('Hupu player scoring calculates 2-10 average, star distribution, and dynami
   assert.equal(summary.ratingCount, 2);
   assert.equal(summary.totalLikes, 2);
   assert.equal(summary.topComment?.content, '后仰跳投无解');
+  assert.equal(summary.topComment?.imageCount, 0);
+  assert.equal(summary.topComment?.images, undefined);
   assert.equal(summary.starDistribution[0].stars, 5);
   assert.equal(summary.starDistribution[0].percent, 50);
   assert.equal(summary.starDistribution[1].stars, 4);
   assert.equal(summary.starDistribution[1].percent, 50);
+
+  const imgRecord = {
+    filename: 'a'.repeat(32) + '.gif',
+    width: 240,
+    height: 240,
+    mimeType: 'image/gif' as const,
+    bytes: 12345,
+  };
+  const summaryWithImg = computePlayerSummary(
+    player,
+    ratings,
+    [{ ...comments[0], content: '', images: [imgRecord] }],
+    'u1',
+    '2026-11-26',
+  );
+  assert.equal(summaryWithImg.topComment?.imageCount, 1);
+  assert.deepEqual(summaryWithImg.topComment?.images, [imgRecord]);
 });
 
 test('leaderboard sorts dynamically by heat, highest score, and lowest score', () => {

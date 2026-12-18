@@ -29,6 +29,7 @@ import type {
   UserNotification,
 } from '../shared/types';
 import { BottomSheetModal } from './BottomSheetModal';
+import { RichCommentContent } from './common/RichCommentContent';
 import { DefaultCommentAvatar, PlayerAvatar } from './PlayerAvatar';
 import { StarDisplay } from './StarRating';
 
@@ -754,7 +755,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                               item.kind === 'highlight_mention') &&
                               item.content && (
                                 <p className="mt-1 text-[14px] text-[#141518] leading-[1.45] line-clamp-2 break-words">
-                                  {item.content}
+                                  <RichCommentContent text={item.content} emojiSize={17} />
                                 </p>
                               )}
 
@@ -762,7 +763,7 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                             {(item.kind === 'reply' || item.kind === 'highlight_reply') &&
                               item.quoteContent && (
                                 <p className="mt-1 text-[12px] text-[#8E8E93] leading-snug line-clamp-1">
-                                  回复「{item.quoteContent}」
+                                  回复「<RichCommentContent text={item.quoteContent} emojiSize={15} />」
                                 </p>
                               )}
 
@@ -782,11 +783,15 @@ export const NotificationsSheet: React.FC<NotificationsSheetProps> = ({
                                   aria-hidden="true"
                                 />
                                 <p className="line-clamp-1 break-words min-w-0">
-                                  {item.quoteContent
-                                    ? `「${item.quoteContent}」`
-                                    : item.postTitle
-                                      ? `集锦「${item.postTitle}」`
-                                      : `评 ${item.playerNickname}`}
+                                  {item.quoteContent ? (
+                                    <>
+                                      「<RichCommentContent text={item.quoteContent} emojiSize={15} />」
+                                    </>
+                                  ) : item.postTitle ? (
+                                    `集锦「${item.postTitle}」`
+                                  ) : (
+                                    `评 ${item.playerNickname}`
+                                  )}
                                 </p>
                               </div>
                             )}
