@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { usePlayerStackTransition } from '../hooks/usePlayerStackTransition';
+import { usePlayerStackScroller } from '../hooks/usePlayerStackScroller';
 import {
   getPlayerNavFrameKey,
   resolvePlayerBackLabel,
@@ -33,6 +33,8 @@ interface PlayerDetailStackProps {
   enableHomeParallax?: boolean;
   /** 栈即将清空（返回起手）回调，用于提前恢复红色状态栏消除白闪 */
   onDismissStart?: () => void;
+  /** 返回半途回弹取消回调，用于恢复详情页状态栏颜色 */
+  onDismissCancel?: () => void;
   aiAvailable?: boolean;
   showAiScout?: boolean;
   showAiCommentAssist?: boolean;
@@ -59,9 +61,9 @@ const StackBackGuardFrame: React.FC<{
 };
 
 /**
- * 满帧真·iOS UINavigationController 双层 Push 栈容器：
- * - 多帧真栈保活渲染，底层帧不卸载，100% 保留回复展开态、排序与像素级滚动位置；
- * - 物理动画、双帧预合成与边缘右滑由 `usePlayerStackTransition` 纯 GPU 驱动。
+ * 原生横向 scroll-snap 驱动的多帧真栈容器：
+ * - 每帧独立持有原生横向 scroller，DOM 位置固定不 remount，完整保留回复展开态与滚动位置；
+ * - 跟手交互完全交由 WebKit 原生滚动与 CSS scroll-timeline（不支持时 rAF 降级）驱动。
  */
 export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
   stack,
@@ -75,6 +77,7 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
   homeParallaxRefs,
   enableHomeParallax = false,
   onDismissStart,
+  onDismissCancel,
   aiAvailable = false,
   showAiScout,
   showAiCommentAssist,
@@ -113,30 +116,27 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
   const rootScrimRef = useRef<HTMLDivElement | null>(null);
 
   const frameKeys = useMemo(() => resolvedFrames.map((f) => f.frameKey), [resolvedFrames]);
-  const {
-    transitioningKeys,
-    triggerAnimatedPop,
-    canBackGuardClose,
-    registerFrameEl,
-    registerFrameScrimEl,
-  } = usePlayerStackTransition({
-    frameKeys,
-    stackRootRef,
-    viewportRef,
-    rootScrimRef,
-    homeParallaxRefs,
-    enableHomeParallax,
-    onDismissStart,
-    onPop,
-  });
+  const { triggerPop, canBackGuardClose, registerScrollerEl, registerFrameScrimEl } =
+    usePlayerStackScroller({
+      frameKeys,
+      stackRootRef,
+      viewportRef,
+      rootScrimRef,
+      homeParallaxRefs,
+      enableHomeParallax,
+      onDismissStart,
+      onDismissCancel,
+      onPop,
+    });
 
   const handleCloseTop = useCallback(() => {
-    triggerAnimatedPop(0);
-  }, [triggerAnimatedPop]);
+    triggerPop();
+  }, [triggerPop]);
 
   if (resolvedFrames.length === 0) return null;
 
   const rootZClass = zIndexTier === 'elevated' ? 'z-[85]' : 'z-[55]';
+  const isSingleFrame = resolvedFrames.length === 1;
 
   const node = (
     <div
@@ -145,6 +145,7 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
       aria-modal="true"
       aria-label={`${resolvedFrames[resolvedFrames.length - 1].player.nickname} 虎扑评分详情`}
       data-testid="player-detail-stack"
+      data-native-stack-scroll="true"
       className={`fixed inset-0 ${rootZClass} flex justify-center overscroll-none`}
     >
       {resolvedFrames.map((frame) => (
@@ -155,19 +156,19 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
         />
       ))}
 
-      {/* 柔和暗幕：进场从 0 -> 0.13 同步渐暗，彻底消除首帧黑闪 */}
+      {/* 栈深 = 1 时由顶层滚动时间线驱动透明度；栈深 >= 2 时保持静态暗幕避免桌面端两侧闪烁 */}
       <div
         ref={rootScrimRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-black opacity-0"
+        className={`pointer-events-none absolute inset-0 bg-black ${
+          isSingleFrame ? 'opacity-0 stack-under-scrim' : 'opacity-[0.13]'
+        }`}
       />
 
-      <div
-        ref={viewportRef}
-        className="relative w-full max-w-[480px] h-full overflow-hidden touch-pan-y"
-      >
+      <div ref={viewportRef} className="relative w-full max-w-[480px] h-full overflow-hidden">
         {resolvedFrames.map((frame, idx) => {
           const isTop = idx === resolvedFrames.length - 1;
+          const isUnder = idx === resolvedFrames.length - 2;
           const isBuried = idx < resolvedFrames.length - 2;
           const subStack = stack.slice(0, idx + 1);
           const backLabel = resolvePlayerBackLabel(subStack, backLabelContext);
@@ -175,56 +176,66 @@ export const PlayerDetailStack: React.FC<PlayerDetailStackProps> = ({
           return (
             <div
               key={frame.frameKey}
-              ref={(el) => registerFrameEl(frame.frameKey, el)}
+              ref={(el) => registerScrollerEl(frame.frameKey, el)}
+              data-top={isTop ? 'true' : undefined}
               style={{
                 zIndex: 10 + idx,
-                contain: 'layout style',
                 visibility: isBuried ? 'hidden' : 'visible',
               }}
               aria-hidden={!isTop}
-              className={`absolute inset-0 bg-white border-l border-black/[0.045] ${
+              className={`stack-scroller absolute inset-0 ${
                 isTop ? 'pointer-events-auto' : 'pointer-events-none'
-              }`}
+              } ${isUnder ? 'stack-under-parallax' : ''}`}
             >
-              {/* 微信 / iOS 原生左侧边缘立体投影（外层改用 contain: layout style 确保不被 paint 裁切） */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-6 w-6 bg-gradient-to-l from-black/[0.085] via-black/[0.025] to-transparent"
-              />
+              {/* 透明占位：scrollLeft=0 时露出首页或底层帧 */}
+              <div aria-hidden="true" className="w-full h-full pointer-events-none" />
 
-              <PlayerDetailSheet
-                player={frame.player}
-                players={players}
-                comments={commentsByPlayer[frame.player.id] ?? EMPTY_COMMENTS}
-                styleTitle={styleTitleByPlayer[frame.player.id] ?? null}
-                currentUser={currentUser}
-                currentDate={currentDate}
-                focusTarget={isTop ? frame.entry.focusTarget ?? null : null}
-                onFocusTargetHandled={isTop ? onClearTopFocusTarget : undefined}
-                onShareComment={onShareComment}
-                onClose={handleCloseTop}
-                onRequireAuth={onRequireAuth}
-                onDataUpdate={onDataUpdate}
-                onPlayerPatch={onPlayerPatch}
-                onToast={onToast}
-                onViewActivity={onViewActivity}
-                aiAvailable={aiAvailable}
-                showAiScout={showAiScout}
-                showAiCommentAssist={showAiCommentAssist}
-                onAskAiAboutPlayer={onAskAiAboutPlayer}
-                onSelectMentionedUser={onSelectMentionedUser}
-                zIndexTier={zIndexTier}
-                backLabel={backLabel}
-                managedByStack
-                isTopFrame={isTop}
-                isTransitioning={transitioningKeys.has(frame.frameKey)}
-              />
-
+              {/* 详情页本体：scrollLeft=W 时完整展示，contain: layout style 保留左侧立体投影 */}
               <div
-                ref={(el) => registerFrameScrimEl(frame.frameKey, el)}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 z-[99] bg-black opacity-0"
-              />
+                style={{ contain: 'layout style' }}
+                className="relative w-full h-full bg-white border-l border-black/[0.045]"
+              >
+                {/* 微信 / iOS 原生左侧边缘立体投影 */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 -left-6 w-6 bg-gradient-to-l from-black/[0.085] via-black/[0.025] to-transparent"
+                />
+
+                <PlayerDetailSheet
+                  player={frame.player}
+                  players={players}
+                  comments={commentsByPlayer[frame.player.id] ?? EMPTY_COMMENTS}
+                  styleTitle={styleTitleByPlayer[frame.player.id] ?? null}
+                  currentUser={currentUser}
+                  currentDate={currentDate}
+                  focusTarget={isTop ? frame.entry.focusTarget ?? null : null}
+                  onFocusTargetHandled={isTop ? onClearTopFocusTarget : undefined}
+                  onShareComment={onShareComment}
+                  onClose={handleCloseTop}
+                  onRequireAuth={onRequireAuth}
+                  onDataUpdate={onDataUpdate}
+                  onPlayerPatch={onPlayerPatch}
+                  onToast={onToast}
+                  onViewActivity={onViewActivity}
+                  aiAvailable={aiAvailable}
+                  showAiScout={showAiScout}
+                  showAiCommentAssist={showAiCommentAssist}
+                  onAskAiAboutPlayer={onAskAiAboutPlayer}
+                  onSelectMentionedUser={onSelectMentionedUser}
+                  zIndexTier={zIndexTier}
+                  backLabel={backLabel}
+                  managedByStack
+                  isTopFrame={isTop}
+                />
+
+                <div
+                  ref={(el) => registerFrameScrimEl(frame.frameKey, el)}
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 z-[99] bg-black opacity-0 ${
+                    isUnder ? 'stack-under-scrim' : ''
+                  }`}
+                />
+              </div>
             </div>
           );
         })}

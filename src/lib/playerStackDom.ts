@@ -1,24 +1,8 @@
-import {
-  BACK_SWIPE_NATIVE_GUARD_PX,
-  computeBackSwipeDragPx,
-  computeBackSwipeReleaseVelocity,
-  IOS_STACK_EASE_CSS,
-  resolveBackSwipeAxis,
-  resolveBackSwipeRelease,
-  type BackSwipeSample,
-} from './playerStackSwipe';
-
-export const IOS_PUSH_MS = 290;
-export const HOME_PARALLAX_RATIO = -0.24;
-export const UNDER_FRAME_PARALLAX_RATIO = -0.26;
-export const MAX_SCRIM_OPACITY = 0.13;
-
-export interface StackLayerRegistry {
-  frameEls: Map<string, HTMLDivElement>;
-  frameScrims: Map<string, HTMLDivElement>;
-  rootScrim: HTMLDivElement | null;
-  homeEls: HTMLElement[];
-}
+export const STACK_PARALLAX_RATIO = -0.26;
+export const STACK_MAX_SCRIM_OPACITY = 0.13;
+export const SCROLL_SETTLE_DEBOUNCE_MS = 90;
+export const SCROLLEND_SAFETY_DEBOUNCE_MS = 220;
+export const POP_CLOSE_THRESHOLD_PX = 1;
 
 export function prefersReducedMotion(): boolean {
   return (
@@ -28,38 +12,31 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
-export function getStackViewportWidth(viewport: HTMLElement | null): number {
-  const w = viewport?.getBoundingClientRect().width;
-  if (w && w > 0) return Math.round(w);
-  return typeof window !== 'undefined' ? Math.min(Math.round(window.innerWidth), 480) : 390;
+export function supportsScrollDrivenStack(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('animation-timeline: scroll()') &&
+    CSS.supports('timeline-scope: --stack-top')
+  );
 }
 
-export function shouldIgnoreSwipeStartTarget(
-  target: EventTarget | null,
-  boundaryEl: HTMLElement | null,
-  relStartX: number,
-): boolean {
-  if (relStartX <= 24) return false;
-  if (!(target instanceof Element)) return false;
-  if (
-    target.closest(
-      '[data-rating-hotspot="true"], [data-no-back-swipe="true"], input, textarea, select, [contenteditable="true"]',
-    )
-  ) {
-    return true;
-  }
+export function getStackViewportWidth(viewport: HTMLElement | null): number {
+  const w = viewport?.getBoundingClientRect().width;
+  if (w && w > 0) return w;
+  return typeof window !== 'undefined' ? Math.min(window.innerWidth, 480) : 390;
+}
 
-  let node: Element | null = target;
-  while (node && node !== boundaryEl) {
-    if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
-      const overflowX = window.getComputedStyle(node).overflowX;
-      if ((overflowX === 'auto' || overflowX === 'scroll') && node.scrollLeft > 1) {
-        return true;
-      }
-    }
-    node = node.parentElement;
+export function getScrollerMaxLeft(
+  scroller: HTMLElement | null,
+  viewport: HTMLElement | null,
+): number {
+  if (scroller) {
+    const scrollable = scroller.scrollWidth - scroller.clientWidth;
+    if (scrollable > 0) return scrollable;
+    if (scroller.clientWidth > 0) return scroller.clientWidth;
   }
-  return false;
+  return getStackViewportWidth(viewport);
 }
 
 export function hasHigherDialogAboveEl(selfEl: HTMLElement | null): boolean {
@@ -74,311 +51,233 @@ export function hasHigherDialogAboveEl(selfEl: HTMLElement | null): boolean {
   });
 }
 
-export function settleStackStaticLayers(
-  layers: StackLayerRegistry,
-  topKey: string,
-  underKey: string | null,
+export interface FallbackParallaxTargets {
+  underEl: HTMLElement | null;
+  underScrim: HTMLElement | null;
+  rootScrim: HTMLElement | null;
+  homeEls: ReadonlyArray<HTMLElement>;
+}
+
+/**
+ * 降级路径（不支持 scroll-driven animation 时）：
+ * 直接写入小数 px（不取整），避免高刷屏/3x 屏下每帧量化跳动。
+ */
+export function applyFallbackParallax(
+  targets: FallbackParallaxTargets,
+  scrollLeft: number,
   width: number,
 ): void {
-  const topEl = layers.frameEls.get(topKey);
-  if (topEl) {
-    topEl.style.transition = 'none';
-    topEl.style.transform = 'none';
-    topEl.style.willChange = 'auto';
-  }
-  const topScrim = layers.frameScrims.get(topKey);
-  if (topScrim) {
-    topScrim.style.transition = 'none';
-    topScrim.style.opacity = '0';
-    topScrim.style.willChange = 'auto';
-  }
-  if (underKey) {
-    const underEl = layers.frameEls.get(underKey);
-    const underScrim = layers.frameScrims.get(underKey);
-    if (underEl) {
-      underEl.style.transition = 'none';
-      underEl.style.transform = `translate3d(${Math.round(width * UNDER_FRAME_PARALLAX_RATIO)}px, 0, 0)`;
-      underEl.style.willChange = 'auto';
-    }
-    if (underScrim) {
-      underScrim.style.transition = 'none';
-      underScrim.style.opacity = String(MAX_SCRIM_OPACITY);
-      underScrim.style.willChange = 'auto';
+  const safeWidth = width > 0 ? width : 1;
+  const openRatio = Math.min(1, Math.max(0, scrollLeft / safeWidth));
+  const parallaxPx = safeWidth * STACK_PARALLAX_RATIO * openRatio;
+  const scrimOpacity = String(STACK_MAX_SCRIM_OPACITY * openRatio);
+
+  if (targets.underEl) {
+    targets.underEl.style.transform = `translate3d(${parallaxPx}px, 0, 0)`;
+    if (targets.underScrim) {
+      targets.underScrim.style.opacity = scrimOpacity;
     }
   } else {
-    if (layers.rootScrim) layers.rootScrim.style.willChange = 'auto';
-    for (const el of layers.homeEls) el.style.willChange = '';
+    if (targets.rootScrim) {
+      targets.rootScrim.style.opacity = scrimOpacity;
+    }
+    for (const el of targets.homeEls) {
+      el.style.transform = `translate3d(${parallaxPx}px, 0, 0)`;
+    }
   }
 }
 
-export function applyStackProgressLayers(
-  layers: StackLayerRegistry,
-  topKey: string,
-  underKey: string | null,
-  width: number,
-  progress: number,
-  durMs: number,
-  activeWillChange = true,
-  easing = IOS_STACK_EASE_CSS,
+export function clearFallbackElementStyles(
+  els: ReadonlyArray<HTMLElement | null | undefined>,
+  scrims: ReadonlyArray<HTMLElement | null | undefined>,
 ): void {
-  const p = Math.min(1, Math.max(0, progress));
-  const topPx = Math.round(width * p);
-  const underPx = Math.round(width * UNDER_FRAME_PARALLAX_RATIO * (1 - p));
-  const homePx = Math.round(width * HOME_PARALLAX_RATIO * (1 - p));
-  const scrimOpacity = String(Number((MAX_SCRIM_OPACITY * (1 - p)).toFixed(3)));
-  const transformTransition = durMs > 0 ? `transform ${durMs}ms ${easing}` : 'none';
-  const opacityTransition = durMs > 0 ? `opacity ${durMs}ms ${easing}` : 'none';
-
-  const topEl = layers.frameEls.get(topKey);
-  if (topEl) {
-    topEl.style.willChange = activeWillChange ? 'transform' : 'auto';
-    topEl.style.transition = transformTransition;
-    topEl.style.transform = `translate3d(${topPx}px, 0, 0)`;
+  for (const el of els) {
+    if (el) el.style.transform = '';
   }
-  if (underKey) {
-    const underEl = layers.frameEls.get(underKey);
-    const underScrim = layers.frameScrims.get(underKey);
-    if (underEl) {
-      underEl.style.willChange = activeWillChange ? 'transform' : 'auto';
-      underEl.style.transition = transformTransition;
-      underEl.style.transform = `translate3d(${underPx}px, 0, 0)`;
-    }
-    if (underScrim) {
-      underScrim.style.willChange = activeWillChange ? 'opacity' : 'auto';
-      underScrim.style.transition = opacityTransition;
-      underScrim.style.opacity = scrimOpacity;
-    }
-  } else {
-    if (layers.rootScrim) {
-      layers.rootScrim.style.willChange = activeWillChange ? 'opacity' : 'auto';
-      layers.rootScrim.style.transition = opacityTransition;
-      layers.rootScrim.style.opacity = scrimOpacity;
-    }
-    for (const el of layers.homeEls) {
-      el.style.willChange = activeWillChange ? 'transform' : '';
-      el.style.transition = transformTransition;
-      el.style.transform = `translate3d(${homePx}px, 0, 0)`;
-    }
+  for (const scrim of scrims) {
+    if (scrim) scrim.style.opacity = '';
   }
 }
 
-export interface SwipeSessionState {
-  touchId: number;
-  startX: number;
-  startY: number;
-  relStartX: number;
-  width: number;
-  startOffsetPx: number;
-  engageDx: number;
-  engaged: boolean;
-  lastOffsetPx: number;
-  samples: BackSwipeSample[];
+export interface TopStackScrollerBindingOptions {
+  scroller: HTMLElement;
+  getMaxLeft: () => number;
+  isLastFrame: () => boolean;
+  isEntering: () => boolean;
+  markUserInteracted: () => void;
+  isProgrammaticPop: () => boolean;
+  useFallbackParallax: boolean;
+  getFallbackTargets: () => FallbackParallaxTargets;
+  onReachOpen: () => void;
+  onDismissStart: () => void;
+  onDismissCancel: () => void;
+  onCommitPop: () => void;
 }
 
-export interface BindPlayerStackTouchOptions {
-  viewport: HTMLElement;
-  getFrameKeys: () => ReadonlyArray<string>;
-  getLayers: () => StackLayerRegistry;
-  isAnimatingPop: () => boolean;
-  isPushing: () => boolean;
-  isSnappingBack: () => boolean;
-  hasHigherDialog: () => boolean;
-  swipeSessionRef: { current: SwipeSessionState | null };
-  snapTimerRef: { current: number | null };
-  cancelSnapTimer: () => void;
-  settleStaticLayers: (topKey: string, underKey: string | null) => void;
-  applyProgressState: (
-    topKey: string,
-    underKey: string | null,
-    width: number,
-    progress: number,
-    durMs: number,
-    activeWillChange?: boolean,
-    easing?: string,
-  ) => void;
-  triggerAnimatedPop: (startProgress: number, durMs?: number, easing?: string) => void;
-}
-
-export function bindPlayerStackTouchGesture(opts: BindPlayerStackTouchOptions): () => void {
+/**
+ * 绑定当前栈顶原生 scroller 的被动事件：
+ * - passive touchstart/touchend/touchcancel 追踪手指是否在屏；
+ * - scrollend（不支持时 90ms 防抖兜底）判定落点并在 scrollLeft <= 1 时触发 onCommitPop；
+ * - 栈深为 1 时，松手后滑过中线向 0 滚动提前触发 onDismissStart，回弹到 W 时触发 onDismissCancel；
+ * - 降级环境下通过 passive scroll + rAF 同步底层视差与暗幕。
+ */
+export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () => void {
   const {
-    viewport,
-    getFrameKeys,
-    getLayers,
-    isAnimatingPop,
-    isPushing,
-    isSnappingBack,
-    hasHigherDialog,
-    swipeSessionRef,
-    snapTimerRef,
-    cancelSnapTimer,
-    settleStaticLayers,
-    applyProgressState,
-    triggerAnimatedPop,
+    scroller,
+    getMaxLeft,
+    isLastFrame,
+    isEntering,
+    markUserInteracted,
+    isProgrammaticPop,
+    useFallbackParallax,
+    getFallbackTargets,
+    onReachOpen,
+    onDismissStart,
+    onDismissCancel,
+    onCommitPop,
   } = opts;
 
-  const onTouchStart = (e: TouchEvent) => {
-    if (isAnimatingPop() || isPushing() || e.touches.length !== 1 || hasHigherDialog()) return;
-    const keys = getFrameKeys();
-    if (keys.length === 0) return;
+  let isTouching = false;
+  let dismissNotified = false;
+  let lastScrollLeft = scroller.scrollLeft;
+  let settleTimer: number | null = null;
+  let parallaxRaf: number | null = null;
 
-    const t = e.touches[0];
-    const rect = viewport.getBoundingClientRect();
-    const relX = t.clientX - rect.left;
-    const width = Math.round(rect.width) || Math.min(Math.round(window.innerWidth), 480);
-    if (relX < 0 || relX > width || shouldIgnoreSwipeStartTarget(e.target, viewport, relX)) return;
+  const supportsScrollEnd = typeof window !== 'undefined' && 'onscrollend' in window;
+  const debounceMs = supportsScrollEnd ? SCROLLEND_SAFETY_DEBOUNCE_MS : SCROLL_SETTLE_DEBOUNCE_MS;
 
-    if (t.clientX <= BACK_SWIPE_NATIVE_GUARD_PX) {
-      e.stopPropagation();
-      const target = e.target as HTMLElement | null;
-      if (
-        !target?.closest('button, a, input, select, textarea, [role="button"]') &&
-        e.cancelable
-      ) {
-        e.preventDefault();
-      }
+  const clearSettleTimer = () => {
+    if (settleTimer !== null) {
+      window.clearTimeout(settleTimer);
+      settleTimer = null;
     }
-
-    // 仅在“上一轮侧滑取消回弹途中”半路接住页面，绝不误把进场动画或静止态锁成横向拖拽；
-    // 静止态零 DOM/transform/will-change 写入，彻底避免 iOS WebKit 重建 ScrollingTree 导致评论区滚不动。
-    let caughtMidFlight = false;
-    let liveOffsetPx = 0;
-    if (isSnappingBack()) {
-      const topKey = keys[keys.length - 1];
-      const underKey = keys.length >= 2 ? keys[keys.length - 2] : null;
-      const topEl = getLayers().frameEls.get(topKey);
-      liveOffsetPx = topEl
-        ? Math.round(Math.max(0, Math.min(width, topEl.getBoundingClientRect().left - rect.left)))
-        : 0;
-      if (liveOffsetPx > 2) {
-        caughtMidFlight = true;
-        cancelSnapTimer();
-        applyProgressState(topKey, underKey, width, liveOffsetPx / width, 0, true);
-      }
-    }
-
-    swipeSessionRef.current = {
-      touchId: t.identifier,
-      startX: t.clientX,
-      startY: t.clientY,
-      relStartX: relX,
-      width,
-      startOffsetPx: caughtMidFlight ? liveOffsetPx : 0,
-      engageDx: 0,
-      engaged: caughtMidFlight,
-      lastOffsetPx: caughtMidFlight ? liveOffsetPx : 0,
-      samples: [{ x: t.clientX, t: performance.now() }],
-    };
   };
 
-  const onTouchMove = (e: TouchEvent) => {
-    const s = swipeSessionRef.current;
-    if (!s) return;
-    if (e.touches.length !== 1) {
-      if (!s.engaged) swipeSessionRef.current = null;
-      return;
-    }
-    const t = Array.from(e.touches).find((item) => item.identifier === s.touchId);
-    if (!t) return;
-
-    const dx = t.clientX - s.startX;
-    const dy = t.clientY - s.startY;
-
-    if (!s.engaged) {
-      const axis = resolveBackSwipeAxis(dx, dy, s.relStartX);
-      if (axis === 'cancel') {
-        swipeSessionRef.current = null;
-        return;
-      }
-      if (axis === null) {
-        // 锁轴前绝不提前调用 e.preventDefault()，避免首帧轻微横移永久取消浏览器原生垂直滚动
-        return;
-      }
-      if (!e.cancelable) {
-        // 浏览器已接管原生垂直滚动，立即放弃侧滑会话，绝不强行抢夺
-        swipeSessionRef.current = null;
-        return;
-      }
-      s.engaged = true;
-      s.engageDx = dx;
-    }
-
-    if (e.cancelable) e.preventDefault();
-
-    const offsetPx = computeBackSwipeDragPx(dx, s.engageDx, s.startOffsetPx, s.width);
-    s.lastOffsetPx = offsetPx;
-
-    const now = performance.now();
-    s.samples.push({ x: t.clientX, t: now });
-    while (s.samples.length > 2 && now - s.samples[0].t > 100) s.samples.shift();
-
-    const keys = getFrameKeys();
-    if (keys.length === 0) return;
-    applyProgressState(
-      keys[keys.length - 1],
-      keys.length >= 2 ? keys[keys.length - 2] : null,
-      s.width,
-      s.width > 0 ? offsetPx / s.width : 0,
-      0,
-      true,
-    );
-  };
-
-  const finishDrag = (e: TouchEvent) => {
-    const s = swipeSessionRef.current;
-    if (!s) return;
-    const ended = Array.from(e.changedTouches).find((item) => item.identifier === s.touchId);
-    if (!ended && e.type !== 'touchcancel') return;
-    swipeSessionRef.current = null;
-
-    if (!s.engaged) {
-      return;
-    }
-
-    const suppressClick = (ev: MouseEvent) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-    };
-    window.addEventListener('click', suppressClick, { capture: true, once: true });
-    window.setTimeout(
-      () => window.removeEventListener('click', suppressClick, { capture: true }),
-      64,
-    );
-
-    const velocityX = computeBackSwipeReleaseVelocity(s.samples, ended?.clientX, performance.now());
-    const plan = resolveBackSwipeRelease({
-      offsetPx: s.lastOffsetPx,
-      width: s.width,
-      velocityPxPerMs: velocityX,
-      cancelled: e.type === 'touchcancel',
+  const scheduleFallbackSync = () => {
+    if (!useFallbackParallax || parallaxRaf !== null) return;
+    parallaxRaf = window.requestAnimationFrame(() => {
+      parallaxRaf = null;
+      applyFallbackParallax(getFallbackTargets(), scroller.scrollLeft, getMaxLeft());
     });
+  };
 
-    if (plan.shouldPop) {
-      triggerAnimatedPop(s.width > 0 ? s.lastOffsetPx / s.width : 0, plan.durationMs, plan.easing);
-    } else {
-      const keys = getFrameKeys();
-      if (keys.length > 0) {
-        const topKey = keys[keys.length - 1];
-        const underKey = keys.length >= 2 ? keys[keys.length - 2] : null;
-        applyProgressState(topKey, underKey, s.width, 0, plan.durationMs, true, plan.easing);
-        snapTimerRef.current = window.setTimeout(() => {
-          snapTimerRef.current = null;
-          if (!swipeSessionRef.current && !isAnimatingPop()) {
-            settleStaticLayers(topKey, underKey);
-          }
-        }, plan.durationMs + 18);
+  const evaluateSettle = () => {
+    clearSettleTimer();
+    if (isTouching) return;
+
+    const curr = scroller.scrollLeft;
+    const maxLeft = getMaxLeft();
+
+    if (curr <= POP_CLOSE_THRESHOLD_PX) {
+      // 刚挂载进场尚未起跑且用户未打断、非程序化返回时，禁止把初始 scrollLeft=0 误判为已返回
+      if (isEntering() && !isProgrammaticPop()) {
+        return;
       }
+      onCommitPop();
+      return;
+    }
+
+    if (curr >= maxLeft - 2) {
+      onReachOpen();
+      if (dismissNotified) {
+        dismissNotified = false;
+        onDismissCancel();
+      }
+      return;
+    }
+
+    // 停在中间（极端情况）若曾提前切状态栏，待回弹后再确认
+    if (dismissNotified && curr >= maxLeft / 2) {
+      dismissNotified = false;
+      onDismissCancel();
     }
   };
 
-  viewport.addEventListener('touchstart', onTouchStart, { passive: false });
-  viewport.addEventListener('touchmove', onTouchMove, { passive: false });
-  window.addEventListener('touchend', finishDrag, { passive: true });
-  window.addEventListener('touchcancel', finishDrag, { passive: true });
+  const scheduleSettle = () => {
+    clearSettleTimer();
+    settleTimer = window.setTimeout(evaluateSettle, debounceMs);
+  };
+
+  const onTouchStart = () => {
+    isTouching = true;
+    if (scroller.scrollLeft > POP_CLOSE_THRESHOLD_PX) {
+      markUserInteracted();
+    }
+    clearSettleTimer();
+  };
+
+  const onTouchEndOrCancel = (e: TouchEvent) => {
+    if (e.touches && e.touches.length > 0) return;
+    isTouching = false;
+    const curr = scroller.scrollLeft;
+    if (curr <= POP_CLOSE_THRESHOLD_PX) {
+      // 用户慢拖至 0 停住再松手时浏览器可能不再派发 scroll/scrollend，立即结算
+      evaluateSettle();
+      return;
+    }
+    scheduleSettle();
+  };
+
+  const onScroll = () => {
+    const curr = scroller.scrollLeft;
+    const delta = curr - lastScrollLeft;
+    lastScrollLeft = curr;
+
+    if (isTouching && curr > POP_CLOSE_THRESHOLD_PX) {
+      markUserInteracted();
+    }
+
+    const maxLeft = getMaxLeft();
+    if (curr >= maxLeft - 2) {
+      onReachOpen();
+    }
+
+    if (useFallbackParallax) {
+      scheduleFallbackSync();
+    }
+
+    // 栈深为 1 时：手指已离开，滑过中线且继续朝 0 滚动，提前恢复红色状态栏
+    if (
+      isLastFrame() &&
+      !isTouching &&
+      !dismissNotified &&
+      !isEntering() &&
+      curr < maxLeft / 2 &&
+      delta < 0
+    ) {
+      dismissNotified = true;
+      onDismissStart();
+    }
+
+    if (!isTouching) {
+      scheduleSettle();
+    }
+  };
+
+  const onScrollEnd = () => {
+    evaluateSettle();
+  };
+
+  scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+  scroller.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+  scroller.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+  scroller.addEventListener('scroll', onScroll, { passive: true });
+  if (supportsScrollEnd) {
+    scroller.addEventListener('scrollend', onScrollEnd, { passive: true });
+  }
+
   return () => {
-    swipeSessionRef.current = null;
-    viewport.removeEventListener('touchstart', onTouchStart);
-    viewport.removeEventListener('touchmove', onTouchMove);
-    window.removeEventListener('touchend', finishDrag);
-    window.removeEventListener('touchcancel', finishDrag);
+    clearSettleTimer();
+    if (parallaxRaf !== null) {
+      window.cancelAnimationFrame(parallaxRaf);
+      parallaxRaf = null;
+    }
+    scroller.removeEventListener('touchstart', onTouchStart);
+    scroller.removeEventListener('touchend', onTouchEndOrCancel);
+    scroller.removeEventListener('touchcancel', onTouchEndOrCancel);
+    scroller.removeEventListener('scroll', onScroll);
+    if (supportsScrollEnd) {
+      scroller.removeEventListener('scrollend', onScrollEnd);
+    }
   };
 }

@@ -89,8 +89,6 @@ interface PlayerDetailSheetProps {
   managedByStack?: boolean;
   /** 当前帧是否位于栈顶 */
   isTopFrame?: boolean;
-  /** 进场平移过渡期：暂停内部双层毛玻璃并优先渲染首屏评论，保证 60/120fps 满帧零掉帧 */
-  isTransitioning?: boolean;
 }
 
 function appendShortTagToComposer(current: string, addition: string, maxLen = 240): string {
@@ -164,7 +162,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   onSelectMentionedUser,
   managedByStack = false,
   isTopFrame = true,
-  isTransitioning = false,
 }) => {
   const effectiveShowAiScout = showAiScout ?? aiAvailable;
   const effectiveShowAiCommentAssist = showAiCommentAssist ?? aiAvailable;
@@ -372,9 +369,16 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       const container = detailScrollRef.current;
       const targetEl = container?.querySelector<HTMLElement>(selector);
       if (targetEl) {
+        const commentCard = targetEl.closest<HTMLElement>('[data-comment-id]');
+        const revealEl = commentCard ?? targetEl;
+        const prevContentVisibility = revealEl.style.contentVisibility;
+        revealEl.style.contentVisibility = 'visible';
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         setHighlightedId(targetNodeId);
         clearHighlightTimer = window.setTimeout(() => {
+          if (revealEl.isConnected) {
+            revealEl.style.contentVisibility = prevContentVisibility;
+          }
           setHighlightedId((curr) => (curr === targetNodeId ? null : curr));
         }, 2350);
       }
@@ -430,10 +434,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     () => sortPlayerComments(effectiveComments, sortBy),
     [effectiveComments, sortBy],
   );
-  const renderedAllComments =
-    isTransitioning && !focusTarget && sortedAllComments.length > 8
-      ? sortedAllComments.slice(0, 8)
-      : sortedAllComments;
 
   const applyServerResult = (next: PlayerPatchResponse | BootstrapResponse) => {
     if ('patch' in next && next.patch && onPlayerPatch) {
@@ -1092,6 +1092,11 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       <article
         key={`${section}-${c.id}`}
         data-comment-id={section === 'all' ? c.id : undefined}
+        style={
+          section === 'all'
+            ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }
+            : undefined
+        }
         className={`py-2.5 first:pt-1.5 -mx-1.5 px-1.5 rounded-lg border-b border-[#F4F5F7] last:border-b-0 ${
           isCommentHighlighted ? 'comment-focus-highlight' : ''
         }`}
@@ -1472,7 +1477,9 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
         {/* Scrollable Content */}
         <div
           ref={detailScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll bg-white scroll-pt-12 sheet-scroll-layer"
+          className={`flex-1 min-h-0 overflow-y-auto overscroll-y-contain app-scroll bg-white scroll-pt-12 ${
+            managedByStack ? 'stack-detail-scroll' : 'sheet-scroll-layer'
+          }`}
         >
           {/* Ultra-Compact 园区红 Scorecard (maximizes visible comments above the fold) */}
           <section className="px-3 pt-1.5 pb-2 bg-white">
@@ -1641,7 +1648,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
                 </div>
 
                 <div className="px-3.5">
-                  {renderedAllComments.map((c) => renderCommentCard(c, 'all'))}
+                  {sortedAllComments.map((c) => renderCommentCard(c, 'all'))}
                 </div>
               </section>
             </>

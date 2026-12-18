@@ -180,11 +180,13 @@ function onEdgeTouchStart(e: TouchEvent): void {
   if (edgeClosing || overlayStack.length === 0 || e.touches.length !== 1) return;
   const t = e.touches[0];
   if (t.clientX > EDGE_ZONE_PX) return;
+  // 原生横向 scroll-snap 栈交由 WebKit 自身处理，不在边缘调用 preventDefault 阻断滚动
+  const backdrop = findTopDialog();
+  if (backdrop?.hasAttribute('data-native-stack-scroll')) return;
   // Blocks iOS native swipe-back animation (listener must be non-passive).
   if (e.cancelable) e.preventDefault();
   if (!overlayStack[overlayStack.length - 1].canClose()) return; // busy overlay: block native back, don't animate
 
-  const backdrop = findTopDialog();
   const pagePanel = backdrop?.matches('[data-overlay-page="true"]')
     ? backdrop
     : backdrop?.querySelector<HTMLElement>('[data-overlay-page="true"]') ?? null;

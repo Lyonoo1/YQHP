@@ -1171,6 +1171,10 @@ export default function App() {
     () => applyStatusBarColor('#C60100'),
     [applyStatusBarColor],
   );
+  const handlePlayerStackDismissCancel = useCallback(
+    () => applyStatusBarColor('#FFFFFF'),
+    [applyStatusBarColor],
+  );
   const summaryDigestOpen = Boolean(activeSummaryDigest);
   const playerBackLabelContext = useMemo(
     () => ({ highlightPostOpen, notificationsOpen, summaryDigestOpen }),
@@ -1808,6 +1812,7 @@ export default function App() {
             currentDate={data.currentDate}
             onPop={handleCloseSelectedPlayer}
             onDismissStart={handlePlayerStackDismissStart}
+            onDismissCancel={handlePlayerStackDismissCancel}
             homeParallaxRefs={homeParallaxRefs}
             enableHomeParallax={!highlightPostOpen && !notificationsOpen && !summaryDigestOpen}
             onClearTopFocusTarget={handleClearTopFocusTarget}

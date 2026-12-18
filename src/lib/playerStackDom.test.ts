@@ -1,133 +1,93 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  bindPlayerStackTouchGesture,
-  type StackLayerRegistry,
-  type SwipeSessionState,
+  applyFallbackParallax,
+  bindTopStackScroller,
+  clearFallbackElementStyles,
+  getScrollerMaxLeft,
+  SCROLL_SETTLE_DEBOUNCE_MS,
+  STACK_MAX_SCRIM_OPACITY,
+  STACK_PARALLAX_RATIO,
+  type FallbackParallaxTargets,
 } from './playerStackDom';
 
 type Listener = (event: unknown) => void;
 
 class MockElement {
   style: Record<string, string> = {};
-  parentElement: MockElement | null = null;
-  scrollWidth = 390;
-  clientWidth = 390;
-  scrollLeft = 0;
+  scrollWidth = 786;
+  clientWidth = 393;
+  scrollLeft = 393;
+  recordedOptions: Array<{ type: string; options?: AddEventListenerOptions | boolean }> = [];
   private listeners = new Map<string, Set<Listener>>();
-  private leftPx = 0;
-  private widthPx = 390;
 
-  constructor(leftPx = 0, widthPx = 390) {
-    this.leftPx = leftPx;
-    this.widthPx = widthPx;
-  }
-
-  setLeft(leftPx: number) {
-    this.leftPx = leftPx;
+  constructor(width = 393, scrollLeft = width) {
+    this.clientWidth = width;
+    this.scrollWidth = width * 2;
+    this.scrollLeft = scrollLeft;
   }
 
   getBoundingClientRect() {
     return {
-      left: this.leftPx,
-      width: this.widthPx,
+      left: 0,
       top: 0,
-      height: 844,
-      right: this.leftPx + this.widthPx,
-      bottom: 844,
-      x: this.leftPx,
+      width: this.clientWidth,
+      height: 852,
+      right: this.clientWidth,
+      bottom: 852,
+      x: 0,
       y: 0,
       toJSON: () => ({}),
     };
   }
 
-  closest() {
-    return null;
-  }
-
-  addEventListener(type: string, fn: Listener) {
+  addEventListener(type: string, fn: Listener, options?: AddEventListenerOptions | boolean) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type)!.add(fn);
+    this.recordedOptions.push({ type, options });
   }
 
   removeEventListener(type: string, fn: Listener) {
     this.listeners.get(type)?.delete(fn);
   }
 
-  dispatch(type: string, event: unknown) {
+  dispatch(type: string, event: unknown = {}) {
     for (const fn of Array.from(this.listeners.get(type) ?? [])) {
       fn(event);
     }
   }
 }
 
-function makeTouchEvent(
-  type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel',
-  x: number,
-  y: number,
-  target: unknown,
-  cancelable = true,
-) {
-  let prevented = false;
-  let stopped = false;
-  const touch = { identifier: 1, clientX: x, clientY: y };
-  return {
-    type,
-    target,
-    cancelable,
-    touches: type === 'touchend' || type === 'touchcancel' ? [] : [touch],
-    changedTouches: [touch],
-    preventDefault() {
-      prevented = true;
-    },
-    stopPropagation() {
-      stopped = true;
-    },
-    get defaultPrevented() {
-      return prevented;
-    },
-    get propagationStopped() {
-      return stopped;
-    },
-  };
-}
-
-function createHarness(options?: {
-  topLeftPx?: number;
-  isPushing?: boolean;
-  isSnappingBack?: boolean;
+function createScrollerHarness(options?: {
+  width?: number;
+  initialScrollLeft?: number;
+  supportsScrollEnd?: boolean;
+  isLastFrame?: boolean;
+  isEntering?: boolean;
+  isProgrammaticPop?: boolean;
+  useFallbackParallax?: boolean;
 }) {
-  const viewport = new MockElement(0, 390);
-  const topEl = new MockElement(options?.topLeftPx ?? 0, 390);
-  topEl.style.transform = 'none';
-  topEl.style.willChange = 'auto';
-  const commentNode = new MockElement(0, 390);
-  commentNode.parentElement = topEl;
+  const width = options?.width ?? 393;
+  const scroller = new MockElement(width, options?.initialScrollLeft ?? width);
+  const underEl = new MockElement(width, width);
+  const underScrim = new MockElement(width, 0);
+  const rootScrim = new MockElement(width, 0);
+  const homeHeader = new MockElement(width, 0);
+  const homeShell = new MockElement(width, 0);
 
-  const transformWrites: string[] = [];
-  const willChangeWrites: string[] = [];
-  const rawStyle = topEl.style;
-  topEl.style = new Proxy(rawStyle, {
-    set(target, prop, value) {
-      if (prop === 'transform') transformWrites.push(String(value));
-      if (prop === 'willChange') willChangeWrites.push(String(value));
-      target[String(prop)] = String(value);
-      return true;
-    },
-  });
+  let isLastFrame = options?.isLastFrame ?? true;
+  let isEntering = options?.isEntering ?? false;
+  let isProgrammaticPop = options?.isProgrammaticPop ?? false;
 
   const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
   let nextRafId = 1;
-  const windowListeners = new Map<string, Set<Listener>>();
-
-  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let nextTimerId = 1;
 
   const prevWindow = globalThis.window;
-  const prevElement = globalThis.Element;
-  const prevHTMLElement = globalThis.HTMLElement;
 
-  const mockWindow = {
-    innerWidth: 390,
+  const mockWindow: Record<string, unknown> = {
+    innerWidth: width,
     requestAnimationFrame(cb: FrameRequestCallback) {
       const id = nextRafId++;
       rafQueue.push({ id, cb });
@@ -137,79 +97,66 @@ function createHarness(options?: {
       const idx = rafQueue.findIndex((item) => item.id === id);
       if (idx >= 0) rafQueue.splice(idx, 1);
     },
-    setTimeout(fn: () => void, ms?: number) {
-      const id = globalThis.setTimeout(() => {
-        activeTimers.delete(id);
-        fn();
-      }, ms);
-      activeTimers.add(id);
+    setTimeout(fn: () => void, ms = 0) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
       return id;
     },
-    clearTimeout(id: ReturnType<typeof setTimeout>) {
-      activeTimers.delete(id);
-      globalThis.clearTimeout(id);
-    },
-    getComputedStyle: () => ({ overflowX: 'visible' }),
-    addEventListener(type: string, fn: Listener) {
-      if (!windowListeners.has(type)) windowListeners.set(type, new Set());
-      windowListeners.get(type)!.add(fn);
-    },
-    removeEventListener(type: string, fn: Listener) {
-      windowListeners.get(type)?.delete(fn);
+    clearTimeout(id: number) {
+      timers.delete(id);
     },
   };
+  if (options?.supportsScrollEnd ?? true) {
+    mockWindow.onscrollend = null;
+  }
 
   Object.defineProperty(globalThis, 'window', { value: mockWindow, configurable: true });
-  Object.defineProperty(globalThis, 'Element', { value: MockElement, configurable: true });
-  Object.defineProperty(globalThis, 'HTMLElement', { value: MockElement, configurable: true });
 
-  const layers: StackLayerRegistry = {
-    frameEls: new Map([['p1', topEl as unknown as HTMLDivElement]]),
-    frameScrims: new Map(),
-    rootScrim: null,
-    homeEls: [],
-  };
+  let reachOpenCalls = 0;
+  let dismissStartCalls = 0;
+  let dismissCancelCalls = 0;
+  let commitPopCalls = 0;
 
-  const swipeSessionRef: { current: SwipeSessionState | null } = { current: null };
-  const snapTimerRef: { current: number | null } = {
-    current: options?.isSnappingBack ? 99 : null,
-  };
-  let progressCalls = 0;
-  let popCalls = 0;
-  let settleCalls = 0;
-  let cancelTimersCalls = 0;
-  let cancelSnapCalls = 0;
-  const progressOffsets: number[] = [];
+  const getFallbackTargets = (): FallbackParallaxTargets =>
+    isLastFrame
+      ? {
+          underEl: null,
+          underScrim: null,
+          rootScrim: rootScrim as unknown as HTMLElement,
+          homeEls: [homeHeader as unknown as HTMLElement, homeShell as unknown as HTMLElement],
+        }
+      : {
+          underEl: underEl as unknown as HTMLElement,
+          underScrim: underScrim as unknown as HTMLElement,
+          rootScrim: rootScrim as unknown as HTMLElement,
+          homeEls: [],
+        };
 
-  const cleanup = bindPlayerStackTouchGesture({
-    viewport: viewport as unknown as HTMLElement,
-    getFrameKeys: () => ['p1'],
-    getLayers: () => layers,
-    isAnimatingPop: () => false,
-    isPushing: () => Boolean(options?.isPushing),
-    isSnappingBack: () => Boolean(options?.isSnappingBack),
-    hasHigherDialog: () => false,
-    swipeSessionRef,
-    snapTimerRef,
-    cancelSnapTimer: () => {
-      cancelSnapCalls += 1;
-      snapTimerRef.current = null;
+  const cleanup = bindTopStackScroller({
+    scroller: scroller as unknown as HTMLElement,
+    getMaxLeft: () => getScrollerMaxLeft(scroller as unknown as HTMLElement, null),
+    isLastFrame: () => isLastFrame,
+    isEntering: () => isEntering,
+    markUserInteracted: () => {
+      isEntering = false;
     },
-    settleStaticLayers: () => {
-      settleCalls += 1;
-      topEl.style.transform = 'none';
-      topEl.style.willChange = 'auto';
+    isProgrammaticPop: () => isProgrammaticPop,
+    useFallbackParallax: options?.useFallbackParallax ?? false,
+    getFallbackTargets,
+    onReachOpen: () => {
+      reachOpenCalls += 1;
+      isEntering = false;
     },
-    applyProgressState: (_top, _under, width, progress) => {
-      progressCalls += 1;
-      progressOffsets.push(Math.round(width * progress));
-      topEl.style.willChange = 'transform';
-      topEl.style.transform = `translate3d(${Math.round(width * progress)}px, 0, 0)`;
+    onDismissStart: () => {
+      dismissStartCalls += 1;
     },
-    triggerAnimatedPop: () => {
-      popCalls += 1;
+    onDismissCancel: () => {
+      dismissCancelCalls += 1;
     },
-  } as Parameters<typeof bindPlayerStackTouchGesture>[0]);
+    onCommitPop: () => {
+      commitPopCalls += 1;
+    },
+  });
 
   const flushRaf = () => {
     while (rafQueue.length > 0) {
@@ -218,133 +165,200 @@ function createHarness(options?: {
     }
   };
 
-  const dispatchWindow = (type: string, event: unknown) => {
-    for (const fn of Array.from(windowListeners.get(type) ?? [])) {
-      fn(event);
+  const flushTimers = () => {
+    for (const [id, entry] of Array.from(timers.entries())) {
+      timers.delete(id);
+      entry.fn();
     }
   };
 
   const teardown = () => {
     cleanup();
-    for (const id of activeTimers) globalThis.clearTimeout(id);
-    activeTimers.clear();
+    timers.clear();
     Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
-    Object.defineProperty(globalThis, 'Element', { value: prevElement, configurable: true });
-    Object.defineProperty(globalThis, 'HTMLElement', { value: prevHTMLElement, configurable: true });
   };
 
   return {
-    viewport,
-    commentNode,
-    topEl,
-    transformWrites,
-    willChangeWrites,
+    scroller,
+    underEl,
+    underScrim,
+    rootScrim,
+    homeHeader,
+    homeShell,
+    timers,
     flushRaf,
-    dispatchWindow,
-    teardown,
+    flushTimers,
+    setEntering: (v: boolean) => {
+      isEntering = v;
+    },
+    setProgrammaticPop: (v: boolean) => {
+      isProgrammaticPop = v;
+    },
+    setLastFrame: (v: boolean) => {
+      isLastFrame = v;
+    },
     stats: () => ({
-      progressCalls,
-      popCalls,
-      settleCalls,
-      cancelTimersCalls,
-      cancelSnapCalls,
-      progressOffsets,
+      reachOpenCalls,
+      dismissStartCalls,
+      dismissCancelCalls,
+      commitPopCalls,
     }),
+    teardown,
   };
 }
 
-test('vertical comment scroll must never call preventDefault or mutate topEl transform/willChange', () => {
-  const h = createHarness();
+test('bindTopStackScroller registers all listeners as passive so native scrolling is never blocked', () => {
+  const h = createScrollerHarness({ supportsScrollEnd: true });
   try {
-    const start = makeTouchEvent('touchstart', 180, 500, h.commentNode, true);
-    h.viewport.dispatch('touchstart', start);
-    assert.equal(start.defaultPrevented, false);
+    assert.ok(h.scroller.recordedOptions.length >= 5);
+    for (const rec of h.scroller.recordedOptions) {
+      assert.equal(
+        typeof rec.options === 'object' && rec.options?.passive,
+        true,
+        `listener ${rec.type} must be passive:true`,
+      );
+    }
+  } finally {
+    h.teardown();
+  }
+});
 
-    // Next animation frame fires while finger has just landed / barely moved
+test('scrollend commits pop only when finger is lifted and scrollLeft <= 1', () => {
+  const h = createScrollerHarness({ supportsScrollEnd: true, initialScrollLeft: 393 });
+  try {
+    h.scroller.dispatch('touchstart', { touches: [{}] });
+    h.scroller.scrollLeft = 0;
+    h.scroller.dispatch('scroll');
+    h.scroller.dispatch('scrollend');
+    assert.equal(h.stats().commitPopCalls, 0, 'must not pop while finger is still touching');
+
+    // Release finger while resting at 0 (no further scrollend emitted)
+    h.scroller.dispatch('touchend', { touches: [] });
+    assert.equal(h.stats().commitPopCalls, 1, 'releasing at scrollLeft <= 1 immediately commits pop');
+  } finally {
+    h.teardown();
+  }
+});
+
+test('fallback debounce (90ms) commits pop when scrollend is unsupported', () => {
+  const h = createScrollerHarness({ supportsScrollEnd: false, initialScrollLeft: 393 });
+  try {
+    h.scroller.dispatch('touchstart', { touches: [{}] });
+    h.scroller.scrollLeft = 180;
+    h.scroller.dispatch('scroll');
+    h.scroller.dispatch('touchend', { touches: [] });
+
+    h.scroller.scrollLeft = 0.5;
+    h.scroller.dispatch('scroll');
+    assert.equal(h.stats().commitPopCalls, 0);
+    const pending = Array.from(h.timers.values());
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].ms, SCROLL_SETTLE_DEBOUNCE_MS);
+
+    h.flushTimers();
+    assert.equal(h.stats().commitPopCalls, 1);
+  } finally {
+    h.teardown();
+  }
+});
+
+test('initial mount at scrollLeft=0 during enter animation must NOT prematurely pop', () => {
+  const h = createScrollerHarness({
+    supportsScrollEnd: true,
+    initialScrollLeft: 0,
+    isEntering: true,
+  });
+  try {
+    // Double-tap landing before scrollTo starts must not cancel entering protection
+    h.scroller.dispatch('touchstart', { touches: [{}] });
+    h.scroller.dispatch('touchend', { touches: [] });
+    h.scroller.dispatch('scrollend');
+    assert.equal(h.stats().commitPopCalls, 0);
+
+    // Programmatic pop during enter DOES commit
+    h.setProgrammaticPop(true);
+    h.scroller.dispatch('scrollend');
+    assert.equal(h.stats().commitPopCalls, 1);
+  } finally {
+    h.teardown();
+  }
+});
+
+test('single-frame swipe fires onDismissStart past midpoint toward 0 and onDismissCancel on snap back to W', () => {
+  const h = createScrollerHarness({
+    width: 390,
+    initialScrollLeft: 390,
+    supportsScrollEnd: true,
+    isLastFrame: true,
+  });
+  try {
+    h.scroller.dispatch('touchstart', { touches: [{}] });
+    h.scroller.scrollLeft = 180;
+    h.scroller.dispatch('scroll');
+    assert.equal(h.stats().dismissStartCalls, 0, 'do not restore red bar while finger still down');
+
+    h.scroller.dispatch('touchend', { touches: [] });
+    // Inertial scroll continues toward 0 past midpoint
+    h.scroller.scrollLeft = 150;
+    h.scroller.dispatch('scroll');
+    assert.equal(h.stats().dismissStartCalls, 1);
+
+    // Further frames toward 0 must not duplicate onDismissStart
+    h.scroller.scrollLeft = 120;
+    h.scroller.dispatch('scroll');
+    assert.equal(h.stats().dismissStartCalls, 1);
+
+    // User catches and snaps back to open (W)
+    h.scroller.scrollLeft = 390;
+    h.scroller.dispatch('scroll');
+    h.scroller.dispatch('scrollend');
+    assert.equal(h.stats().dismissCancelCalls, 1);
+    assert.equal(h.stats().commitPopCalls, 0);
+  } finally {
+    h.teardown();
+  }
+});
+
+test('fallback parallax writes unrounded fractional px in rAF and clears cleanly', () => {
+  const h = createScrollerHarness({
+    width: 393,
+    initialScrollLeft: 393,
+    useFallbackParallax: true,
+    isLastFrame: true,
+  });
+  try {
+    h.scroller.scrollLeft = 196.5;
+    h.scroller.dispatch('scroll');
     h.flushRaf();
 
-    // Natural one-handed thumb start often drifts +3px right before accelerating vertically
-    const move1 = makeTouchEvent('touchmove', 184, 499, h.commentNode, true);
-    h.viewport.dispatch('touchmove', move1);
+    const expectedPx = 393 * STACK_PARALLAX_RATIO * 0.5;
+    assert.equal(h.homeHeader.style.transform, `translate3d(${expectedPx}px, 0, 0)`);
+    assert.equal(h.homeShell.style.transform, `translate3d(${expectedPx}px, 0, 0)`);
+    assert.equal(h.rootScrim.style.opacity, String(STACK_MAX_SCRIM_OPACITY * 0.5));
+
+    // Also test stacked under-frame mode directly
+    applyFallbackParallax(
+      {
+        underEl: h.underEl as unknown as HTMLElement,
+        underScrim: h.underScrim as unknown as HTMLElement,
+        rootScrim: h.rootScrim as unknown as HTMLElement,
+        homeEls: [h.homeHeader as unknown as HTMLElement],
+      },
+      393,
+      393,
+    );
     assert.equal(
-      move1.defaultPrevented,
-      false,
-      'early jitter touchmove must NOT call preventDefault (would permanently kill native vertical scroll)',
+      h.underEl.style.transform,
+      `translate3d(${393 * STACK_PARALLAX_RATIO}px, 0, 0)`,
     );
+    assert.equal(h.underScrim.style.opacity, String(STACK_MAX_SCRIM_OPACITY));
 
-    const move2 = makeTouchEvent('touchmove', 185, 486, h.commentNode, true);
-    h.viewport.dispatch('touchmove', move2);
-    assert.equal(move2.defaultPrevented, false);
-
-    const end = makeTouchEvent('touchend', 185, 420, h.commentNode, true);
-    h.dispatchWindow('touchend', end);
-
-    assert.deepEqual(
-      h.transformWrites,
-      [],
-      'vertical scrolling must NOT promote/demote topEl transform mid-touch',
+    clearFallbackElementStyles(
+      [h.underEl as unknown as HTMLElement],
+      [h.underScrim as unknown as HTMLElement],
     );
-    assert.deepEqual(
-      h.willChangeWrites,
-      [],
-      'vertical scrolling must NOT toggle topEl willChange mid-touch',
-    );
-    assert.equal(h.stats().progressCalls, 0);
-  } finally {
-    h.teardown();
-  }
-});
-
-test('touching comments while push-in animation is finishing must NOT lock horizontal drag', () => {
-  const h = createHarness({ topLeftPx: 28, isPushing: true });
-  try {
-    const start = makeTouchEvent('touchstart', 190, 520, h.commentNode, true);
-    h.viewport.dispatch('touchstart', start);
-    assert.equal(start.defaultPrevented, false);
-
-    const move = makeTouchEvent('touchmove', 190, 480, h.commentNode, true);
-    h.viewport.dispatch('touchmove', move);
-    assert.equal(
-      move.defaultPrevented,
-      false,
-      'touching during push-in must NOT engage caughtMidFlight and block vertical scroll',
-    );
-    assert.equal(h.stats().progressCalls, 0);
-  } finally {
-    h.teardown();
-  }
-});
-
-test('once browser has committed to native scroll (cancelable=false), swipe must NOT hijack gesture', () => {
-  const h = createHarness();
-  try {
-    h.viewport.dispatch('touchstart', makeTouchEvent('touchstart', 180, 500, h.commentNode, true));
-    const move = makeTouchEvent('touchmove', 200, 498, h.commentNode, false);
-    h.viewport.dispatch('touchmove', move);
-    assert.equal(h.stats().progressCalls, 0);
-    assert.deepEqual(h.transformWrites, []);
-  } finally {
-    h.teardown();
-  }
-});
-
-test('explicit mid-screen horizontal swipe-back still engages smoothly from 0px and triggers pop', () => {
-  const h = createHarness();
-  try {
-    h.viewport.dispatch('touchstart', makeTouchEvent('touchstart', 120, 420, h.commentNode, true));
-    const lockMove = makeTouchEvent('touchmove', 132, 422, h.commentNode, true);
-    h.viewport.dispatch('touchmove', lockMove);
-    assert.equal(lockMove.defaultPrevented, true);
-
-    const dragMove = makeTouchEvent('touchmove', 280, 424, h.commentNode, true);
-    h.viewport.dispatch('touchmove', dragMove);
-    assert.equal(dragMove.defaultPrevented, true);
-
-    h.dispatchWindow('touchend', makeTouchEvent('touchend', 280, 424, h.commentNode, true));
-
-    assert.equal(h.stats().progressOffsets[0], 0, 'first engaged frame starts cleanly at 0px');
-    assert.ok(h.stats().progressOffsets[1] >= 140);
-    assert.equal(h.stats().popCalls, 1);
+    assert.equal(h.underEl.style.transform, '');
+    assert.equal(h.underScrim.style.opacity, '');
   } finally {
     h.teardown();
   }

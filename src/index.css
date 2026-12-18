@@ -308,6 +308,77 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   -webkit-overflow-scrolling: touch;
 }
 
+/* 球员详情栈原生横向 scroll-snap 容器 */
+.stack-scroller {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: none; /* 停在 W 时继续左滑，不出现橡皮筋 */
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.stack-scroller::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.stack-scroller > * {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+/* 详情页被栈托管时的内容滚动区：不设 touch-action: pan-y，让横向手势自然穿透给外层 .stack-scroller */
+.stack-detail-scroll {
+  contain: layout style;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 当前 top frame 的 scroller 带上时间线名字 */
+.stack-scroller[data-top='true'] {
+  scroll-timeline: --stack-top x;
+}
+
+html[data-player-stack='open'] {
+  timeline-scope: --stack-top;
+}
+
+@supports (animation-timeline: scroll()) and (timeline-scope: --stack-top) {
+  /* 时间线进度：scrollLeft 0 → 0%（已返回），W → 100%（top 完全展开） */
+  .stack-under-parallax,
+  html[data-player-stack='open'] .stack-home-parallax {
+    animation: stack-under-parallax linear both;
+    animation-timeline: --stack-top;
+  }
+
+  .stack-under-scrim {
+    animation: stack-under-scrim linear both;
+    animation-timeline: --stack-top;
+  }
+}
+
+@keyframes stack-under-parallax {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-26%, 0, 0);
+  }
+}
+
+@keyframes stack-under-scrim {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.13;
+  }
+}
+
 /* Pure Hupu Crimson top-half silk mist dissolving seamlessly into crisp white */
 .ai-sheet-aurora {
   background-color: #ffffff;
