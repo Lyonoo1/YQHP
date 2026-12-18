@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useHighlightPostComments } from '../../hooks/useHighlightPostComments';
 import { getHighlightsBasePath, highlightsApi } from '../../lib/highlightsApi';
 import { usePageView } from '../../lib/track';
-import { useOverlayBackGuard } from '../../lib/useOverlayBackGuard';
 import { COMMENT_IMAGE_MAX_COUNT } from '../../shared/commentImageRules';
 import { buildHighlightMediaUrl, HIGHLIGHT_COMMENT_MAX_LEN } from '../../shared/highlightsRules';
 import type { MentionCandidate } from '../../shared/mentionRules';
 import type { HighlightPostRecord, PublicPlayer } from '../../shared/types';
 import { UnifiedCommentComposerSheet } from '../composer/UnifiedCommentComposerSheet';
+import { NativeSwipeSheet } from '../NativeSwipeSheet';
 import { HighlightDeleteConfirmSheet } from './HighlightDeleteConfirmSheet';
 import { HighlightVideoCommentsSheet } from './HighlightVideoCommentsSheet';
 import {
@@ -80,10 +79,7 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastWheelRef = useRef(0);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
-  useOverlayBackGuard(open, () => onCloseRef.current());
   usePageView('sheet_highlight_video_feed', { pageType: 'sheet', active: open });
 
   const activePost = effectivePosts[postIndex] ?? initialPost ?? null;
@@ -206,83 +202,8 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
     }
   };
 
-  const page = (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="集锦视频流"
-      data-testid="highlight-video-feed-sheet"
-      onTouchStart={(e) => {
-        const t = e.touches[0];
-        if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
-      }}
-      onTouchEnd={(e) => {
-        const start = touchStartRef.current;
-        touchStartRef.current = null;
-        const t = e.changedTouches[0];
-        if (!start || !t || commentsOpen || commentState.composerOpen) return;
-        const dx = t.clientX - start.x;
-        const dy = t.clientY - start.y;
-        if (Math.abs(dy) > 68 && Math.abs(dy) > Math.abs(dx) * 1.4) {
-          switchPost(dy < 0 ? 1 : -1);
-        }
-      }}
-      onWheel={(e) => {
-        if (commentsOpen || commentState.composerOpen || Math.abs(e.deltaY) < 42) return;
-        const now = Date.now();
-        if (now - lastWheelRef.current < 420) return;
-        lastWheelRef.current = now;
-        switchPost(e.deltaY > 0 ? 1 : -1);
-      }}
-      className="fixed inset-0 z-[65] bg-black/70 flex justify-center overflow-hidden"
-    >
-      <div
-        data-overlay-page="true"
-        className="relative w-full max-w-[480px] h-full bg-black flex flex-col overflow-hidden shadow-[-12px_0_28px_rgba(0,0,0,0.35)]"
-      >
-        <HighlightVideoTopBar
-          muted={muted}
-          hasActions={canEdit || canDelete || canPin}
-          onClose={onClose}
-          onToggleMute={() => setMuted((m) => !m)}
-          onOpenShare={() => onOpenShare(activePost)}
-          onOpenActions={() => setActionsOpen(true)}
-        />
-
-        <div className="relative flex-1 min-h-0">
-          {primaryVideo && (
-            <XiaohongshuVideoPlayer
-              key={primaryVideo.id}
-              media={primaryVideo}
-              isActive={open && !confirmDeleteOpen}
-              muted={muted}
-              onMutedFallback={() => setMuted(true)}
-            />
-          )}
-
-          <HighlightVideoBottomOverlay
-            post={activePost}
-            expandedText={expandedText}
-            mentionCandidates={mentionCandidates}
-            onToggleExpand={() => setExpandedText((v) => !v)}
-            onOpenAuthor={onOpenMentionedUser}
-            onOpenMentionedUser={onOpenMentionedUser}
-          />
-        </div>
-
-        <HighlightVideoBottomBar
-          likedByMe={activePost.likedByMe}
-          likeCount={activePost.likeCount}
-          commentCount={activePost.commentCount}
-          onOpenComposer={() => commentState.openComposer(null)}
-          onToggleLike={() => void handleToggleLike()}
-          onOpenComments={() => {
-            if (activePost.commentCount === 0) commentState.openComposer(null);
-            else setCommentsOpen(true);
-          }}
-        />
-      </div>
-
+  const modals = (
+    <>
       <input
         ref={fileInputRef}
         type="file"
@@ -383,8 +304,87 @@ export const HighlightVideoFeedSheet: React.FC<HighlightVideoFeedSheetProps> = (
         onCancel={() => setConfirmDeleteOpen(false)}
         onConfirm={() => void handleConfirmDelete()}
       />
-    </div>
+    </>
   );
 
-  return createPortal(page, document.body);
+  return (
+    <NativeSwipeSheet
+      open={open && Boolean(activePost)}
+      zIndexClass="z-[65]"
+      ariaLabel="集锦视频流"
+      dataTestId="highlight-video-feed-sheet"
+      pageBgClass="bg-black"
+      pageBorderClass=""
+      onClose={onClose}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
+      }}
+      onTouchEnd={(e) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        const t = e.changedTouches[0];
+        if (!start || !t || commentsOpen || commentState.composerOpen) return;
+        const dx = t.clientX - start.x;
+        const dy = t.clientY - start.y;
+        if (Math.abs(dy) > 68 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+          switchPost(dy < 0 ? 1 : -1);
+        }
+      }}
+      onWheel={(e) => {
+        if (commentsOpen || commentState.composerOpen || Math.abs(e.deltaY) < 42) return;
+        const now = Date.now();
+        if (now - lastWheelRef.current < 420) return;
+        lastWheelRef.current = now;
+        switchPost(e.deltaY > 0 ? 1 : -1);
+      }}
+      portals={modals}
+    >
+      {({ triggerClose }) => (
+        <div className="relative w-full h-full bg-black flex flex-col overflow-hidden">
+          <HighlightVideoTopBar
+            muted={muted}
+            hasActions={canEdit || canDelete || canPin}
+            onClose={triggerClose}
+            onToggleMute={() => setMuted((m) => !m)}
+            onOpenShare={() => onOpenShare(activePost)}
+            onOpenActions={() => setActionsOpen(true)}
+          />
+
+          <div className="relative flex-1 min-h-0">
+            {primaryVideo && (
+              <XiaohongshuVideoPlayer
+                key={primaryVideo.id}
+                media={primaryVideo}
+                isActive={open && !confirmDeleteOpen}
+                muted={muted}
+                onMutedFallback={() => setMuted(true)}
+              />
+            )}
+
+            <HighlightVideoBottomOverlay
+              post={activePost}
+              expandedText={expandedText}
+              mentionCandidates={mentionCandidates}
+              onToggleExpand={() => setExpandedText((v) => !v)}
+              onOpenAuthor={onOpenMentionedUser}
+              onOpenMentionedUser={onOpenMentionedUser}
+            />
+          </div>
+
+          <HighlightVideoBottomBar
+            likedByMe={activePost.likedByMe}
+            likeCount={activePost.likeCount}
+            commentCount={activePost.commentCount}
+            onOpenComposer={() => commentState.openComposer(null)}
+            onToggleLike={() => void handleToggleLike()}
+            onOpenComments={() => {
+              if (activePost.commentCount === 0) commentState.openComposer(null);
+              else setCommentsOpen(true);
+            }}
+          />
+        </div>
+      )}
+    </NativeSwipeSheet>
+  );
 };

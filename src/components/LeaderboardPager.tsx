@@ -17,11 +17,10 @@ interface LeaderboardPagerProps {
 }
 
 /**
- * 苹果原生 TabView(.page) 三页水平分页容器（热度榜 / 集锦锐评 / 周票选）：
- * - 三页横向并排 1:1 跟手滑动，顶部白色胶囊实时跟随进度；
- * - 每个子 Tab 拥有独立满屏垂直滚动槽，自动保留各自滚动位置；
- * - 无数据时底部空白区 100% 覆盖在手势容器内，整屏任意位置皆可流畅左右滑动；
- * - 首屏懒激活 + 手指拖动瞬间预挂载相邻页，兼顾冷启动速度与滑出即见内容。
+ * 原生横向 scroll-snap 驱动的三页水平分页容器（热度榜 / 集锦锐评 / 周票选）：
+ * - 三页由 WebKit 原生横向滚动 120Hz 跟手驱动，每次滑动严格翻一页且首尾无橡皮筋；
+ * - 顶部白色胶囊与文字红白渐变通过 CSS scroll-timeline（不支持时 passive rAF 降级）同步；
+ * - 每个子 Tab 拥有独立满屏垂直滚动槽，自动保留各自滚动位置。
  */
 export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
   activeTab,
@@ -34,15 +33,9 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
   renderHighlightsPane,
   renderVotePane,
 }) => {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const heatScrollRef = useRef<HTMLDivElement | null>(null);
   const voteScrollRef = useRef<HTMLDivElement | null>(null);
-  const paneRefs = useRef<ReadonlyArray<React.RefObject<HTMLDivElement | null>>>([
-    heatScrollRef,
-    highlightsScrollRef,
-    voteScrollRef,
-  ]);
 
   const [mountedTabs, setMountedTabs] = useState<Record<LeaderboardTabKey, boolean>>(() => ({
     heat: activeTab === 'heat',
@@ -68,10 +61,8 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
   }, []);
 
   useLeaderboardTabSwipe({
-    viewportRef,
-    trackRef,
+    scrollerRef,
     indicatorRef,
-    paneRefs: paneRefs.current,
     activeTab,
     onSwitchTab,
     onRevealTab: handleRevealTab,
@@ -94,50 +85,41 @@ export const LeaderboardPager: React.FC<LeaderboardPagerProps> = ({
 
   return (
     <div
-      ref={viewportRef}
+      ref={scrollerRef}
       data-testid="leaderboard-swipe-container"
-      className="relative flex-1 w-full h-full min-h-0 overflow-hidden touch-pan-y"
+      data-disabled={disabled ? 'true' : undefined}
+      className="lb-pager-scroller relative flex-1 w-full h-full min-h-0"
     >
+      {/* 槽位 0：热度榜 / 高分榜 */}
       <div
-        ref={trackRef}
-        data-testid="leaderboard-pager-track"
-        className="flex w-full h-full"
+        ref={heatScrollRef}
+        aria-hidden={activeTab !== 'heat'}
+        style={{ contain: 'layout style' }}
+        className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain stack-detail-scroll flex flex-col"
       >
-        {/* 槽位 0：热度榜 / 高分榜 */}
-        <div
-          ref={heatScrollRef}
-          aria-hidden={activeTab !== 'heat'}
-          style={{ contain: 'layout paint style' }}
-          className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain flex flex-col"
-        >
-          <div className="flex-1 min-h-0">
-            {mountedTabs.heat ? renderHeatPane() : null}
-          </div>
-        </div>
+        <div className="flex-1 min-h-0">{mountedTabs.heat ? renderHeatPane() : null}</div>
+      </div>
 
-        {/* 槽位 1：集锦锐评（满屏独立滚槽，无数据时底部大面积空白同样可滑） */}
-        <div
-          ref={highlightsScrollRef}
-          aria-hidden={activeTab !== 'highlights'}
-          style={{ contain: 'layout paint style' }}
-          className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-none flex flex-col bg-[#F5F5F7]"
-        >
-          <div className="flex-1 flex flex-col min-h-0">
-            {mountedTabs.highlights ? renderHighlightsPane() : null}
-          </div>
+      {/* 槽位 1：集锦锐评（满屏独立滚槽，无数据时底部大面积空白同样可滑） */}
+      <div
+        ref={highlightsScrollRef}
+        aria-hidden={activeTab !== 'highlights'}
+        style={{ contain: 'layout style' }}
+        className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-none stack-detail-scroll flex flex-col bg-[#F5F5F7]"
+      >
+        <div className="flex-1 flex flex-col min-h-0">
+          {mountedTabs.highlights ? renderHighlightsPane() : null}
         </div>
+      </div>
 
-        {/* 槽位 2：周票选 */}
-        <div
-          ref={voteScrollRef}
-          aria-hidden={activeTab !== 'vote'}
-          style={{ contain: 'layout paint style' }}
-          className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain flex flex-col"
-        >
-          <div className="flex-1 min-h-0">
-            {mountedTabs.vote ? renderVotePane() : null}
-          </div>
-        </div>
+      {/* 槽位 2：周票选 */}
+      <div
+        ref={voteScrollRef}
+        aria-hidden={activeTab !== 'vote'}
+        style={{ contain: 'layout style' }}
+        className="w-full h-full shrink-0 overflow-y-auto app-scroll overscroll-y-contain stack-detail-scroll flex flex-col"
+      >
+        <div className="flex-1 min-h-0">{mountedTabs.vote ? renderVotePane() : null}</div>
       </div>
     </div>
   );

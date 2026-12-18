@@ -64,6 +64,7 @@ function createScrollerHarness(options?: {
   supportsScrollEnd?: boolean;
   isLastFrame?: boolean;
   isEntering?: boolean;
+  requireFreshInteraction?: boolean;
   isProgrammaticPop?: boolean;
   useFallbackParallax?: boolean;
 }) {
@@ -137,6 +138,7 @@ function createScrollerHarness(options?: {
     getMaxLeft: () => getScrollerMaxLeft(scroller as unknown as HTMLElement, null),
     isLastFrame: () => isLastFrame,
     isEntering: () => isEntering,
+    requireFreshInteraction: options?.requireFreshInteraction ?? false,
     markUserInteracted: () => {
       isEntering = false;
     },
@@ -210,7 +212,7 @@ function createScrollerHarness(options?: {
 test('bindTopStackScroller registers all listeners as passive so native scrolling is never blocked', () => {
   const h = createScrollerHarness({ supportsScrollEnd: true });
   try {
-    assert.ok(h.scroller.recordedOptions.length >= 5);
+    assert.ok(h.scroller.recordedOptions.length >= 6);
     for (const rec of h.scroller.recordedOptions) {
       assert.equal(
         typeof rec.options === 'object' && rec.options?.passive,
@@ -218,6 +220,29 @@ test('bindTopStackScroller registers all listeners as passive so native scrollin
         `listener ${rec.type} must be passive:true`,
       );
     }
+  } finally {
+    h.teardown();
+  }
+});
+
+test('re-exposed under frame with requireFreshInteraction ignores stale scrollend until a fresh touch or programmatic pop', () => {
+  const h = createScrollerHarness({
+    supportsScrollEnd: true,
+    initialScrollLeft: 0,
+    requireFreshInteraction: true,
+  });
+  try {
+    // Stale scroll/scrollend right after upper frame pops must NOT cascade-pop the underlying frame
+    h.scroller.dispatch('scroll');
+    h.scroller.dispatch('scrollend');
+    assert.equal(h.stats().commitPopCalls, 0);
+
+    // A fresh user touch swipe to 0 DOES commit pop
+    h.scroller.scrollLeft = 393;
+    h.scroller.dispatch('touchstart', { touches: [{}] });
+    h.scroller.scrollLeft = 0;
+    h.scroller.dispatch('touchend', { touches: [] });
+    assert.equal(h.stats().commitPopCalls, 1);
   } finally {
     h.teardown();
   }

@@ -11,6 +11,7 @@ import {
   supportsScrollDrivenStack,
   type FallbackParallaxTargets,
 } from '../lib/playerStackDom';
+import { isWithinNativeStackPopCooldown, markNativeStackPop } from '../lib/useOverlayBackGuard';
 
 const PROGRAMMATIC_POP_SAFETY_MS = 650;
 
@@ -124,6 +125,7 @@ export function usePlayerStackScroller({
       if (enteringKeyRef.current === key) enteringKeyRef.current = null;
       clearPopSafetyTimer();
       cancelEnterRaf();
+      markNativeStackPop();
 
       if (keys.length === 1) {
         onDismissStartRef.current?.();
@@ -141,6 +143,7 @@ export function usePlayerStackScroller({
   );
 
   const canBackGuardClose = useCallback(() => {
+    if (isWithinNativeStackPopCooldown()) return false;
     const keys = frameKeysRef.current;
     const topKey = keys[keys.length - 1] ?? null;
     if (!topKey) return false;
@@ -329,6 +332,7 @@ export function usePlayerStackScroller({
       getMaxLeft: () => getScrollerMaxLeft(scroller, viewportRef.current),
       isLastFrame: () => frameKeysRef.current.length === 1,
       isEntering: () => enteringKeyRef.current === topKey,
+      requireFreshInteraction: true,
       markUserInteracted: () => {
         if (enteringKeyRef.current === topKey) {
           enteringKeyRef.current = null;

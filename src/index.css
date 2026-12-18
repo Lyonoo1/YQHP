@@ -338,19 +338,55 @@ input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
   -webkit-overflow-scrolling: touch;
 }
 
+/* 热度榜三页原生横向 scroll-snap 容器（每次严格翻一页，首尾无橡皮筋） */
+.lb-pager-scroller {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  scroll-timeline: --lb-pager x;
+}
+
+.lb-pager-scroller::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.lb-pager-scroller > * {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.lb-pager-scroller[data-disabled='true'] {
+  overflow-x: hidden;
+}
+
 /* 当前 top frame 的 scroller 带上时间线名字 */
 .stack-scroller[data-top='true'] {
   scroll-timeline: --stack-top x;
 }
 
-html[data-player-stack='open'] {
-  timeline-scope: --stack-top;
+.sheet-scroller[data-top='true'] {
+  scroll-timeline: --sheet-top x;
+}
+
+/* 三条滚动时间线统一提升作用域到 html，避免后写覆盖先写 */
+html[data-player-stack='open'],
+html[data-swipe-sheet='open'],
+html[data-lb-pager='open'] {
+  timeline-scope: --stack-top, --sheet-top, --lb-pager;
 }
 
 @supports (animation-timeline: scroll()) and (timeline-scope: --stack-top) {
-  /* 时间线进度：scrollLeft 0 → 0%（已返回），W → 100%（top 完全展开） */
+  /* 球员详情栈时间线：scrollLeft 0 → 0%（已返回），W → 100%（top 完全展开） */
   .stack-under-parallax,
-  html[data-player-stack='open'] .stack-home-parallax {
+  html[data-player-stack='open'] .stack-home-parallax,
+  html[data-player-stack='open'] .swipe-sheet-under-target {
     animation: stack-under-parallax linear both;
     animation-timeline: --stack-top;
   }
@@ -358,6 +394,51 @@ html[data-player-stack='open'] {
   .stack-under-scrim {
     animation: stack-under-scrim linear both;
     animation-timeline: --stack-top;
+  }
+
+  /* 集锦单层原生侧滑页时间线：与球员详情栈互不冲突 */
+  .sheet-under-scrim {
+    animation: stack-under-scrim linear both;
+    animation-timeline: --sheet-top;
+  }
+
+  @media (max-width: 500px) {
+    html[data-swipe-sheet='open']:not([data-player-stack='open']) [data-home-parallax='true'] {
+      animation: stack-under-parallax linear both;
+      animation-timeline: --sheet-top;
+    }
+  }
+
+  /* 热度榜 3-Tab 顶部白色胶囊与文字红白渐变（120Hz 原生合成驱动） */
+  html[data-lb-pager='open'] .lb-tab-indicator {
+    transition: none;
+    animation: lb-indicator-slide linear both;
+    animation-timeline: --lb-pager;
+  }
+
+  html[data-lb-pager='open'] .lb-tab-btn {
+    transition: none;
+  }
+
+  html[data-lb-pager='open'] .lb-tab-btn[data-tab-index='0'] {
+    animation: lb-tab-color-0 linear both;
+    animation-timeline: --lb-pager;
+  }
+
+  html[data-lb-pager='open'] .lb-tab-btn[data-tab-index='1'] {
+    animation: lb-tab-color-1 linear both;
+    animation-timeline: --lb-pager;
+  }
+
+  html[data-lb-pager='open'] .lb-tab-btn[data-tab-index='2'] {
+    animation: lb-tab-color-2 linear both;
+    animation-timeline: --lb-pager;
+  }
+
+  html[data-lb-pager='open'] .lb-tab-badge {
+    transition: none;
+    animation: lb-tab-badge-1 linear both;
+    animation-timeline: --lb-pager;
   }
 }
 
@@ -376,6 +457,63 @@ html[data-player-stack='open'] {
   }
   to {
     opacity: 0.13;
+  }
+}
+
+@keyframes lb-indicator-slide {
+  from {
+    transform: translate3d(0%, 0, 0);
+  }
+  to {
+    transform: translate3d(200%, 0, 0);
+  }
+}
+
+@keyframes lb-tab-color-0 {
+  0% {
+    color: #C60100;
+    font-weight: 600;
+  }
+  50%,
+  100% {
+    color: rgba(255, 255, 255, 0.9);
+    font-weight: 500;
+  }
+}
+
+@keyframes lb-tab-color-1 {
+  0%,
+  100% {
+    color: rgba(255, 255, 255, 0.9);
+    font-weight: 500;
+  }
+  50% {
+    color: #C60100;
+    font-weight: 600;
+  }
+}
+
+@keyframes lb-tab-color-2 {
+  0%,
+  50% {
+    color: rgba(255, 255, 255, 0.9);
+    font-weight: 500;
+  }
+  100% {
+    color: #C60100;
+    font-weight: 600;
+  }
+}
+
+@keyframes lb-tab-badge-1 {
+  0%,
+  100% {
+    background-color: #ffffff;
+    color: #C60100;
+  }
+  50% {
+    background-color: #C60100;
+    color: #ffffff;
   }
 }
 

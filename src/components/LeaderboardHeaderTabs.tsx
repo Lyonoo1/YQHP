@@ -39,9 +39,9 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
         ref={indicatorRef}
         aria-hidden="true"
         style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
-        className="pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        className="lb-tab-indicator pointer-events-none absolute inset-y-[2.5px] left-[2.5px] w-[calc((100%-5px)/3)] rounded-full bg-white shadow-[0_1px_3px_rgba(120,0,0,0.18),0_0.5px_1px_rgba(0,0,0,0.08)] transition-transform duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
       />
-      {LEADERBOARD_SWIPE_TABS.map((tabKey) => {
+      {LEADERBOARD_SWIPE_TABS.map((tabKey, idx) => {
         const active = activeTab === tabKey;
         const showBadge = tabKey === 'highlights' && unreadHighlightsCount > 0;
         const label = TAB_LABELS[tabKey];
@@ -51,6 +51,7 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
             type="button"
             role="tab"
             data-testid={`leaderboard-tab-${tabKey}`}
+            data-tab-index={idx}
             aria-selected={active}
             aria-label={showBadge ? `${label}，${unreadHighlightsCount}条新集锦` : label}
             onClick={() => {
@@ -63,7 +64,7 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
               }
               onSelectTab(tabKey);
             }}
-            className={`relative z-10 h-full rounded-full text-[11.5px] sm:text-[12px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
+            className={`lb-tab-btn relative z-10 h-full rounded-full text-[11.5px] sm:text-[12px] leading-none transition-colors duration-200 whitespace-nowrap px-1 flex items-center justify-center ${
               active
                 ? 'text-[#C60100] font-semibold'
                 : 'text-white/90 hover:text-white font-medium'
@@ -74,7 +75,7 @@ export const LeaderboardHeaderTabs: React.FC<LeaderboardHeaderTabsProps> = ({
               <span
                 data-testid="leaderboard-highlights-unread-badge"
                 aria-hidden="true"
-                className={`pointer-events-none absolute -top-1.5 right-0 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold leading-4 text-center tabular-nums shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-colors ${
+                className={`lb-tab-badge pointer-events-none absolute -top-1.5 right-0 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold leading-4 text-center tabular-nums shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-colors ${
                   active
                     ? 'bg-[#C60100] text-white ring-[1.5px] ring-white'
                     : 'bg-white text-[#C60100] ring-[1.5px] ring-[#C60100]'

@@ -1,57 +1,29 @@
 import { startTransition, useEffect, useLayoutEffect, useRef } from 'react';
 import {
-  computeSwipeDragOffset,
-  computeSwipeReleaseVelocity,
-  computeTabIndicatorProgress,
-  getAdjacentLeaderboardTab,
+  applyFallbackLeaderboardHeaderSync,
+  clearFallbackLeaderboardHeaderSync,
+  computeTabProgressFromScrollLeft,
   getLeaderboardTabIndex,
-  isEdgeGuardTouch,
-  resolveSwipeAxis,
-  resolveSwipeTargetTab,
-  TAB_SWIPE_VELOCITY_WINDOW_MS,
-  type SwipeAxis,
-  type SwipeTouchSample,
+  LEADERBOARD_SWIPE_TABS,
+  resolveRevealNeighborTab,
+  resolveTabIndexFromScrollLeft,
 } from '../lib/leaderboardTabSwipe';
+import {
+  prefersReducedMotion,
+  SCROLL_SETTLE_DEBOUNCE_MS,
+  SCROLLEND_SAFETY_DEBOUNCE_MS,
+  supportsScrollDrivenStack,
+} from '../lib/playerStackDom';
 import type { LeaderboardTabKey } from '../shared/types';
 
-const IOS_EASE_CSS = 'cubic-bezier(0.32, 0.72, 0, 1)';
-const CLICK_TRANSITION_MS = 280;
-
 interface UseLeaderboardTabSwipeOptions {
-  viewportRef: React.RefObject<HTMLElement | null>;
-  trackRef: React.RefObject<HTMLElement | null>;
-  indicatorRef?: React.RefObject<HTMLElement | null>;
-  /** 三个槽位 DOM（用于滑动期隐藏无关第三槽，大幅降低 GPU 合成面积） */
-  paneRefs?: ReadonlyArray<React.RefObject<HTMLElement | null>>;
+  scrollerRef: React.RefObject<HTMLElement | null>;
+  indicatorRef?: React.RefObject<HTMLSpanElement | null>;
   activeTab: LeaderboardTabKey;
   onSwitchTab?: (nextTab: LeaderboardTabKey) => void;
   /** 手指开始向某方向水平拖动时提前激活相邻 Tab，保证滑出即见真实页面 */
   onRevealTab?: (tab: LeaderboardTabKey) => void;
   disabled?: boolean;
-}
-
-function isIgnoredSwipeTarget(target: EventTarget | null, boundaryEl: HTMLElement | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (
-    target.closest(
-      '[role="dialog"], [aria-modal="true"], [data-no-tab-swipe="true"], input, textarea, select, [contenteditable="true"]',
-    )
-  ) {
-    return true;
-  }
-
-  let node: Element | null = target;
-  while (node && node !== boundaryEl) {
-    if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
-      const style = window.getComputedStyle(node);
-      const overflowX = style.overflowX;
-      if (overflowX === 'auto' || overflowX === 'scroll') {
-        return true;
-      }
-    }
-    node = node.parentElement;
-  }
-  return false;
 }
 
 function triggerLightHaptic(): void {
@@ -64,25 +36,22 @@ function triggerLightHaptic(): void {
   }
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+function getPageWidth(scroller: HTMLElement | null): number {
+  const w = scroller?.clientWidth;
+  if (w && w > 0) return w;
+  return typeof window !== 'undefined' ? Math.min(window.innerWidth, 480) : 390;
 }
 
 /**
- * 苹果原生 TabView(.page) 120Hz 满帧水平分页手势引擎：
- * - touchmove 同步直写纯整数 px transform（零多余 rAF、零 calc(% + px)、零 React 重渲染）；
- * - 松手先完整跑完纯 GPU 滑行过渡，落定后再通过 startTransition 提交 React Tab 状态（滑行期 0 阻塞）；
- * - 动态按需启用 will-change 并隐藏不参与本次切换的第三槽，静止后彻底释放避免 WebKit 文字降采样发虚。
+ * 原生横向 scroll-snap 驱动的热度榜三页水平分页 Hook：
+ * - 完全交由 WebKit 原生横向滚动 120Hz 跟手（零 JS touchmove 拦截、零 Math.round 抖动）；
+ * - 支持 CSS scroll-timeline 时由 `--lb-pager` 直接驱动顶部白色胶囊与文字红白渐变；
+ * - 不支持时走 passive scroll + rAF 小数同步降级；
+ * - 点击顶部 Tab 统一走 `scrollTo({ behavior: 'smooth' })`。
  */
 export function useLeaderboardTabSwipe({
-  viewportRef,
-  trackRef,
+  scrollerRef,
   indicatorRef,
-  paneRefs,
   activeTab,
   onSwitchTab,
   onRevealTab,
@@ -94,393 +63,208 @@ export function useLeaderboardTabSwipe({
   onSwitchTabRef.current = onSwitchTab;
   const onRevealTabRef = useRef(onRevealTab);
   onRevealTabRef.current = onRevealTab;
-  const paneRefsRef = useRef(paneRefs);
-  paneRefsRef.current = paneRefs;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
 
-  const isDraggingRef = useRef(false);
+  const useCssTimelineRef = useRef<boolean | null>(null);
+  if (useCssTimelineRef.current === null) {
+    useCssTimelineRef.current = supportsScrollDrivenStack();
+  }
+
   const initializedRef = useRef(false);
-  const skipNextSyncAnimRef = useRef(false);
-  const settleTimerRef = useRef<number | null>(null);
-  const pendingCommitTabRef = useRef<LeaderboardTabKey | null>(null);
+  const isTouchingRef = useRef(false);
+  const programmaticTargetIdxRef = useRef<number | null>(null);
 
-  const restoreAllPanesVisible = () => {
-    for (const ref of paneRefsRef.current ?? []) {
-      if (ref.current) ref.current.style.visibility = '';
-    }
-  };
-
-  const isolatePairPanes = (indexA: number, indexB: number) => {
-    const list = paneRefsRef.current ?? [];
-    for (let i = 0; i < list.length; i += 1) {
-      const el = list[i]?.current;
-      if (!el) continue;
-      el.style.visibility = i === indexA || i === indexB ? 'visible' : 'hidden';
-    }
-  };
-
-  const releaseStaticWillChange = () => {
-    if (trackRef.current) trackRef.current.style.willChange = 'auto';
-    if (indicatorRef?.current) indicatorRef.current.style.willChange = 'auto';
-  };
-
-  const clearHeaderTabInlineStyles = () => {
-    const parent = indicatorRef?.current?.parentElement;
-    if (!parent) return;
-    const tabs = parent.querySelectorAll<HTMLElement>('[role="tab"]');
-    tabs.forEach((btn) => {
-      btn.style.transition = '';
-      btn.style.color = '';
-      btn.style.fontWeight = '';
-      const badge = btn.querySelector<HTMLElement>('[data-testid="leaderboard-highlights-unread-badge"]');
-      if (badge) {
-        badge.style.backgroundColor = '';
-        badge.style.color = '';
-        badge.style.boxShadow = '';
-      }
-    });
-  };
-
-  const syncHeaderTabLabels = (
-    tabs: ReadonlyArray<HTMLElement>,
-    progress: number,
-    animate: boolean,
-  ) => {
-    for (let i = 0; i < tabs.length; i += 1) {
-      const btn = tabs[i];
-      const t = 1 - Math.min(1, Math.abs(progress - i));
-      const r = Math.round(255 + (198 - 255) * t);
-      const g = Math.round(255 + (1 - 255) * t);
-      const b = Math.round(255 + (0 - 255) * t);
-      const a = Number((0.9 + 0.1 * t).toFixed(2));
-      btn.style.transition = animate ? `color 200ms ${IOS_EASE_CSS}` : 'none';
-      btn.style.color = `rgba(${r}, ${g}, ${b}, ${a})`;
-      btn.style.fontWeight = t >= 0.5 ? '600' : '500';
-      const badge = btn.querySelector<HTMLElement>('[data-testid="leaderboard-highlights-unread-badge"]');
-      if (badge) {
-        const isActive = t >= 0.5;
-        badge.style.backgroundColor = isActive ? '#C60100' : '#FFFFFF';
-        badge.style.color = isActive ? '#FFFFFF' : '#C60100';
-      }
-    }
-  };
-
-  // Sync track & header indicator whenever activeTab changes via click or programmatic switch
+  // 管理 html[data-lb-pager="open"] 作用域标记
   useLayoutEffect(() => {
-    const track = trackRef.current;
-    const ind = indicatorRef?.current;
-    const idx = getLeaderboardTabIndex(activeTab);
-    const shouldAnimate =
-      initializedRef.current && !skipNextSyncAnimRef.current && !prefersReducedMotion();
-    initializedRef.current = true;
-    skipNextSyncAnimRef.current = false;
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-lb-pager', 'open');
+    const indicatorEl = indicatorRef?.current ?? null;
+    return () => {
+      document.documentElement.removeAttribute('data-lb-pager');
+      clearFallbackLeaderboardHeaderSync(indicatorEl);
+    };
+  }, [indicatorRef]);
 
-    if (isDraggingRef.current) return;
-    // React 已提交最新 activeTab 的 className，无缝交还文字颜色控制权
-    clearHeaderTabInlineStyles();
+  // 初始挂载同步对齐到当前 Tab；后续点击切换时用原生 smooth 滚动
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
 
-    const transition = shouldAnimate ? `transform ${CLICK_TRANSITION_MS}ms ${IOS_EASE_CSS}` : 'none';
-    if (track) {
-      track.style.willChange = shouldAnimate ? 'transform' : 'auto';
-      track.style.transition = transition;
-      track.style.transform = `translate3d(${-idx * 100}%, 0, 0)`;
+    const targetIdx = getLeaderboardTabIndex(activeTab);
+    const width = getPageWidth(scroller);
+    const targetLeft = targetIdx * width;
+    const useFallback = !useCssTimelineRef.current;
+
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      scroller.scrollLeft = targetLeft;
+      if (useFallback) {
+        applyFallbackLeaderboardHeaderSync(indicatorRef?.current ?? null, targetIdx);
+      }
+      return;
     }
-    if (ind) {
-      ind.style.willChange = shouldAnimate ? 'transform' : 'auto';
-      ind.style.transition = transition;
-      ind.style.transform = `translate3d(${idx * 100}%, 0, 0)`;
+
+    if (isTouchingRef.current) return;
+    if (Math.abs(scroller.scrollLeft - targetLeft) <= 2) {
+      programmaticTargetIdxRef.current = null;
+      return;
     }
 
-    if (shouldAnimate) {
-      const t = window.setTimeout(() => {
-        if (!isDraggingRef.current) {
-          releaseStaticWillChange();
-        }
-      }, CLICK_TRANSITION_MS + 24);
-      return () => window.clearTimeout(t);
+    if (prefersReducedMotion()) {
+      programmaticTargetIdxRef.current = null;
+      scroller.scrollLeft = targetLeft;
+      if (useFallback) {
+        applyFallbackLeaderboardHeaderSync(indicatorRef?.current ?? null, targetIdx);
+      }
+      return;
     }
-  }, [activeTab, trackRef, indicatorRef]);
 
+    programmaticTargetIdxRef.current = targetIdx;
+    scroller.scrollTo({ left: targetLeft, behavior: 'smooth' });
+  }, [activeTab, scrollerRef, indicatorRef]);
+
+  // Passive scroll / scrollend 监听：预激活相邻页 + 落定同步 Tab + 降级胶囊同步
   useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
 
-    let tracking = false;
-    let axis: SwipeAxis = null;
-    let startX = 0;
-    let startY = 0;
-    let lastDx = 0;
-    let startTime = 0;
-    let viewportWidth = 390;
-    let indicatorWidth = 0;
-    let headerTabs: HTMLElement[] = [];
-    let samples: SwipeTouchSample[] = [];
-    let revealedDirection: 'prev' | 'next' | null = null;
+    const useFallback = !useCssTimelineRef.current;
+    const supportsScrollEnd = typeof window !== 'undefined' && 'onscrollend' in window;
+    const debounceMs = supportsScrollEnd ? SCROLLEND_SAFETY_DEBOUNCE_MS : SCROLL_SETTLE_DEBOUNCE_MS;
+
+    let settleTimer: number | null = null;
+    let fallbackRaf: number | null = null;
 
     const clearSettleTimer = () => {
-      if (settleTimerRef.current !== null) {
-        window.clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
       }
     };
 
-    const flushPendingTabCommit = () => {
+    const scheduleFallbackHeader = () => {
+      if (!useFallback || fallbackRaf !== null) return;
+      fallbackRaf = window.requestAnimationFrame(() => {
+        fallbackRaf = null;
+        const progress = computeTabProgressFromScrollLeft(
+          scroller.scrollLeft,
+          getPageWidth(scroller),
+        );
+        applyFallbackLeaderboardHeaderSync(indicatorRef?.current ?? null, progress);
+      });
+    };
+
+    const evaluateSettle = () => {
       clearSettleTimer();
-      const pending = pendingCommitTabRef.current;
-      if (pending) {
-        pendingCommitTabRef.current = null;
-        activeTabRef.current = pending;
-        skipNextSyncAnimRef.current = true;
+      if (isTouchingRef.current || disabledRef.current) return;
+
+      const width = getPageWidth(scroller);
+      const settledIdx = resolveTabIndexFromScrollLeft(scroller.scrollLeft, width);
+
+      // 点击顶部 Tab 的平滑滚动完成时清除目标锁，不再覆盖目标态
+      if (programmaticTargetIdxRef.current !== null) {
+        if (settledIdx === programmaticTargetIdxRef.current) {
+          programmaticTargetIdxRef.current = null;
+        }
+        return;
+      }
+
+      const nextTab = LEADERBOARD_SWIPE_TABS[settledIdx];
+      if (nextTab && nextTab !== activeTabRef.current) {
+        activeTabRef.current = nextTab;
+        triggerLightHaptic();
         startTransition(() => {
-          onSwitchTabRef.current?.(pending);
+          onSwitchTabRef.current?.(nextTab);
         });
       }
     };
 
-    const applyDragPx = (baseIndex: number, offsetPx: number) => {
-      const track = trackRef.current;
-      const trackPx = Math.round(-baseIndex * viewportWidth + offsetPx);
-      if (track) {
-        track.style.willChange = 'transform';
-        track.style.transition = 'none';
-        track.style.transform = `translate3d(${trackPx}px, 0, 0)`;
-      }
-      const ind = indicatorRef?.current;
-      if (ind) {
-        const progress = computeTabIndicatorProgress(baseIndex, offsetPx, viewportWidth);
-        ind.style.willChange = 'transform';
-        ind.style.transition = 'none';
-        ind.style.transform =
-          indicatorWidth > 0
-            ? `translate3d(${Math.round(progress * indicatorWidth)}px, 0, 0)`
-            : `translate3d(${progress * 100}%, 0, 0)`;
-        if (headerTabs.length > 0) {
-          syncHeaderTabLabels(headerTabs, progress, false);
-        }
-      }
-    };
-
-    const animateToIndex = (targetIndex: number, durMs: number, commitTab: LeaderboardTabKey | null) => {
-      const track = trackRef.current;
-      const ind = indicatorRef?.current;
-      const reduced = prefersReducedMotion();
-      const transition = reduced ? 'none' : `transform ${durMs}ms ${IOS_EASE_CSS}`;
-      const targetTrackPx = Math.round(-targetIndex * viewportWidth);
-
-      if (track) {
-        track.style.willChange = reduced ? 'auto' : 'transform';
-        track.style.transition = transition;
-        track.style.transform = `translate3d(${targetTrackPx}px, 0, 0)`;
-      }
-      if (ind) {
-        ind.style.willChange = reduced ? 'auto' : 'transform';
-        ind.style.transition = transition;
-        ind.style.transform =
-          indicatorWidth > 0
-            ? `translate3d(${Math.round(targetIndex * indicatorWidth)}px, 0, 0)`
-            : `translate3d(${targetIndex * 100}%, 0, 0)`;
-      }
-      if (headerTabs.length > 0) {
-        syncHeaderTabLabels(headerTabs, targetIndex, !reduced);
-      }
-
+    const scheduleSettle = () => {
       clearSettleTimer();
-      pendingCommitTabRef.current = commitTab;
+      settleTimer = window.setTimeout(evaluateSettle, debounceMs);
+    };
 
-      const finalize = () => {
-        settleTimerRef.current = null;
-        restoreAllPanesVisible();
-        // 落定后切回标准 % 定位并释放 will-change，响应式窗口缩放准确且文字零模糊
-        if (trackRef.current) {
-          trackRef.current.style.transition = 'none';
-          trackRef.current.style.transform = `translate3d(${-targetIndex * 100}%, 0, 0)`;
-          trackRef.current.style.willChange = 'auto';
-        }
-        if (indicatorRef?.current) {
-          indicatorRef.current.style.transition = 'none';
-          indicatorRef.current.style.transform = `translate3d(${targetIndex * 100}%, 0, 0)`;
-          indicatorRef.current.style.willChange = 'auto';
-        }
-        if (pendingCommitTabRef.current) {
-          flushPendingTabCommit();
-        } else {
-          // 未切页（弹回原位）：立即清除行内样式交还 React className
-          clearHeaderTabInlineStyles();
-        }
-      };
+    const onTouchStart = () => {
+      isTouchingRef.current = true;
+      programmaticTargetIdxRef.current = null;
+      clearSettleTimer();
+    };
 
-      if (reduced) {
-        finalize();
-      } else {
-        settleTimerRef.current = window.setTimeout(finalize, durMs + 16);
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (e.touches && e.touches.length > 0) return;
+      isTouchingRef.current = false;
+      scheduleSettle();
+    };
+
+    const onScroll = () => {
+      const width = getPageWidth(scroller);
+      const neighbor = resolveRevealNeighborTab(activeTabRef.current, scroller.scrollLeft, width);
+      if (neighbor) {
+        onRevealTabRef.current?.(neighbor);
+      }
+
+      if (useFallback) {
+        scheduleFallbackHeader();
+      }
+
+      if (programmaticTargetIdxRef.current !== null) {
+        const targetLeft = programmaticTargetIdxRef.current * width;
+        if (Math.abs(scroller.scrollLeft - targetLeft) <= 2) {
+          programmaticTargetIdxRef.current = null;
+        }
+      }
+
+      if (!isTouchingRef.current) {
+        scheduleSettle();
       }
     };
 
-    const abortGesture = () => {
-      const wasDragging = isDraggingRef.current;
-      tracking = false;
-      axis = null;
-      lastDx = 0;
-      samples = [];
-      revealedDirection = null;
-      isDraggingRef.current = false;
-      if (wasDragging) {
-        animateToIndex(getLeaderboardTabIndex(activeTabRef.current), 220, null);
-      }
+    const onScrollEnd = () => {
+      evaluateSettle();
     };
 
-    const onTouchStart = (e: TouchEvent) => {
-      if (disabledRef.current || !onSwitchTabRef.current) return;
-      if (e.touches.length !== 1) {
-        abortGesture();
-        return;
-      }
-      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
-        return;
-      }
-      const touch = e.touches[0];
-      if (isEdgeGuardTouch(touch.clientX, window.innerWidth)) {
-        return;
-      }
-      if (isIgnoredSwipeTarget(e.target, viewport)) {
-        return;
-      }
-
-      // 若上一轮滑行尚未提交，立即无缝结算后再开始新一轮拖动
-      flushPendingTabCommit();
-      restoreAllPanesVisible();
-
-      tracking = true;
-      axis = null;
-      startX = touch.clientX;
-      startY = touch.clientY;
-      lastDx = 0;
-      startTime = performance.now();
-      viewportWidth = Math.round(viewport.getBoundingClientRect().width) || window.innerWidth || 390;
-      indicatorWidth = indicatorRef?.current?.getBoundingClientRect().width ?? 0;
-      headerTabs = indicatorRef?.current?.parentElement
-        ? Array.from(indicatorRef.current.parentElement.querySelectorAll<HTMLElement>('[role="tab"]'))
-        : [];
-      samples = [{ x: touch.clientX, t: startTime }];
-      revealedDirection = null;
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (!tracking) return;
-      if (disabledRef.current || e.touches.length !== 1) {
-        abortGesture();
-        return;
-      }
-      const touch = e.touches[0];
-      const dx = touch.clientX - startX;
-      const dy = touch.clientY - startY;
-
-      if (axis === null) {
-        axis = resolveSwipeAxis(dx, dy);
-        if (axis === 'vertical') {
-          tracking = false;
-          return;
-        }
-        if (axis === 'horizontal') {
-          isDraggingRef.current = true;
-        } else {
-          return;
-        }
-      }
-
-      if (axis === 'horizontal') {
-        lastDx = dx;
-        if (e.cancelable) {
-          e.preventDefault();
-        }
-        const now = performance.now();
-        samples.push({ x: touch.clientX, t: now });
-        while (samples.length > 2 && now - samples[0].t > TAB_SWIPE_VELOCITY_WINDOW_MS + 30) {
-          samples.shift();
-        }
-
-        const cur = activeTabRef.current;
-        const curIdx = getLeaderboardTabIndex(cur);
-        const prevTab = getAdjacentLeaderboardTab(cur, 'prev');
-        const nextTab = getAdjacentLeaderboardTab(cur, 'next');
-
-        const dir: 'prev' | 'next' | null = dx > 0 ? 'prev' : dx < 0 ? 'next' : null;
-        if (dir && dir !== revealedDirection) {
-          revealedDirection = dir;
-          const neighbor = dir === 'prev' ? prevTab : nextTab;
-          if (neighbor) {
-            onRevealTabRef.current?.(neighbor);
-            isolatePairPanes(curIdx, getLeaderboardTabIndex(neighbor));
-          } else {
-            isolatePairPanes(curIdx, curIdx);
-          }
-        }
-
-        const offset = computeSwipeDragOffset(dx, prevTab !== null, nextTab !== null, viewportWidth);
-        applyDragPx(curIdx, offset);
-      }
-    };
-
-    const finishGesture = (cancelled: boolean) => {
-      if (!tracking) return;
-      const wasHorizontal = axis === 'horizontal';
-      const dx = lastDx;
-      const durationMs = Math.max(1, performance.now() - startTime);
-      const velocityX = computeSwipeReleaseVelocity(samples);
-
-      tracking = false;
-      axis = null;
-      lastDx = 0;
-      samples = [];
-      revealedDirection = null;
-      isDraggingRef.current = false;
-
-      if (!wasHorizontal) return;
-
-      const curTab = activeTabRef.current;
-      const curIndex = getLeaderboardTabIndex(curTab);
-
-      if (cancelled || disabledRef.current) {
-        animateToIndex(curIndex, 220, null);
-        return;
-      }
-
-      const targetTab = resolveSwipeTargetTab(curTab, dx, durationMs, {
-        viewportWidth,
-        velocityX,
-      });
-
-      if (!targetTab) {
-        animateToIndex(curIndex, 230, null);
-        return;
-      }
-
-      triggerLightHaptic();
-      const targetIndex = getLeaderboardTabIndex(targetTab);
-      const progress = Math.min(1, Math.abs(dx) / Math.max(1, viewportWidth));
-      const durMs = Math.round(Math.max(120, Math.min(280, (1 - progress) * 280)));
-      // 先完成纯 GPU 滑行（0 React 重渲染撞车），落定后静默 startTransition 提交新 Tab
-      animateToIndex(targetIndex, durMs, targetTab);
-    };
-
-    const onTouchEnd = () => finishGesture(false);
-    const onTouchCancel = () => finishGesture(true);
-
-    viewport.addEventListener('touchstart', onTouchStart, { passive: true });
-    viewport.addEventListener('touchmove', onTouchMove, { passive: false });
-    viewport.addEventListener('touchend', onTouchEnd, { passive: true });
-    viewport.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+    scroller.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+    scroller.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    if (supportsScrollEnd) {
+      scroller.addEventListener('scrollend', onScrollEnd, { passive: true });
+    }
 
     return () => {
       clearSettleTimer();
-      restoreAllPanesVisible();
-      releaseStaticWillChange();
-      clearHeaderTabInlineStyles();
-      viewport.removeEventListener('touchstart', onTouchStart);
-      viewport.removeEventListener('touchmove', onTouchMove);
-      viewport.removeEventListener('touchend', onTouchEnd);
-      viewport.removeEventListener('touchcancel', onTouchCancel);
+      if (fallbackRaf !== null) {
+        window.cancelAnimationFrame(fallbackRaf);
+        fallbackRaf = null;
+      }
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('touchend', onTouchEndOrCancel);
+      scroller.removeEventListener('touchcancel', onTouchEndOrCancel);
+      scroller.removeEventListener('scroll', onScroll);
+      if (supportsScrollEnd) {
+        scroller.removeEventListener('scrollend', onScrollEnd);
+      }
     };
-  }, [viewportRef, trackRef, indicatorRef]);
+  }, [scrollerRef, indicatorRef]);
+
+  // 视口尺寸变化时同步复位 scrollLeft 到当前页
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    let lastWidth = getPageWidth(scroller);
+    const ro = new ResizeObserver(() => {
+      const nextWidth = getPageWidth(scroller);
+      if (Math.abs(nextWidth - lastWidth) <= 0.5) return;
+      lastWidth = nextWidth;
+      if (isTouchingRef.current) return;
+      const idx = getLeaderboardTabIndex(activeTabRef.current);
+      scroller.scrollLeft = idx * nextWidth;
+      if (!useCssTimelineRef.current) {
+        applyFallbackLeaderboardHeaderSync(indicatorRef?.current ?? null, idx);
+      }
+    });
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [scrollerRef, indicatorRef]);
 }

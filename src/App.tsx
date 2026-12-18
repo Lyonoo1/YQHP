@@ -1198,6 +1198,7 @@ export default function App() {
       {/* Fixed Top Bar anchored at top:0 (triggers WebKit fixedContainerEdges to suppress iOS 26/27 standalone top progressive blur) */}
       <header
         ref={headerRef}
+        data-home-parallax="true"
         className="fixed top-0 inset-x-0 mx-auto w-full max-w-[480px] z-30 bg-[#C60100] text-white pt-safe"
       >
         <div className="h-[52px] px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-2.5">
@@ -1453,6 +1454,7 @@ export default function App() {
       {/* Mobile-First App Shell (Edge-to-Edge on all phones, clean centered phone viewport on desktop) */}
       <div
         ref={shellRef}
+        data-home-parallax="true"
         className="w-full max-w-[480px] h-full bg-[#F5F5F7] flex flex-col relative shadow-xl overflow-hidden"
       >
         {/* In-flow spacer matching fixed header height so scroll container & scrollbar stay cleanly below header */}

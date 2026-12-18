@@ -219,12 +219,16 @@ export function detectViewportEnvironment(opts?: ViewportEnvDetectOptions): View
 /**
  * Determines whether overlay back-guard should push a sentinel `window.history` entry.
  *
- * iOS WeChat / WeCom WKWebView reveals a persistent native bottom `< >` navigation bar as soon as
- * `WKWebView.canGoBack || canGoForward` becomes true (and keeps it visible even after
- * `history.back()` because `canGoForward` turns true). Skipping the history sentinel ONLY on
- * iOS WeChat / WeCom prevents that bottom bar from ever appearing while keeping custom JS
- * left-edge swipe, `<` back button, drag handle, and backdrop close fully functional.
- * Android (including Android WeChat), iOS Safari, Standalone PWA, and desktop keep the sentinel.
+ * - iOS WeChat / WeCom WKWebView reveals a persistent native bottom `< >` navigation bar as soon as
+ *   `WKWebView.canGoBack || canGoForward` becomes true.
+ * - iOS Standalone PWA has no browser Back button; pushing a sentinel history entry activates
+ *   iOS system left-edge interactive back (`popstate`), which collides with our native horizontal
+ *   scroll-snap stack and causes a single back-swipe to pop two frames at once.
+ *
+ * Skipping the history sentinel on iOS WeChat / WeCom and iOS Standalone PWA eliminates both issues
+ * while keeping custom edge-swipe (for non-native overlays), `<` back button, drag handle, and
+ * backdrop close fully functional. Android (including Android WeChat), iOS Safari tabs, and desktop
+ * keep the sentinel.
  */
 export function shouldUseHistorySentinel(env?: ViewportEnvDetectOptions): boolean {
   const uaProvided = env?.userAgent !== undefined;
@@ -233,5 +237,10 @@ export function shouldUseHistorySentinel(env?: ViewportEnvDetectOptions): boolea
   const isIPad = env?.isIPad ?? isIPadDevice(ua, maxTouchPoints);
   const isIOS = env?.isIOS ?? (isIPad || isIOSDevice(ua, maxTouchPoints));
   const isWeChat = env?.isWeChat ?? isWeChatBrowser(ua);
-  return !(isIOS && isWeChat);
+  const isStandalone = isStandalonePWA({
+    userAgent: ua,
+    isWeChat,
+    isStandalone: env?.isStandalone,
+  });
+  return !(isIOS && (isWeChat || isStandalone));
 }

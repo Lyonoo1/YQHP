@@ -6,9 +6,29 @@ import {
 
 export type OverlayHistorySentinelEnv = Pick<
   ViewportEnvDetectOptions,
-  'isIOS' | 'isWeChat' | 'userAgent' | 'maxTouchPoints'
+  'isIOS' | 'isWeChat' | 'isStandalone' | 'userAgent' | 'maxTouchPoints'
 >;
 export { shouldUseHistorySentinel };
+
+const NATIVE_STACK_POP_COOLDOWN_MS = 500;
+let nativeStackPopGuardUntil = 0;
+
+/**
+ * 原生横向 scroll-snap 栈完成一次退栈时调用：
+ * 在冷却窗口内吞掉同一手势顺带触发的延迟 `popstate`（Safari 标签页 / Android 边缘手势），
+ * 防止一次滑动连弹两层直接掉回首页。
+ */
+export function markNativeStackPop(cooldownMs = NATIVE_STACK_POP_COOLDOWN_MS): void {
+  nativeStackPopGuardUntil = Date.now() + cooldownMs;
+}
+
+export function isWithinNativeStackPopCooldown(now = Date.now()): boolean {
+  return now < nativeStackPopGuardUntil;
+}
+
+export function resetNativeStackPopCooldownForTest(): void {
+  nativeStackPopGuardUntil = 0;
+}
 
 interface OverlayStackEntry {
   id: string;
@@ -94,8 +114,8 @@ function handleGlobalPopState(): void {
 
   const top = overlayStack[overlayStack.length - 1];
   if (!top) return;
-  if (!top.canClose()) {
-    // Overlay is busy (e.g. submitting): swallow the back action by restoring the sentinel entry.
+  if (isWithinNativeStackPopCooldown() || !top.canClose()) {
+    // 原生滚动栈刚刚完成退栈（防同一次滑动触发双返）或浮层忙碌中：吞掉本次 popstate 并补回哨兵。
     pushSentinel();
     return;
   }

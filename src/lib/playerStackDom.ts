@@ -104,6 +104,8 @@ export interface TopStackScrollerBindingOptions {
   getMaxLeft: () => number;
   isLastFrame: () => boolean;
   isEntering: () => boolean;
+  /** 刚从更深栈帧退回成为 top 时为 true：要求新一轮用户触摸或显式程序化返回后才允许 pop，防残留事件连弹 */
+  requireFreshInteraction?: boolean;
   markUserInteracted: () => void;
   isProgrammaticPop: () => boolean;
   useFallbackParallax: boolean;
@@ -127,6 +129,7 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
     getMaxLeft,
     isLastFrame,
     isEntering,
+    requireFreshInteraction = false,
     markUserInteracted,
     isProgrammaticPop,
     useFallbackParallax,
@@ -138,6 +141,7 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
   } = opts;
 
   let isTouching = false;
+  let hasFreshTouch = !requireFreshInteraction;
   let dismissNotified = false;
   let lastScrollLeft = scroller.scrollLeft;
   let settleTimer: number | null = null;
@@ -169,8 +173,8 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
     const maxLeft = getMaxLeft();
 
     if (curr <= POP_CLOSE_THRESHOLD_PX) {
-      // 刚挂载进场尚未起跑且用户未打断、非程序化返回时，禁止把初始 scrollLeft=0 误判为已返回
-      if (isEntering() && !isProgrammaticPop()) {
+      // 刚挂载进场尚未起跑、或刚从更深帧切回 top 且未经新触摸交互且非程序化返回时，禁止误判为已返回
+      if ((isEntering() || !hasFreshTouch) && !isProgrammaticPop()) {
         return;
       }
       onCommitPop();
@@ -200,6 +204,7 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
 
   const onTouchStart = () => {
     isTouching = true;
+    hasFreshTouch = true;
     if (scroller.scrollLeft > POP_CLOSE_THRESHOLD_PX) {
       markUserInteracted();
     }
@@ -254,6 +259,12 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
     }
   };
 
+  const onWheel = (e: WheelEvent) => {
+    if (Math.abs(e.deltaX) > 2) {
+      hasFreshTouch = true;
+    }
+  };
+
   const onScrollEnd = () => {
     evaluateSettle();
   };
@@ -261,6 +272,7 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
   scroller.addEventListener('touchstart', onTouchStart, { passive: true });
   scroller.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
   scroller.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+  scroller.addEventListener('wheel', onWheel, { passive: true });
   scroller.addEventListener('scroll', onScroll, { passive: true });
   if (supportsScrollEnd) {
     scroller.addEventListener('scrollend', onScrollEnd, { passive: true });
@@ -275,6 +287,7 @@ export function bindTopStackScroller(opts: TopStackScrollerBindingOptions): () =
     scroller.removeEventListener('touchstart', onTouchStart);
     scroller.removeEventListener('touchend', onTouchEndOrCancel);
     scroller.removeEventListener('touchcancel', onTouchEndOrCancel);
+    scroller.removeEventListener('wheel', onWheel);
     scroller.removeEventListener('scroll', onScroll);
     if (supportsScrollEnd) {
       scroller.removeEventListener('scrollend', onScrollEnd);

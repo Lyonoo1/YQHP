@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shouldUseHistorySentinel } from './useOverlayBackGuard';
+import {
+  isWithinNativeStackPopCooldown,
+  markNativeStackPop,
+  resetNativeStackPopCooldownForTest,
+  shouldUseHistorySentinel,
+} from './useOverlayBackGuard';
 
-test('shouldUseHistorySentinel disables pushState on iOS WeChat and iOS WeCom to prevent bottom toolbar', () => {
+test('shouldUseHistorySentinel disables pushState on iOS WeChat, iOS WeCom, and iOS Standalone PWA', () => {
   const ios26WeChatUA =
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.56(0x18003830) NetType/WIFI Language/zh_CN';
   const ios18WeChatUA =
@@ -11,6 +16,8 @@ test('shouldUseHistorySentinel disables pushState on iOS WeChat and iOS WeCom to
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 wxwork/4.1.32 MicroMessenger/7.0.1';
   const ipadDesktopWeChatUA =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.56';
+  const iosPwaUA =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
 
   assert.equal(shouldUseHistorySentinel({ userAgent: ios26WeChatUA }), false);
   assert.equal(shouldUseHistorySentinel({ userAgent: ios18WeChatUA }), false);
@@ -20,9 +27,11 @@ test('shouldUseHistorySentinel disables pushState on iOS WeChat and iOS WeCom to
     false,
   );
   assert.equal(shouldUseHistorySentinel({ isIOS: true, isWeChat: true }), false);
+  assert.equal(shouldUseHistorySentinel({ userAgent: iosPwaUA, isStandalone: true }), false);
+  assert.equal(shouldUseHistorySentinel({ isIOS: true, isStandalone: true }), false);
 });
 
-test('shouldUseHistorySentinel keeps pushState enabled on Android WeChat, iOS Safari, Chrome iOS, and Desktop', () => {
+test('shouldUseHistorySentinel keeps pushState enabled on Android, iOS Safari tabs, Chrome iOS, and Desktop', () => {
   const androidWeChatUA =
     'Mozilla/5.0 (Linux; Android 14; 23116PN5BC Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.6478.188 Mobile Safari/537.36 XWEB/1260117 MMWEBSDK/20240501 MicroMessenger/8.0.50.2701';
   const iosSafariUA =
@@ -33,12 +42,24 @@ test('shouldUseHistorySentinel keeps pushState enabled on Android WeChat, iOS Sa
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36 MicroMessenger/6.8.0(0x16080000) MacWechat/3.8.9';
 
   assert.equal(shouldUseHistorySentinel({ userAgent: androidWeChatUA }), true);
-  assert.equal(shouldUseHistorySentinel({ userAgent: iosSafariUA }), true);
-  assert.equal(shouldUseHistorySentinel({ userAgent: iosChromeUA }), true);
+  assert.equal(shouldUseHistorySentinel({ userAgent: iosSafariUA, isStandalone: false }), true);
+  assert.equal(shouldUseHistorySentinel({ userAgent: iosChromeUA, isStandalone: false }), true);
   assert.equal(
     shouldUseHistorySentinel({ userAgent: macWeChatDesktopUA, maxTouchPoints: 0 }),
     true,
   );
   assert.equal(shouldUseHistorySentinel({ isIOS: false, isWeChat: true }), true);
-  assert.equal(shouldUseHistorySentinel({ isIOS: true, isWeChat: false }), true);
+  assert.equal(shouldUseHistorySentinel({ isIOS: false, isStandalone: true }), true);
+  assert.equal(shouldUseHistorySentinel({ isIOS: true, isWeChat: false, isStandalone: false }), true);
+});
+
+test('markNativeStackPop opens a short cooldown window to swallow duplicate popstate events', () => {
+  resetNativeStackPopCooldownForTest();
+  assert.equal(isWithinNativeStackPopCooldown(), false);
+
+  const now = Date.now();
+  markNativeStackPop(500);
+  assert.equal(isWithinNativeStackPopCooldown(now + 100), true);
+  assert.equal(isWithinNativeStackPopCooldown(now + 600), false);
+  resetNativeStackPopCooldownForTest();
 });

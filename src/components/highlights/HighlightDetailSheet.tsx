@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { uploadCommentImageFiles } from '../../lib/commentImageUpload';
 import { highlightsApi } from '../../lib/highlightsApi';
 import { formatNotificationTime } from '../../lib/notificationsGrouping';
 import { usePageView } from '../../lib/track';
-import { useOverlayBackGuard } from '../../lib/useOverlayBackGuard';
 import { COMMENT_IMAGE_MAX_COUNT } from '../../shared/commentImageRules';
 import { HIGHLIGHT_COMMENT_MAX_LEN } from '../../shared/highlightsRules';
 import type { MentionCandidate } from '../../shared/mentionRules';
@@ -16,6 +14,7 @@ import type {
 } from '../../shared/types';
 import { RichCommentContent } from '../common/RichCommentContent';
 import { UnifiedCommentComposerSheet } from '../composer/UnifiedCommentComposerSheet';
+import { NativeSwipeSheet } from '../NativeSwipeSheet';
 import { HighlightCommentBar } from './HighlightCommentBar';
 import {
   HighlightCommentsList,
@@ -98,12 +97,8 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
   const touchStartRef = useRef<{ x: number; y: number; atTop: boolean; atBottom: boolean } | null>(
     null,
   );
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const onPostUpdatedRef = useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
-
-  useOverlayBackGuard(open && Boolean(postId), () => onCloseRef.current());
 
   const loadDetail = useCallback(async () => {
     if (!postId) return;
@@ -364,147 +359,8 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
 
   const isEdited = Boolean(post && post.updatedAt && post.updatedAt !== post.createdAt);
 
-  const notePage = (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="集锦图文详情"
-      data-testid="highlight-note-detail"
-      onTouchStart={(e) => {
-        const t = e.touches[0];
-        if (!t) return;
-        const scroller = bodyScrollerRef.current;
-        const atTop = !scroller || scroller.scrollTop <= 2;
-        const atBottom =
-          !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-        touchStartRef.current = { x: t.clientX, y: t.clientY, atTop, atBottom };
-      }}
-      onTouchEnd={(e) => {
-        const start = touchStartRef.current;
-        touchStartRef.current = null;
-        const t = e.changedTouches[0];
-        if (!start || !t || composerOpen) return;
-        const dx = t.clientX - start.x;
-        const dy = t.clientY - start.y;
-        const absX = Math.abs(dx);
-        const absY = Math.abs(dy);
-        if (absY > 72 && absY > absX * 1.5 && onNavigatePost) {
-          if (dy < -72 && start.atBottom && nextPost) onNavigatePost(nextPost);
-          else if (dy > 72 && start.atTop && prevPost) onNavigatePost(prevPost);
-        }
-      }}
-      className="fixed inset-0 z-[60] bg-black/35 sm:bg-black/45 flex justify-center"
-    >
-      <div
-        data-overlay-page="true"
-        className="w-full max-w-[480px] h-full bg-white flex flex-col overflow-hidden shadow-[-12px_0_28px_rgba(0,0,0,0.14)] sm:shadow-2xl"
-      >
-        <HighlightNoteHeader
-          post={post}
-          currentUser={currentUser}
-          onClose={onClose}
-          onViewActivity={onOpenMentionedUser}
-          onRequestEdit={onRequestEdit}
-          onTogglePin={() => void handleTogglePin()}
-          onRequestDelete={() => setConfirmDeletePost(true)}
-          onOpenShare={onOpenShare}
-        />
-
-        {/* 主体滚动区 */}
-        <div ref={bodyScrollerRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar bg-white">
-          {loadError && !post ? (
-            <div className="py-16 text-center text-[13.5px] text-[#6B7280]">{loadError}</div>
-          ) : post ? (
-            <>
-              {post.media.length > 0 && (
-                <HighlightNoteCarousel
-                  media={post.media}
-                  onOpenFullscreen={(idx) => onOpenMedia(post, idx)}
-                />
-              )}
-
-              <div className="px-4 pt-3.5 pb-4">
-                {post.title && (
-                  <h1 className="text-[17.5px] font-bold text-[#141518] leading-snug tracking-[-0.015em] break-words">
-                    <RichCommentContent
-                      text={post.title}
-                      candidates={mentionCandidates}
-                      onMentionClick={(uid) => onOpenMentionedUser(uid)}
-                    />
-                  </h1>
-                )}
-                {post.content && (
-                  <p
-                    className={`${
-                      post.title ? 'mt-2' : ''
-                    } text-[14.5px] text-[#2C2C2E] leading-[1.68] whitespace-pre-wrap break-words`}
-                  >
-                    <RichCommentContent
-                      text={post.content}
-                      candidates={mentionCandidates}
-                      onMentionClick={(uid) => onOpenMentionedUser(uid)}
-                    />
-                  </p>
-                )}
-
-                {/* 兼容历史存量已关联球手标签：点击不关闭当前帖，叠层进入个人页 */}
-                {post.linkedPlayers.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {post.linkedPlayers.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => onOpenMentionedUser(p.id)}
-                        className="px-2.5 py-0.5 rounded-full bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-[12px] font-medium transition-colors"
-                      >
-                        @{p.nickname}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <p className="mt-3 text-[11.5px] text-[#9CA3AF] tabular-nums">
-                  {formatNotificationTime(post.createdAt)}
-                  {isEdited ? ' · 已编辑' : ''}
-                </p>
-              </div>
-
-              <div className="h-px mx-4 bg-black/[0.06]" />
-
-              <div className="px-4 pt-3.5 pb-6 bg-white">
-                <HighlightCommentsList
-                  comments={comments}
-                  totalCount={post.commentCount}
-                  loading={loading}
-                  highlightedId={highlightedId}
-                  mentionCandidates={mentionCandidates}
-                  onMentionClick={(uid) => onOpenMentionedUser(uid)}
-                  onToggleCommentLike={(cid) => void handleToggleCommentLike(cid)}
-                  onDeleteComment={(cid) => void handleDeleteComment(cid)}
-                  onToggleReplyLike={(cid, rid) => void handleToggleReplyLike(cid, rid)}
-                  onDeleteReply={(cid, rid) => void handleDeleteReply(cid, rid)}
-                  onSelectReplyTarget={(target) => openComposer(target)}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="py-16 text-center text-[13px] text-[#8E8E93]">加载中…</div>
-          )}
-        </div>
-
-        {/* 底栏：点输入框或右下角评论图标均直接唤起统一评论抽屉 */}
-        {post && (
-          <HighlightCommentBar
-            draftPreview={draft}
-            likeCount={post.likeCount}
-            likedByMe={post.likedByMe}
-            commentCount={post.commentCount}
-            onOpenComposer={() => openComposer(replyTarget)}
-            onToggleLike={() => void handleTogglePostLike()}
-          />
-        )}
-      </div>
-
+  const modals = (
+    <>
       <input
         ref={fileInputRef}
         type="file"
@@ -560,8 +416,150 @@ export const HighlightDetailSheet: React.FC<HighlightDetailSheetProps> = ({
         onCancel={() => setConfirmDeletePost(false)}
         onConfirm={() => void handleConfirmDeletePost()}
       />
-    </div>
+    </>
   );
 
-  return createPortal(notePage, document.body);
+  return (
+    <NativeSwipeSheet
+      open={open && Boolean(postId)}
+      zIndexClass="z-[60]"
+      ariaLabel="集锦图文详情"
+      dataTestId="highlight-note-detail"
+      pageBgClass="bg-white"
+      onClose={onClose}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (!t) return;
+        const scroller = bodyScrollerRef.current;
+        const atTop = !scroller || scroller.scrollTop <= 2;
+        const atBottom =
+          !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+        touchStartRef.current = { x: t.clientX, y: t.clientY, atTop, atBottom };
+      }}
+      onTouchEnd={(e) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        const t = e.changedTouches[0];
+        if (!start || !t || composerOpen) return;
+        const dx = t.clientX - start.x;
+        const dy = t.clientY - start.y;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (absY > 72 && absY > absX * 1.5 && onNavigatePost) {
+          if (dy < -72 && start.atBottom && nextPost) onNavigatePost(nextPost);
+          else if (dy > 72 && start.atTop && prevPost) onNavigatePost(prevPost);
+        }
+      }}
+      portals={modals}
+    >
+      {({ triggerClose }) => (
+        <div className="w-full h-full bg-white flex flex-col overflow-hidden">
+          <HighlightNoteHeader
+            post={post}
+            currentUser={currentUser}
+            onClose={triggerClose}
+            onViewActivity={onOpenMentionedUser}
+            onRequestEdit={onRequestEdit}
+            onTogglePin={() => void handleTogglePin()}
+            onRequestDelete={() => setConfirmDeletePost(true)}
+            onOpenShare={onOpenShare}
+          />
+
+          {/* 主体滚动区 */}
+          <div ref={bodyScrollerRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar bg-white stack-detail-scroll">
+            {loadError && !post ? (
+              <div className="py-16 text-center text-[13.5px] text-[#6B7280]">{loadError}</div>
+            ) : post ? (
+              <>
+                {post.media.length > 0 && (
+                  <HighlightNoteCarousel
+                    media={post.media}
+                    onOpenFullscreen={(idx) => onOpenMedia(post, idx)}
+                  />
+                )}
+
+                <div className="px-4 pt-3.5 pb-4">
+                  {post.title && (
+                    <h1 className="text-[17.5px] font-bold text-[#141518] leading-snug tracking-[-0.015em] break-words">
+                      <RichCommentContent
+                        text={post.title}
+                        candidates={mentionCandidates}
+                        onMentionClick={(uid) => onOpenMentionedUser(uid)}
+                      />
+                    </h1>
+                  )}
+                  {post.content && (
+                    <p
+                      className={`${
+                        post.title ? 'mt-2' : ''
+                      } text-[14.5px] text-[#2C2C2E] leading-[1.68] whitespace-pre-wrap break-words`}
+                    >
+                      <RichCommentContent
+                        text={post.content}
+                        candidates={mentionCandidates}
+                        onMentionClick={(uid) => onOpenMentionedUser(uid)}
+                      />
+                    </p>
+                  )}
+
+                  {/* 兼容历史存量已关联球手标签：点击不关闭当前帖，叠层进入个人页 */}
+                  {post.linkedPlayers.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {post.linkedPlayers.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => onOpenMentionedUser(p.id)}
+                          className="px-2.5 py-0.5 rounded-full bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-[12px] font-medium transition-colors"
+                        >
+                          @{p.nickname}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <p className="mt-3 text-[11.5px] text-[#9CA3AF] tabular-nums">
+                    {formatNotificationTime(post.createdAt)}
+                    {isEdited ? ' · 已编辑' : ''}
+                  </p>
+                </div>
+
+                <div className="h-px mx-4 bg-black/[0.06]" />
+
+                <div className="px-4 pt-3.5 pb-6 bg-white">
+                  <HighlightCommentsList
+                    comments={comments}
+                    totalCount={post.commentCount}
+                    loading={loading}
+                    highlightedId={highlightedId}
+                    mentionCandidates={mentionCandidates}
+                    onMentionClick={(uid) => onOpenMentionedUser(uid)}
+                    onToggleCommentLike={(cid) => void handleToggleCommentLike(cid)}
+                    onDeleteComment={(cid) => void handleDeleteComment(cid)}
+                    onToggleReplyLike={(cid, rid) => void handleToggleReplyLike(cid, rid)}
+                    onDeleteReply={(cid, rid) => void handleDeleteReply(cid, rid)}
+                    onSelectReplyTarget={(target) => openComposer(target)}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="py-16 text-center text-[13px] text-[#8E8E93]">加载中…</div>
+            )}
+          </div>
+
+          {/* 底栏：点输入框或右下角评论图标均直接唤起统一评论抽屉 */}
+          {post && (
+            <HighlightCommentBar
+              draftPreview={draft}
+              likeCount={post.likeCount}
+              likedByMe={post.likedByMe}
+              commentCount={post.commentCount}
+              onOpenComposer={() => openComposer(replyTarget)}
+              onToggleLike={() => void handleTogglePostLike()}
+            />
+          )}
+        </div>
+      )}
+    </NativeSwipeSheet>
+  );
 };

@@ -138,7 +138,7 @@ test('detectViewportEnvironment isolates legacy iOS 15-18 WeChat, Safari, and PW
   });
   assert.equal(ios18Pwa.container, 'ios-legacy');
   assert.equal(ios18Pwa.isStandalone, true);
-  assert.equal(shouldUseHistorySentinel(ios18Pwa), true);
+  assert.equal(shouldUseHistorySentinel(ios18Pwa), false);
 });
 
 test('detectViewportEnvironment accurately distinguishes iOS 26 Safari and iOS 26 Standalone PWA', () => {
@@ -167,7 +167,7 @@ test('detectViewportEnvironment accurately distinguishes iOS 26 Safari and iOS 2
   assert.equal(pwa.container, 'ios26-pwa');
   assert.equal(pwa.isStandalone, true);
   assert.equal(pwa.isMobileSafari, false);
-  assert.equal(shouldUseHistorySentinel(pwa), true);
+  assert.equal(shouldUseHistorySentinel(pwa), false);
 });
 
 test('detectViewportEnvironment routes Chrome iOS, Firefox iOS, Edge iOS, QQ, Lark, DingTalk, and bare WKWebView to ios26-webview', () => {
