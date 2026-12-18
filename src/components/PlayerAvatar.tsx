@@ -9,18 +9,18 @@ import {
   type SpectatorAvatarPresetId,
 } from '../shared/scoring';
 import type { UserRole } from '../shared/types';
-import crowPlaneAvatar from '../assets/images/crow_plane_hd_1796353576896.jpg';
-import blackMambaAvatar from '../assets/images/mamba_hoop_avatar_1796353577756.jpg';
-import threeSplashAvatar from '../assets/images/three_point_splash_1796353579413.jpg';
-import slamDunkAvatar from '../assets/images/slam_dunk_spirit_1796353581685.jpg';
-import hupuFlameAvatar from '../assets/images/hupu_crimson_flame_1796353580735.jpg';
-import streetShibaAvatar from '../assets/images/streetball_cool_cat_1796353582443.jpg';
-import nightNightAvatar from '../assets/images/night_night_avatar_1796375063163.jpg';
-import goneFishingAvatar from '../assets/images/gone_fishing_avatar_1796375061471.jpg';
-import brickSmithAvatar from '../assets/images/brick_smith_avatar_1796375060665.jpg';
-import tacoKingAvatar from '../assets/images/taco_king_avatar_1796375058833.jpg';
-import alienBlockAvatar from '../assets/images/alien_block_avatar_1796375060095.jpg';
-import iceVeinsAvatar from '../assets/images/ice_veins_avatar_1796375061141.jpg';
+import crowPlaneAvatar from '../assets/images/crow_plane_hd_1796353576896.webp';
+import blackMambaAvatar from '../assets/images/mamba_hoop_avatar_1796353577756.webp';
+import threeSplashAvatar from '../assets/images/three_point_splash_1796353579413.webp';
+import slamDunkAvatar from '../assets/images/slam_dunk_spirit_1796353581685.webp';
+import hupuFlameAvatar from '../assets/images/hupu_crimson_flame_1796353580735.webp';
+import streetShibaAvatar from '../assets/images/streetball_cool_cat_1796353582443.webp';
+import nightNightAvatar from '../assets/images/night_night_avatar_1796375063163.webp';
+import goneFishingAvatar from '../assets/images/gone_fishing_avatar_1796375061471.webp';
+import brickSmithAvatar from '../assets/images/brick_smith_avatar_1796375060665.webp';
+import tacoKingAvatar from '../assets/images/taco_king_avatar_1796375058833.webp';
+import alienBlockAvatar from '../assets/images/alien_block_avatar_1796375060095.webp';
+import iceVeinsAvatar from '../assets/images/ice_veins_avatar_1796375061141.webp';
 import gooseEggAvatar from '../assets/images/goose_egg_avatar.svg';
 import carryTeamAvatar from '../assets/images/carry_team_avatar.svg';
 import buzzerBeaterAvatar from '../assets/images/buzzer_beater_avatar.svg';
@@ -559,19 +559,20 @@ const PlayerAvatarInner: React.FC<PlayerAvatarProps> = ({
     const fallbackChar = nickname.trim().slice(0, 1).toUpperCase() || '球';
     return (
       <div
-        className={`${dims} relative shrink-0 select-none overflow-hidden bg-[#1D2432] shadow-xs ring-1 ring-black/[0.06]`}
+        className={`${dims} relative shrink-0 select-none overflow-hidden bg-[#ECEEF3] shadow-xs ring-1 ring-black/[0.06]`}
         aria-hidden="true"
       >
         {!imgFailed ? (
           <img
             src={resolvedImageSrc}
             alt={nickname || '球手头像'}
+            decoding="async"
             onError={() => setImgFailed(true)}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover block"
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center text-white font-black text-xs">
+          <div className="w-full h-full bg-[#1D2432] flex items-center justify-center text-white font-black text-xs">
             {fallbackChar}
           </div>
         )}

@@ -60,7 +60,8 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,ico,png,svg,webp,woff,woff2}'],
+          globIgnores: ['src/assets/**'],
           navigateFallback: null,
           runtimeCaching: [
             {
@@ -72,6 +73,20 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 8,
                   maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/api\/avatars\//,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'yqhp-avatars-cache',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
                   statuses: [200],
