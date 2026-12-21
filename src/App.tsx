@@ -1921,6 +1921,7 @@ export default function App() {
             setNotificationsOpen(false);
             setPlayerNavStack([]);
             setActiveTab('leaderboard');
+            setLeaderboardTab('heat');
             setFocusArchiveRequest((prev) => ({
               weekKey,
               seq: (prev?.seq ?? 0) + 1,

@@ -285,6 +285,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     }
 
     if (archiveCache[targetWeekKey]) {
+      setRankMode('heat');
       setSelectedWeekKey(targetWeekKey);
       onFocusArchiveHandled?.();
       return;
@@ -297,6 +298,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       .then((archive) => {
         if (!active) return;
         setArchiveCache((prev) => ({ ...prev, [targetWeekKey]: archive }));
+        setRankMode('heat');
         setSelectedWeekKey(targetWeekKey);
         track('archive_view', { week_key: targetWeekKey });
       })

@@ -11,7 +11,6 @@ export interface QuickTagsAiAssistConfig {
 
 interface SingleLineQuickTagsBarProps {
   tags: string[];
-  shuffleSpin: boolean;
   onShuffle: () => void;
   onPickTag: (tag: string) => void;
   activeTag?: string | null;
@@ -28,7 +27,6 @@ interface SingleLineQuickTagsBarProps {
  */
 const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
   tags,
-  shuffleSpin,
   onShuffle,
   onPickTag,
   activeTag = null,
@@ -42,6 +40,12 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
   const lastMeasuredWidthRef = useRef<number>(0);
   // Start conservatively at 1 tag so narrow mobile viewports never over-render 3 chips and shrink back.
   const [visibleCount, setVisibleCount] = useState<number>(() => (tags.length > 0 ? 1 : 0));
+  const [spinDeg, setSpinDeg] = useState(0);
+
+  const handleShuffleClick = () => {
+    setSpinDeg((deg) => deg + 180);
+    onShuffle();
+  };
 
   const hasAiAssist = Boolean(aiAssist);
   const aiAssistLabel = aiAssist?.label ?? 'AI帮写';
@@ -71,7 +75,7 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
         const rect = el.getBoundingClientRect();
         const rightEdge =
           rect.width > 0 ? rect.right - measureRect.left : el.offsetLeft + el.offsetWidth;
-        if (rightEdge <= maxWidth + 0.5) {
+        if (rightEdge <= maxWidth) {
           fitTags += 1;
         } else {
           break;
@@ -138,14 +142,14 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               onClick={aiAssist.onClick}
               aria-pressed={Boolean(aiAssist.active)}
-              className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors disabled:opacity-55 ${
+              className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 touch-manipulation select-none transition-colors disabled:opacity-55 ${
                 aiAssist.active
                   ? 'bg-[#C60100] text-white shadow-[0_1px_4px_rgba(198,1,0,0.28)]'
                   : 'bg-gradient-to-r from-[#FFF0F0] to-[#FFF6EE] text-[#C60100] ring-1 ring-inset ring-[#C60100]/22 hover:from-[#FDE6E6] hover:to-[#FFEEDC]'
               }`}
             >
               <Sparkles
-                className={`w-3 h-3 shrink-0 ${aiAssist.loading ? 'animate-pulse' : ''}`}
+                className={`w-3 h-3 shrink-0 pointer-events-none ${aiAssist.loading ? 'animate-pulse' : ''}`}
                 aria-hidden="true"
               />
               <span>{aiAssistLabel}</span>
@@ -159,7 +163,7 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onPickTag(tag)}
-                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap transition-colors ${
+                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap touch-manipulation select-none transition-colors ${
                     isActive
                       ? 'bg-[#FEF2F2] text-[#C60100] ring-1 ring-inset ring-[#C60100]/25'
                       : `${chipBgClass} hover:bg-[#ECEEF2] text-[#374151]`
@@ -172,15 +176,16 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
 
             <button
               type="button"
+              data-testid="quick-tags-shuffle-btn"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={onShuffle}
+              onClick={handleShuffleClick}
               aria-label="换一批快捷热词"
-              className={`ml-auto h-7 px-2 ${chipRadiusClass} bg-[#F5F6F8] hover:bg-[#ECEEF2] text-[#6B7280] hover:text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
+              className={`ml-auto h-7 px-2 ${chipRadiusClass} bg-[#F5F6F8] hover:bg-[#ECEEF2] text-[#6B7280] hover:text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 touch-manipulation select-none transition-colors`}
             >
               <RefreshCw
-                className={`w-3 h-3 transition-transform duration-300 ${
-                  shuffleSpin ? 'rotate-180' : ''
-                }`}
+                aria-hidden="true"
+                className="w-3 h-3 pointer-events-none transition-transform duration-300"
+                style={{ transform: `rotate(${spinDeg}deg)` }}
               />
               <span>换一换</span>
             </button>
@@ -189,14 +194,16 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
           <>
             <button
               type="button"
+              data-testid="quick-tags-shuffle-btn"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={onShuffle}
-              className={`h-7 px-2.5 ${chipRadiusClass} bg-[#FEF2F2] text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
+              onClick={handleShuffleClick}
+              aria-label="换一批快捷热词"
+              className={`h-7 px-2.5 ${chipRadiusClass} bg-[#FEF2F2] text-[#C60100] text-[11px] font-semibold leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 touch-manipulation select-none transition-colors`}
             >
               <RefreshCw
-                className={`w-3 h-3 transition-transform duration-300 ${
-                  shuffleSpin ? 'rotate-180' : ''
-                }`}
+                aria-hidden="true"
+                className="w-3 h-3 pointer-events-none transition-transform duration-300"
+                style={{ transform: `rotate(${spinDeg}deg)` }}
               />
               换一换
             </button>
@@ -208,7 +215,7 @@ const SingleLineQuickTagsBarInner: React.FC<SingleLineQuickTagsBarProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onPickTag(tag)}
-                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap transition-colors ${
+                  className={`h-7 px-2.5 ${chipRadiusClass} text-[11.5px] font-medium leading-none inline-flex items-center whitespace-nowrap touch-manipulation select-none transition-colors ${
                     isActive
                       ? 'bg-[#FEF2F2] text-[#C60100] ring-1 ring-inset ring-[#C60100]/25'
                       : `${chipBgClass} hover:bg-[#ECEEF2] text-[#374151]`

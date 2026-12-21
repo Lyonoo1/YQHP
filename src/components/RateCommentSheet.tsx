@@ -65,7 +65,6 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
   const [autoQuickPick, setAutoQuickPick] = useState<{ tag: string; sentence: string } | null>(
     null,
   );
-  const [shuffleSpin, setShuffleSpin] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -141,8 +140,6 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     for (const tag of next) seenTagsRef.current.add(tag);
     if (seenTagsRef.current.size > 260) seenTagsRef.current = new Set(next);
     setQuickTags(next);
-    setShuffleSpin(true);
-    window.setTimeout(() => setShuffleSpin(false), 320);
   }, []);
 
   const handlePickTag = useCallback((tag: string) => {
@@ -230,7 +227,6 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
           <SingleLineQuickTagsBar
             tags={quickTags}
             activeTag={activeQuickTag}
-            shuffleSpin={shuffleSpin}
             onShuffle={handleShuffleTags}
             onPickTag={handlePickTag}
           />

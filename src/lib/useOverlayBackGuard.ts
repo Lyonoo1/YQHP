@@ -196,10 +196,30 @@ function findTopDialog(): HTMLElement | null {
   return best;
 }
 
+const EDGE_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, [role="button"], [role="tab"]';
+
+/**
+ * 判断边缘 touchstart 是否落在按钮/输入框等交互控件上；
+ * 命中时跳过边缘返回拦截（不调用 preventDefault），防止吞掉靠近屏幕左侧按钮的点击事件。
+ */
+export function isInteractiveEdgeTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const node = target as { closest?: (sel: string) => unknown; parentElement?: { closest?: (sel: string) => unknown } | null };
+  if (typeof node.closest === 'function') {
+    return Boolean(node.closest(EDGE_INTERACTIVE_SELECTOR));
+  }
+  if (node.parentElement && typeof node.parentElement.closest === 'function') {
+    return Boolean(node.parentElement.closest(EDGE_INTERACTIVE_SELECTOR));
+  }
+  return false;
+}
+
 function onEdgeTouchStart(e: TouchEvent): void {
   if (edgeClosing || overlayStack.length === 0 || e.touches.length !== 1) return;
   const t = e.touches[0];
   if (t.clientX > EDGE_ZONE_PX) return;
+  if (isInteractiveEdgeTarget(e.target)) return;
   // 原生横向 scroll-snap 栈交由 WebKit 自身处理，不在边缘调用 preventDefault 阻断滚动
   const backdrop = findTopDialog();
   if (backdrop?.hasAttribute('data-native-stack-scroll')) return;

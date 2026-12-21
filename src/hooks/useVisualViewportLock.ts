@@ -492,7 +492,7 @@ export function useVisualViewportLock({
       if (axis === null) {
         const adx = Math.abs(x - startX);
         const ady = Math.abs(y - startY);
-        if (adx < 4 && ady < 4) return;
+        if (adx < 10 && ady < 10) return;
         axis = adx > ady ? 'x' : 'y';
       }
       if (axis === 'x') return;

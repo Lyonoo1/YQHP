@@ -38,7 +38,6 @@ interface DetailCommentComposerModalProps {
   dismissDisabled: boolean;
   replyTarget: DetailReplyTarget | null;
   quickTags: string[];
-  shuffleSpin: boolean;
   quickTagsAiAssist: {
     label: string;
     active: boolean;
@@ -89,7 +88,6 @@ export const DetailCommentComposerModal: React.FC<DetailCommentComposerModalProp
   dismissDisabled,
   replyTarget,
   quickTags,
-  shuffleSpin,
   quickTagsAiAssist,
   showAiCommentAssist,
   aiAssistOpen,
@@ -201,7 +199,6 @@ export const DetailCommentComposerModal: React.FC<DetailCommentComposerModalProp
       {!replyTarget && (
         <SingleLineQuickTagsBar
           tags={quickTags}
-          shuffleSpin={shuffleSpin}
           onShuffle={onShuffleQuickTags}
           aiAssist={quickTagsAiAssist}
           onPickTag={onPickQuickTag}

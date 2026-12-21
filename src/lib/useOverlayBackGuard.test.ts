@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isInteractiveEdgeTarget,
   isWithinNativeStackPopCooldown,
   markNativeStackPop,
   resetNativeStackPopCooldownForTest,
@@ -62,4 +63,15 @@ test('markNativeStackPop opens a short cooldown window to swallow duplicate pops
   assert.equal(isWithinNativeStackPopCooldown(now + 100), true);
   assert.equal(isWithinNativeStackPopCooldown(now + 600), false);
   resetNativeStackPopCooldownForTest();
+});
+
+test('isInteractiveEdgeTarget skips edge-swipe interception for interactive controls and text children', () => {
+  const button = { closest: (sel: string) => (sel.includes('button') ? {} : null) };
+  const textInsideButton = { parentElement: button };
+  const plainDiv = { closest: () => null };
+
+  assert.equal(isInteractiveEdgeTarget(button as unknown as EventTarget), true);
+  assert.equal(isInteractiveEdgeTarget(textInsideButton as unknown as EventTarget), true);
+  assert.equal(isInteractiveEdgeTarget(plainDiv as unknown as EventTarget), false);
+  assert.equal(isInteractiveEdgeTarget(null), false);
 });

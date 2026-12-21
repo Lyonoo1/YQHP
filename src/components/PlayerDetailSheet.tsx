@@ -223,7 +223,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [quickTags, setQuickTags] = useState<string[]>(() =>
     sampleHotCommentTags({ count: 6, stars: player.myStars }),
   );
-  const [shuffleSpin, setShuffleSpin] = useState(false);
   const [aiAssistOpen, setAiAssistOpen] = useState(false);
   const [aiAssistLoading, setAiAssistLoading] = useState(false);
   const [aiAssistError, setAiAssistError] = useState<string | null>(null);
@@ -525,8 +524,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
       seenTagsRef.current = new Set(next);
     }
     setQuickTags(next);
-    setShuffleSpin(true);
-    window.setTimeout(() => setShuffleSpin(false), 320);
   }, []);
 
   const triggerLikePop = (targetId: string) => {
@@ -1687,7 +1684,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           {!replyTarget && (
             <SingleLineQuickTagsBar
               tags={quickTags}
-              shuffleSpin={shuffleSpin}
               onShuffle={handleShuffleQuickTags}
               aiAssist={quickTagsAiAssist}
               onPickTag={handlePickQuickTag}
@@ -1791,7 +1787,6 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
           dismissDisabled={composerDismissBlocked}
           replyTarget={replyTarget}
           quickTags={quickTags}
-          shuffleSpin={shuffleSpin}
           quickTagsAiAssist={quickTagsAiAssist}
           showAiCommentAssist={effectiveShowAiCommentAssist}
           aiAssistOpen={aiAssistOpen}
