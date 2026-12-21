@@ -49,7 +49,7 @@ interface BottomSheetModalProps {
 }
 
 const INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [role="tab"]';
+  'button, a, input, select, textarea, [contenteditable="true"], label, [role="button"], [role="tab"]';
 
 function hasScrolledAncestor(target: HTMLElement | null, boundary: HTMLElement | null): boolean {
   let node = target;

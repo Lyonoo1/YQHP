@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
-import { useAutoResizeTextarea } from '../../hooks/useAutoResizeTextarea';
 import { useComposerKeyboardEmojiBridge } from '../../hooks/useComposerKeyboardEmojiBridge';
 import { useMentionInputState } from '../../hooks/useMentionInputState';
 import { COMMENT_IMAGE_MAX_COUNT } from '../../shared/commentImageRules';
@@ -10,7 +9,10 @@ import type { CommentImageRecord } from '../../shared/types';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { InboxImagePreviewStrip } from '../CommentImageGrid';
 import { MentionAutocompleteList } from '../common/MentionAutocompleteList';
-import { MentionHighlightTextarea } from '../common/MentionHighlightTextarea';
+import {
+  RichTextComposerInput,
+  type RichTextComposerHandle,
+} from '../common/RichTextComposerInput';
 import { EmojiStickerDrawer, type EmojiDrawerTab } from '../emoji/EmojiStickerDrawer';
 import {
   EmojiKeyboardCrossfadeIcon,
@@ -42,7 +44,7 @@ export interface UnifiedCommentComposerSheetProps {
   topSlot?: React.ReactNode;
   toolbarLeftExtra?: React.ReactNode;
   submitLabel?: string;
-  inputRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
+  inputRef?: React.MutableRefObject<HTMLElement | null>;
   viewportSyncRef?: React.MutableRefObject<(() => void) | null>;
   onChangeText: (next: string) => void;
   onClearText?: () => void;
@@ -98,8 +100,9 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
   onSubmit,
   onClose,
 }) => {
-  const internalInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalInputRef = useRef<HTMLElement | null>(null);
   const inputRef = externalInputRef ?? internalInputRef;
+  const richHandleRef = useRef<RichTextComposerHandle | null>(null);
 
   const bridge = useComposerKeyboardEmojiBridge(initialEmojiOpen);
   const emojiOpen = bridge.emojiActive;
@@ -112,21 +115,22 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
     maxLength,
     onChangeText,
     onAfterSelectCursor: (nextCursor) => {
+      richHandleRef.current?.setSelection(nextCursor, nextCursor);
       window.requestAnimationFrame(() => focusInputAtRef.current(nextCursor));
     },
   });
   const { cursorPos, setCursorPos, isComposing, activeMention } = mention;
 
   const focusInputAt = (pos?: number) => {
+    const target = typeof pos === 'number' ? pos : text.length;
+    if (richHandleRef.current) {
+      richHandleRef.current.focusAt(target, target);
+      setCursorPos(target);
+      return;
+    }
     const el = inputRef.current;
     if (!el) return;
     el.focus();
-    const target = typeof pos === 'number' ? pos : el.value.length;
-    try {
-      el.setSelectionRange(target, target);
-    } catch {
-      // ignore non-selectable edge cases
-    }
     setCursorPos(target);
   };
   focusInputAtRef.current = focusInputAt;
@@ -149,23 +153,16 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, initialEmojiOpen]);
 
-  useAutoResizeTextarea({
-    textareaRef: inputRef,
-    value: text,
-    minHeight: 46,
-    maxHeight: 96,
-  });
-
   const canAttachMore = images.length + uploadingImageCount < COMMENT_IMAGE_MAX_COUNT;
   const canSubmit =
     !submitting && uploadingImageCount === 0 && (text.trim().length > 0 || images.length > 0);
 
   const syncCursorFromEl = useCallback(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    const nextPos = el.selectionStart ?? el.value.length;
-    setCursorPos(nextPos);
-  }, [inputRef, setCursorPos]);
+    const sel = richHandleRef.current?.getSelection();
+    if (sel) {
+      setCursorPos(sel.start);
+    }
+  }, [setCursorPos]);
 
   const handleToggleEmojiPanel = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -181,44 +178,30 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
   };
 
   const handlePickDefaultEmoji = (token: string) => {
-    const el = inputRef.current;
-    const start = el ? (el.selectionStart ?? cursorPos) : cursorPos;
-    const end = el ? (el.selectionEnd ?? start) : start;
-    const { nextValue, nextCursor } = insertTextAtCursor(text, token, start, end, maxLength);
-    onChangeText(nextValue);
-    setCursorPos(nextCursor);
-    window.requestAnimationFrame(() => {
-      if (inputRef.current) {
-        try {
-          inputRef.current.setSelectionRange(nextCursor, nextCursor);
-        } catch {
-          // ignore
-        }
-      }
-    });
+    const sel = richHandleRef.current?.getSelection() ?? { start: cursorPos, end: cursorPos };
+    const { nextValue, nextCursor } = insertTextAtCursor(text, token, sel.start, sel.end, maxLength);
+    if (richHandleRef.current) {
+      richHandleRef.current.replaceWithValue(nextValue, nextCursor);
+    } else {
+      onChangeText(nextValue);
+      setCursorPos(nextCursor);
+    }
   };
 
   const handleBackspaceEmoji = () => {
-    const el = inputRef.current;
-    const start = el ? (el.selectionStart ?? cursorPos) : cursorPos;
-    const end = el ? (el.selectionEnd ?? start) : start;
-    const { nextValue, nextCursor } = backspaceEmojiOrChar(text, start, end);
-    onChangeText(nextValue);
-    setCursorPos(nextCursor);
-    window.requestAnimationFrame(() => {
-      if (inputRef.current) {
-        try {
-          inputRef.current.setSelectionRange(nextCursor, nextCursor);
-        } catch {
-          // ignore
-        }
-      }
-    });
+    const sel = richHandleRef.current?.getSelection() ?? { start: cursorPos, end: cursorPos };
+    const { nextValue, nextCursor } = backspaceEmojiOrChar(text, sel.start, sel.end);
+    if (richHandleRef.current) {
+      richHandleRef.current.replaceWithValue(nextValue, nextCursor);
+    } else {
+      onChangeText(nextValue);
+      setCursorPos(nextCursor);
+    }
   };
 
   const handleFormMouseDown = useCallback((e: React.MouseEvent<HTMLFormElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('textarea, input, select, a, button')) return;
+    if (target?.closest('textarea, input, select, a, button, [contenteditable="true"]')) return;
     // 点击输入区域空白处什么都不做：不关闭弹窗、不让输入框失焦收起键盘
     e.preventDefault();
   }, []);
@@ -300,12 +283,14 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
 
           {/* 图 1 一体化灰底输入容器（输入框 + 内部底部附图预览） */}
           <div className="relative rounded-[14px] bg-[#F5F6F8] border border-transparent focus-within:border-black/[0.08] px-3 py-2 transition-colors">
-            <MentionHighlightTextarea
-              ref={inputRef}
-              rows={2}
+            <RichTextComposerInput
+              ref={(node) => {
+                inputRef.current = node;
+              }}
+              handleRef={richHandleRef}
               value={text}
               candidates={mentionCandidates}
-              aria-label={ariaLabel}
+              ariaLabel={ariaLabel}
               overlayPlaceholder={placeholder}
               overlayPlaceholderClassName="text-[#9CA3AF] truncate whitespace-nowrap"
               isComposing={isComposing}
@@ -314,20 +299,25 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
                 if (bridge.emojiActive) bridge.switchToKeyboard();
                 syncCursorFromEl();
               }}
-              onClick={mention.handleCursorFromEvent}
-              onSelect={mention.handleCursorFromEvent}
+              onCursorChange={(cursor) => {
+                setCursorPos(cursor);
+              }}
               onBlur={mention.handleBlur}
-              onCompositionStart={mention.handleCompositionStart}
-              onCompositionEnd={mention.handleCompositionEnd}
-              onChange={mention.handleTextChange}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  if (canSubmit) void onSubmit(e);
-                }
+              onCompositionStart={(startOffset) => {
+                mention.setCompositionState(true, startOffset);
+              }}
+              onCompositionEnd={(nextValue, nextCursor) => {
+                mention.setCompositionState(false, null);
+                mention.updateValueAndCursor(nextValue, nextCursor);
+              }}
+              onValueChange={(nextValue, nextCursor) => {
+                mention.updateValueAndCursor(nextValue, nextCursor);
+              }}
+              onEnterSubmit={() => {
+                if (canSubmit) void onSubmit();
               }}
               sharedTextClassName={`text-[14.5px] leading-[1.48] ${text.length > 0 ? 'pr-6' : ''}`}
-              textareaClassName="resize-none focus:outline-none"
+              editorClassName="min-h-[46px] max-h-[96px] overflow-y-auto focus:outline-none"
             />
 
             {text.length > 0 && onClearText && (
@@ -337,6 +327,7 @@ export const UnifiedCommentComposerSheet: React.FC<UnifiedCommentComposerSheetPr
                 aria-label="清空输入内容"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  richHandleRef.current?.replaceWithValue('', 0);
                   onClearText();
                   mention.resetMentionSession(0);
                   if (!emojiOpen) focusInputAt(0);

@@ -265,7 +265,8 @@ html[data-ios-standalone="true"] #ios-top-edge {
 
 .sheet-panel-gpu input,
 .sheet-panel-gpu select,
-.sheet-panel-gpu textarea {
+.sheet-panel-gpu textarea,
+.sheet-panel-gpu [contenteditable="true"] {
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;

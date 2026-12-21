@@ -66,7 +66,7 @@ export const RateCommentSheet: React.FC<RateCommentSheetProps> = ({
     null,
   );
 
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportSyncRef = useRef<(() => void) | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));

@@ -197,7 +197,7 @@ function findTopDialog(): HTMLElement | null {
 }
 
 const EDGE_INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [role="tab"]';
+  'button, a, input, select, textarea, [contenteditable="true"], label, [role="button"], [role="tab"]';
 
 /**
  * 判断边缘 touchstart 是否落在按钮/输入框等交互控件上；

@@ -18,6 +18,10 @@ for (const [modPath, assetUrl] of Object.entries(FLUENT_EMOJI_MODULES)) {
   }
 }
 
+export function getHupuEmojiSrc(id: string): string | undefined {
+  return FLUENT_EMOJI_SRC_BY_ID[id];
+}
+
 /**
  * 图 1 山峰太阳画框裸图标（用于底部输入工具栏与球员详情未展开底栏）。
  */

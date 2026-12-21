@@ -15,6 +15,7 @@ import { useImagePickerGuard } from '../hooks/useImagePickerGuard';
 import { api } from '../lib/api';
 import { uploadCommentImageFiles } from '../lib/commentImageUpload';
 import { shouldBlockOverlayDismiss } from '../lib/composerState';
+import { focusComposerElementAtEnd } from '../lib/richComposerDom';
 import type { ShowToastFn } from '../lib/toast';
 import { track, usePageView } from '../lib/track';
 import { useOverlayBackGuard } from '../lib/useOverlayBackGuard';
@@ -228,7 +229,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
   const [aiAssistError, setAiAssistError] = useState<string | null>(null);
   const [aiAssistResult, setAiAssistResult] = useState<AiCommentAssistResponse | null>(null);
   const [aiAssistKey, setAiAssistKey] = useState<string | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const seenTagsRef = useRef<Set<string>>(new Set(quickTags));
   const aiAssistReqSeqRef = useRef(0);
@@ -742,16 +743,7 @@ const PlayerDetailSheetInner: React.FC<PlayerDetailSheetProps> = ({
     setComposerText((prev) => appendShortTagToComposer(prev, option.text, 240));
     setAiAssistOpen(false);
     window.requestAnimationFrame(() => {
-      const input = inputRef.current;
-      if (input) {
-        input.focus();
-        const end = input.value.length;
-        try {
-          input.setSelectionRange(end, end);
-        } catch {
-          // Ignore non-selectable input edge cases
-        }
-      }
+      focusComposerElementAtEnd(inputRef.current);
     });
   };
 

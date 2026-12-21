@@ -25,6 +25,8 @@ export interface UseMentionInputStateResult {
   handleBlur: () => void;
   handleCursorFromEvent: (e: React.SyntheticEvent<HTMLTextAreaElement>) => void;
   handleTextChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
+  updateValueAndCursor: (nextValue: string, nextCursor: number) => void;
+  setCompositionState: (composing: boolean, startOffset?: number | null) => void;
   resetMentionSession: (nextCursor?: number) => void;
 }
 
@@ -144,6 +146,24 @@ export function useMentionInputState({
     [setCursorPos],
   );
 
+  const updateValueAndCursor = useCallback(
+    (nextValue: string, nextCursor: number) => {
+      onChangeTextRef.current(nextValue);
+      setCursorPos(nextCursor);
+    },
+    [setCursorPos],
+  );
+
+  const setCompositionState = useCallback(
+    (composing: boolean, startOffset?: number | null) => {
+      setIsComposing(composing);
+      setCompositionStartOffset(
+        composing ? (typeof startOffset === 'number' ? startOffset : null) : null,
+      );
+    },
+    [],
+  );
+
   const resetMentionSession = useCallback((nextCursor = 0) => {
     setIsComposing(false);
     setCompositionStartOffset(null);
@@ -162,6 +182,8 @@ export function useMentionInputState({
     handleBlur,
     handleCursorFromEvent,
     handleTextChange,
+    updateValueAndCursor,
+    setCompositionState,
     resetMentionSession,
   };
 }

@@ -49,7 +49,7 @@ interface DetailCommentComposerModalProps {
   aiAssistLoading: boolean;
   aiAssistError: string | null;
   aiAssistResult: AiCommentAssistResponse | null;
-  inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
+  inputRef: React.MutableRefObject<HTMLElement | null>;
   viewportSyncRef: React.MutableRefObject<(() => void) | null>;
   onChangeText: (next: string) => void;
   onClearText: () => void;
